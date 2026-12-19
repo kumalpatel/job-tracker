@@ -82,8 +82,10 @@ class FakeEmbedder:
 @pytest.fixture(autouse=True)
 def _no_real_model(monkeypatch):
     """Tests never load sentence-transformers: anything asking for the default embedder gets a fake."""
-    from job_tracker import resume, score
+    from job_tracker import resume, resume_sync, score
 
     monkeypatch.setattr(score, "default_embedder", FakeEmbedder)
     # And the CLI scores against a fixture resume, never data/resume.md (which is local only).
     monkeypatch.setattr(resume, "DEFAULT_RESUME_PATH", FIXTURES / "resume.md")
+    # ... and never reads the real LaTeX resume in ~/Projects/resume for the out-of-date check.
+    monkeypatch.setattr(resume_sync, "DEFAULT_SOURCE", FIXTURES / "no-latex-resume-here")
