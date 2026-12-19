@@ -395,3 +395,11 @@ def test_vacuum_failure_after_the_rebuild_is_only_logged(tmp_path, caplog):
     assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     assert "VACUUM failed" in caplog.text
     conn.close()
+
+
+def test_v6_adds_the_dashboard_tables(tmp_path):
+    conn = db.connect(tmp_path / "v6.db")
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"app_settings", "posting_opens"} <= tables
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(status_history)")}
+    assert "action_id" in cols
