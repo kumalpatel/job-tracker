@@ -135,7 +135,7 @@ function Panel({ theme }: { theme: "light" | "dark" }) {
   const L = useLifecycle()
   const [initial] = useState(() => L.jobs)
   return (
-    <LifecycleProvider jobs={initial} today={L.today} lastRun={L.lastRun} aging={L.aging} cutoff={L.cutoff} persist={false}>
+    <LifecycleProvider jobs={initial} today={L.today} lastRun={L.lastRun} aging={L.aging} cutoff={L.cutoff}>
       <PanelBody theme={theme} />
     </LifecycleProvider>
   )

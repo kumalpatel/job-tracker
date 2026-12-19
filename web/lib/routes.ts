@@ -17,7 +17,7 @@ export const applicationsHref = (stage?: StageFilter) => (stage ? `${ROUTES.appl
 export const newMatchesHref = (family?: Family | null, hash?: string) =>
   `${ROUTES.newMatches}${family ? `?family=${family}` : ""}${hash ? `#${hash}` : ""}`
 
-/** A job page, remembering the list it was opened from (and its Software / Data or stage filter). */
+/** A job page, remembering the list it was opened from (and its role family or stage filter). */
 export function jobHref(id: string, from?: From | null, filter?: ListFilter | null, opts?: { done?: boolean }) {
   const q = new URLSearchParams()
   const f = from ? filterFor(from, filter) : null
@@ -46,7 +46,7 @@ export function fromLink(from: From, filter?: ListFilter | null): { label: strin
     case "below":
       return { label: `Below your cutoff${suffix}`, href: newMatchesHref(f, "below") }
     case "skipped":
-      return { label: "Skipped", href: newMatchesHref(null, "skipped") }
+      return { label: `Skipped${suffix}`, href: newMatchesHref(f, "skipped") }
     case "to-apply":
       return { label: "To apply", href: ROUTES.toApply }
     case "applications":

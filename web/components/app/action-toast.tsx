@@ -8,7 +8,7 @@
  * - Dismisses itself after 6s; the timer pauses while hovered or while focus is inside.
  * - Escape dismisses when focus is inside.
  */
-import { Check, Info, Undo2, X } from "lucide-react"
+import { AlertTriangle, Check, Info, Undo2, X } from "lucide-react"
 import Link from "next/link"
 import { useEffect, useRef, useState } from "react"
 
@@ -97,8 +97,9 @@ export function ToastCard({
   onUndo?: () => void
   className?: string
 } & Pick<React.HTMLAttributes<HTMLDivElement>, "onMouseEnter" | "onMouseLeave" | "onFocus" | "onBlur">) {
-  const ok = action.kind !== "blocked" && action.kind !== "notYet" && action.kind !== "opened"
-  const Icon = ok ? Check : Info
+  const failed = action.kind === "failed"
+  const ok = !failed && action.kind !== "blocked" && action.kind !== "notYet" && action.kind !== "opened"
+  const Icon = failed ? AlertTriangle : ok ? Check : Info
   return (
     <div
       className={cn(
@@ -113,7 +114,7 @@ export function ToastCard({
       }}
       {...events}
     >
-      <span className={cn("mt-0.5 grid size-6 shrink-0 place-items-center rounded-full", ok ? "bg-success/15 text-success" : "bg-muted text-muted-foreground")} aria-hidden>
+      <span className={cn("mt-0.5 grid size-6 shrink-0 place-items-center rounded-full", failed ? "bg-warning/15 text-warning" : ok ? "bg-success/15 text-success" : "bg-muted text-muted-foreground")} aria-hidden>
         <Icon className="size-3.5" strokeWidth={2.5} />
       </span>
       <div className="min-w-0 flex-1 basis-48 py-0.5">

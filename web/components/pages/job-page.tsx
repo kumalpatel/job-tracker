@@ -10,7 +10,7 @@ import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef } from "react"
 
 import { OpenedReminder } from "@/components/app/check-in"
-import { MarkAppliedButton, PostingButton } from "@/components/app/job-parts"
+import { MarkAppliedButton, PostingButton, RepostChip } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { NotFoundView } from "@/components/app/not-found-view"
 import { DoneState, StepBar, useKeys, useStepper, type Stepper } from "@/components/app/stepper"
@@ -20,12 +20,13 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { formatDate, salaryText } from "@/lib/format"
-import { dateOf, isApplication, isFrom, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
+import { dateOf, isApplication, isFrom, isLockedRepost, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
 import { fromLink, homeOf, jobHref, readListFilter } from "@/lib/routes"
 import type { Job, Status } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-export function JobPage({ id }: { id: string }) {
+/** `about` is the posting's description, loaded by the route for this one job (lists don't carry it). */
+export function JobPage({ id, about }: { id: string; about?: string }) {
   const params = useSearchParams()
   const L = useLifecycle()
   const job = L.get(id)
@@ -54,6 +55,7 @@ export function JobPage({ id }: { id: string }) {
           <div className="flex flex-wrap items-center gap-2">
             <StatusChip job={job} />
             <TierChip score={job.score} />
+            {job.status === "new" && <RepostChip job={job} />}
           </div>
           <JobTitle id={job.id} title={job.title} />
           <p className="text-lg text-muted-foreground">
@@ -111,29 +113,69 @@ export function JobPage({ id }: { id: string }) {
             <h2 id="about" className="text-2xl font-black tracking-tight">
               About the job
             </h2>
-            <p className="mt-2 text-muted-foreground">{job.about}</p>
-            <div className="mt-5 grid gap-6 md:grid-cols-2">
-              <div>
-                <h3 className={kicker}>What you&apos;d do</h3>
-                <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 text-sm">
-                  {job.does.map((d) => (
-                    <li key={d}>{d}</li>
-                  ))}
-                </ul>
+            <Paragraphs text={about ?? job.about} />
+            {(job.does.length > 0 || job.wants.length > 0) && (
+              <div className="mt-5 grid gap-6 md:grid-cols-2">
+                {job.does.length > 0 && (
+                  <div>
+                    <h3 className={kicker}>What you&apos;d do</h3>
+                    <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 text-sm">
+                      {job.does.map((d) => (
+                        <li key={d}>{d}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {job.wants.length > 0 && (
+                  <div>
+                    <h3 className={kicker}>What they want</h3>
+                    <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 text-sm">
+                      {job.wants.map((d) => (
+                        <li key={d}>{d}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
-              <div>
-                <h3 className={kicker}>What they want</h3>
-                <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 text-sm">
-                  {job.wants.map((d) => (
-                    <li key={d}>{d}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
+            )}
           </section>
         </div>
       </div>
     </main>
+  )
+}
+
+/**
+ * The description as plain paragraphs: blank lines split them and single line breaks are kept.
+ * Text with no line breaks at all (every Indeed posting) is grouped into paragraphs of a few sentences.
+ */
+export function toParagraphs(text: string): string[] {
+  const trimmed = text.trim()
+  if (!trimmed) return []
+  if (/\n/.test(trimmed))
+    return trimmed
+      .split(/\n\s*\n/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+  const sentences = trimmed.match(/[^.!?]+(?:[.!?]+["')\]]*|$)\s*/g) ?? [trimmed]
+  const out: string[] = []
+  for (let i = 0; i < sentences.length; i += SENTENCES_PER_PARAGRAPH) out.push(sentences.slice(i, i + SENTENCES_PER_PARAGRAPH).join("").trim())
+  return out.filter(Boolean)
+}
+
+const SENTENCES_PER_PARAGRAPH = 3
+
+function Paragraphs({ text }: { text: string }) {
+  const parts = toParagraphs(text)
+  if (!parts.length) return <p className="mt-2 text-muted-foreground">The posting didn&apos;t include a description.</p>
+  return (
+    <div className="mt-2 flex flex-col gap-3 text-muted-foreground">
+      {parts.map((p, i) => (
+        <p key={i} className="whitespace-pre-line">
+          {p}
+        </p>
+      ))}
+    </div>
   )
 }
 
@@ -148,6 +190,7 @@ function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
   const prev = PREV_STAGE[s]
   const deciding = !!stepper && s === "new"
   const applying = !!stepper && stepper.from === "to-apply" && s === "saved"
+  const locked = isLockedRepost(job)
   const goNext = stepper?.goNext
   const saveNext = useCallback(() => {
     if (save(job.id).kind !== "blocked") goNext?.()
@@ -159,8 +202,8 @@ function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
     if (markApplied(job.id).kind !== "blocked") goNext?.()
   }, [markApplied, job.id, goNext])
   const keys = useMemo<Record<string, (() => void) | null | undefined>>(
-    () => (applying ? { a: appliedNext } : { s: job.repostOf ? null : saveNext, x: skipNext }),
-    [applying, appliedNext, job.repostOf, saveNext, skipNext],
+    () => (applying ? { a: appliedNext } : { s: locked ? null : saveNext, x: skipNext }),
+    [applying, appliedNext, locked, saveNext, skipNext],
   )
   useKeys(deciding || applying, keys)
 
@@ -186,18 +229,23 @@ function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
         )}
       </div>
 
-      {job.repostOf && s === "new" ? (
+      {locked && job.repostOf ? (
         <div className="flex flex-col gap-3">
           <p className="flex items-start gap-2 rounded-2xl bg-warning/10 p-3 text-sm">
             <History className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
             <span>
-              <span className="font-bold text-warning">You already applied on {formatDate(job.repostOf.appliedOn)}.</span> {job.company} posted it again, so it
-              can&apos;t be saved twice.
+              <span className="font-bold text-warning">
+                {job.repostOf.kind === "applied" ? `You already applied on ${formatDate(job.repostOf.on)}.` : `You already saved it on ${formatDate(job.repostOf.on)}.`}
+              </span>{" "}
+              {job.company} posted it again, so it can&apos;t be saved twice.
             </span>
           </p>
           <div className="flex flex-wrap gap-2">
-            <Link href={jobHref(job.repostOf.jobId, "applications")} className={cn(buttonVariants({ variant: "outline", size: "lg" }), press)}>
-              See your application
+            <Link
+              href={job.repostOf.kind === "applied" ? jobHref(job.repostOf.jobId, "applications") : jobHref(job.repostOf.jobId, "to-apply")}
+              className={cn(buttonVariants({ variant: "outline", size: "lg" }), press)}
+            >
+              {job.repostOf.kind === "applied" ? "See your application" : "See it in To apply"}
               <ArrowRight aria-hidden />
             </Link>
             <Button variant="ghost" size="lg" onClick={deciding ? skipNext : () => skip(job.id)} className={press} aria-keyshortcuts={deciding ? "X" : undefined}>

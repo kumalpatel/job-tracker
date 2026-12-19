@@ -1,50 +1,394 @@
 import "server-only"
 
 /**
- * The one door to the app's data. Pages and layouts call these; nothing else imports the data
- * source. Today they return fake data (lib/fake-data.ts). In a later step they'll read the SQLite
- * file in /data, with the same names and return types, so no page has to change.
+ * The one door to the app's data. Pages and layouts call these; nothing else reads the database.
+ * Everything comes from the SQLite file the Python pipeline fills (see lib/db.ts). Writes live in
+ * lib/actions.ts.
  *
- * Writes (save, skip, mark applied, settings) still live in the browser for the session; see
- * components/app/lifecycle-provider.tsx for where they'll call the database instead.
+ * Caching (Next 16 Cache Components): each read checks a cheap data version first (latest run,
+ * latest scoring, the dashboard's write counter), then calls a `"use cache"` function keyed on
+ * that version and tagged JOBS_TAG. A new Python run or any dashboard write gives a new version, so
+ * a reload always sees it; the server actions also call updateTag(JOBS_TAG). Reading the version
+ * needs a request (`connection()`), so pages that use these render per request, inside Suspense.
  */
+import { readFileSync, statSync } from "node:fs"
+import path from "node:path"
+
+import { cacheLife, cacheTag } from "next/cache"
+import { connection } from "next/server"
+
+import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { safeUrl } from "./format"
-import { FAKE_JOBS, FAKE_RESUME, FAKE_RUN, FAKE_SETTINGS, FAKE_SOURCES, FAKE_TODAY } from "./fake-data"
-import type { Job, Resume, RunInfo, Settings, SourceInfo } from "./types"
+import { clampAging, clampCutoff, isFamily, isJobId, isStatus } from "./lifecycle"
+import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Settings, Source, SourceInfo, Status, StatusEvent } from "./types"
 
-/** Today's date (ISO). Fixed while the data is fake, so the fake dates stay meaningful. */
+/** The cache tag on every read; lib/actions.ts expires it after each write. */
+export const JOBS_TAG = "jobs"
+
+export const DEFAULT_AGING: AgingRule = { olderAfterDays: 3, hideAfterDays: 14 }
+export const DEFAULT_CUTOFF = 60
+
+/**
+ * What the daily run looks for (SPEC.md: junior to mid, Phoenix metro plus Tucson and Prescott,
+ * or remote within the US). Shown read-only: the run has these rules built in and doesn't read them.
+ */
+const FILTERS: Filters = {
+  levelOptions: ["0–1 years", "1–3 years", "3–5 years"],
+  levels: ["0–1 years", "1–3 years"],
+  places: ["Phoenix metro", "Tucson", "Prescott"],
+  includeRemote: true,
+  remoteNote: "Fully remote roles open anywhere in the US",
+}
+
+
+/** Today's date (ISO), in the app's time zone, worked out for each request. */
 export async function getToday(): Promise<string> {
-  return FAKE_TODAY
+  await connection()
+  return localDay(new Date())
 }
 
-/** A copy the caller can't use to change the source, with only safe posting links. */
-const clean = (j: Job): Job => ({ ...structuredClone(j), url: safeUrl(j.url) })
-
-/** Every job, in every status, best match first. */
+/** Every job you can see (in any status), best match first. Lists don't carry the description. */
 export async function getJobs(): Promise<Job[]> {
-  return FAKE_JOBS.map(clean).sort((a, b) => b.score - a.score)
+  await connection()
+  return cachedJobs(dataVersion())
 }
 
+/** One job, with its description, or null if there's no such job (or it's one the app hides). */
 export async function getJob(id: string): Promise<Job | null> {
-  const job = FAKE_JOBS.find((j) => j.id === id)
-  return job ? clean(job) : null
+  await connection()
+  if (!isJobId(id)) return null
+  return cachedJob(id, dataVersion())
 }
 
 /** Aging rule, score cutoff and the filters every new job is checked against. */
 export async function getSettings(): Promise<Settings> {
-  return structuredClone(FAKE_SETTINGS)
+  await connection()
+  return cachedSettings(dataVersion())
+}
+
+/** Postings you opened, by job id: when, and the "Did you apply?" answer so far. */
+export async function getOpened(): Promise<Record<string, { date: string; answer: "notYet" | null }>> {
+  await connection()
+  return cachedOpened(dataVersion())
 }
 
 /** The job boards the daily run reads, with what the last run found. */
 export async function getSources(): Promise<SourceInfo[]> {
-  return structuredClone(FAKE_SOURCES)
+  await connection()
+  return cachedSources(dataVersion())
 }
 
 export async function getResume(): Promise<Resume> {
-  return structuredClone(FAKE_RESUME)
+  await connection()
+  return cachedResume(dataVersion(), localDay(new Date()))
 }
 
-/** When the daily run last finished. */
+/** When the daily run last finished (or today, "not yet", before the first one). */
 export async function getLastRun(): Promise<RunInfo> {
-  return { ...FAKE_RUN }
+  await connection()
+  return cachedLastRun(dataVersion(), localDay(new Date()))
+}
+
+/* ---------------- Cached reads (keyed on the data version) ---------------- */
+
+async function cachedJobs(version: string): Promise<Job[]> {
+  "use cache"
+  cacheTag(JOBS_TAG)
+  cacheLife("max")
+  void version
+  return readJobs()
+}
+
+async function cachedJob(id: string, version: string): Promise<Job | null> {
+  "use cache"
+  cacheTag(JOBS_TAG)
+  cacheLife("max")
+  void version
+  return readJobs(Number(id))[0] ?? null
+}
+
+async function cachedSettings(version: string): Promise<Settings> {
+  "use cache"
+  cacheTag(JOBS_TAG)
+  cacheLife("max")
+  void version
+  return readSettings()
+}
+
+async function cachedOpened(version: string) {
+  "use cache"
+  cacheTag(JOBS_TAG)
+  cacheLife("max")
+  void version
+  const rows = db().prepare("SELECT job_id, opened_on, answer FROM posting_opens").all() as { job_id: number; opened_on: string; answer: string | null }[]
+  return Object.fromEntries(rows.map((r) => [String(r.job_id), { date: r.opened_on, answer: r.answer === "not_yet" ? ("notYet" as const) : null }]))
+}
+
+async function cachedSources(version: string): Promise<SourceInfo[]> {
+  "use cache"
+  cacheTag(JOBS_TAG)
+  cacheLife("max")
+  void version
+  return readSources()
+}
+
+async function cachedResume(version: string, today: string): Promise<Resume> {
+  "use cache"
+  cacheTag(JOBS_TAG)
+  cacheLife("hours") // also follows edits to resume.md, which don't change the data version
+  void version
+  return readResume(today)
+}
+
+async function cachedLastRun(version: string, today: string): Promise<RunInfo> {
+  "use cache"
+  cacheTag(JOBS_TAG)
+  cacheLife("max")
+  void version
+  const r = db().prepare("SELECT finished_at FROM runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get() as { finished_at: string } | undefined
+  return r ? { date: localDay(r.finished_at), time: localTime(r.finished_at) } : { date: today, time: "not yet" }
+}
+
+/* ---------------- Jobs ---------------- */
+
+type JobRow = {
+  id: number
+  title: string
+  company: string
+  locations: string
+  remote: number
+  source: string
+  ats: string | null
+  role_family: string | null
+  first_seen_at: string
+  salary_min: number | null
+  salary_max: number | null
+  salary_currency: string | null
+  salary_period: string | null
+  url: string | null
+  apply_url: string | null
+  status: string
+  repost_of: number | null
+  description: string | null
+  score: number | null
+  reasons: string | null
+  red_flags: string | null
+}
+
+type HistoryRow = { job_id: number; status: string; changed_at: string; note: string | null }
+
+function readJobs(onlyId?: number): Job[] {
+  const conn = db()
+  const where = onlyId === undefined ? VISIBLE : `j.id = ? AND ${VISIBLE}`
+  const rows = conn
+    .prepare(
+      `SELECT j.id, j.title, j.company, j.locations, j.remote, j.source, j.ats, j.role_family, j.first_seen_at,
+              j.salary_min, j.salary_max, j.salary_currency, j.salary_period, j.url, j.apply_url, j.status, j.repost_of,
+              ${onlyId === undefined ? "NULL" : "j.description"} AS description,
+              s.score, s.reasons, s.red_flags
+       FROM jobs j LEFT JOIN job_scores s ON s.job_id = j.id
+       WHERE ${where}`,
+    )
+    .all(...(onlyId === undefined ? [] : [onlyId])) as JobRow[]
+  if (!rows.length) return []
+
+  const ids = rows.map((r) => r.id)
+  const history = historyOf(ids)
+  const reposts = repostInfo(rows.filter((r) => r.repost_of !== null).map((r) => r.repost_of as number))
+
+  return rows
+    // A new repost whose earlier record you've since moved back to New (Undo, Move back) is the same
+    // job twice until the next run re-links them: show only the earlier one.
+    .filter((r) => !(r.status === "new" && r.repost_of !== null && !reposts.has(r.repost_of)))
+    .map((r) => toJob(r, history.get(r.id) ?? [], r.repost_of === null ? undefined : reposts.get(r.repost_of)))
+    .sort((a, b) => b.score - a.score || Number(b.id) - Number(a.id))
+}
+
+/** Status history per job, oldest first. For the whole list, one query instead of one per job. */
+function historyOf(ids: number[]): Map<number, HistoryRow[]> {
+  const conn = db()
+  const sql =
+    ids.length === 1
+      ? "SELECT job_id, status, changed_at, note FROM status_history WHERE job_id = ? ORDER BY changed_at, id"
+      : `SELECT h.job_id, h.status, h.changed_at, h.note FROM status_history h
+         WHERE h.job_id IN (SELECT value FROM json_each(?)) ORDER BY h.job_id, h.changed_at, h.id`
+  const rows = conn.prepare(sql).all(ids.length === 1 ? ids[0] : JSON.stringify(ids)) as HistoryRow[]
+  const out = new Map<number, HistoryRow[]>()
+  for (const h of rows) {
+    const list = out.get(h.job_id) ?? []
+    list.push(h)
+    out.set(h.job_id, list)
+  }
+  return out
+}
+
+/**
+ * For each earlier record a repost points at: what you did with it and when. Applied (or further,
+ * even if later closed) wins; then saved; then skipped or closed, which count as dismissed.
+ */
+function repostInfo(targetIds: number[]): Map<number, { kind: RepostKind; on: string }> {
+  const out = new Map<number, { kind: RepostKind; on: string }>()
+  if (!targetIds.length) return out
+  const history = historyOf([...new Set(targetIds)])
+  for (const [id, events] of history) {
+    const first = (pred: (s: string) => boolean) => events.find((e) => pred(e.status))
+    const applied = first((s) => s === "applied" || s === "interviewing" || s === "offer")
+    const current = events[events.length - 1]?.status
+    // A record you moved back to New isn't one you acted on any more: no label (Python agrees, dedupe.py Record.acted).
+    if (current === "new") continue
+    const saved = current === "saved" ? first((s) => s === "saved") : undefined
+    const dismissed = current === "skipped" || current === "closed" ? [...events].reverse().find((e) => e.status === current) : undefined
+    const pick: [RepostKind, HistoryRow] | null = applied ? ["applied", applied] : saved ? ["saved", saved] : dismissed ? ["dismissed", dismissed] : null
+    if (pick) out.set(id, { kind: pick[0], on: localDay(pick[1].changed_at) })
+  }
+  return out
+}
+
+const SOURCE_NAME: Record<string, Source> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workable: "Workable", indeed: "Indeed" }
+
+function toJob(r: JobRow, events: HistoryRow[], repost: { kind: RepostKind; on: string } | undefined): Job {
+  const status: Status = isStatus(r.status) ? r.status : "new"
+  const history: StatusEvent[] = events.filter((e) => isStatus(e.status)).map((e) => ({ status: e.status as Status, date: localDay(e.changed_at) }))
+  if (!history.length) history.push({ status: "new", date: localDay(r.first_seen_at) })
+  const lastClosed = [...events].reverse().find((e) => e.status === "closed")
+  return {
+    id: String(r.id),
+    title: r.title,
+    company: r.company,
+    location: locationText(parseList(r.locations), !!r.remote),
+    remote: !!r.remote,
+    source: SOURCE_NAME[r.ats ?? r.source] ?? "Indeed",
+    // Every feed job has a family; one you acted on before the family rules changed may not.
+    family: isFamily(r.role_family) ? (r.role_family as Family) : "software",
+    score: r.score ?? 0,
+    foundOn: localDay(r.first_seen_at),
+    salary: salaryOf(r),
+    reasons: parseList(r.reasons),
+    flags: parseList(r.red_flags),
+    repostOf: repost && r.repost_of !== null ? { jobId: String(r.repost_of), ...repost } : undefined,
+    about: r.description ?? "",
+    does: [],
+    wants: [],
+    status,
+    history,
+    closedReason: status === "closed" ? (lastClosed?.note ?? undefined) : undefined,
+    url: safeUrl(r.url) ?? safeUrl(r.apply_url),
+  }
+}
+
+/** A JSON array of strings from the database; anything else becomes an empty list. */
+function parseList(raw: string | null): string[] {
+  if (!raw) return []
+  try {
+    const v: unknown = JSON.parse(raw)
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : []
+  } catch {
+    return []
+  }
+}
+
+/** "Tempe, AZ", "Tempe, AZ + 2 more", "Tempe, AZ or remote", "Remote (US)". */
+function locationText(locations: string[], remote: boolean): string {
+  const first = locations[0]
+  if (!first) return remote ? "Remote (US)" : "Location not listed"
+  const more = locations.length > 1 ? ` + ${locations.length - 1} more` : ""
+  const mentionsRemote = locations.some((l) => /remote/i.test(l))
+  return `${first}${more}${remote && !mentionsRemote ? " or remote" : ""}`
+}
+
+const PER_YEAR: Record<string, number> = { year: 1, month: 12, week: 52, day: 260, hour: 2080 }
+
+/** Yearly range in thousands of US dollars, if the posting gives one (hourly pay × 2080 hours, and so on). */
+function salaryOf(r: Pick<JobRow, "salary_min" | "salary_max" | "salary_currency" | "salary_period">): [number, number] | undefined {
+  if (r.salary_currency && r.salary_currency.toUpperCase() !== "USD") return undefined
+  const lo = r.salary_min ?? r.salary_max
+  const hi = r.salary_max ?? r.salary_min
+  if (lo === null || hi === null || lo <= 0) return undefined
+  // No period given: a number this size is a yearly salary; anything smaller is too unclear to show.
+  const factor = r.salary_period ? PER_YEAR[r.salary_period] : lo >= 10_000 ? 1 : undefined
+  if (!factor) return undefined
+  const k = (v: number) => Math.round((v * factor) / 1000)
+  return [k(Math.min(lo, hi)), k(Math.max(lo, hi))]
+}
+
+/* ---------------- Settings, sources, resume ---------------- */
+
+function settingValue(key: string): unknown {
+  const r = db().prepare("SELECT value FROM app_settings WHERE key = ?").get(key) as { value: string } | undefined
+  if (!r) return undefined
+  try {
+    return JSON.parse(r.value)
+  } catch {
+    return undefined
+  }
+}
+
+function readSettings(): Settings {
+  const aging = settingValue("aging") as Partial<AgingRule> | undefined
+  const cutoff = settingValue("cutoff")
+  const days = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback)
+  return {
+    aging: clampAging(
+      { olderAfterDays: days(aging?.olderAfterDays, DEFAULT_AGING.olderAfterDays), hideAfterDays: days(aging?.hideAfterDays, DEFAULT_AGING.hideAfterDays) },
+      DEFAULT_AGING,
+    ),
+    cutoff: typeof cutoff === "number" && Number.isFinite(cutoff) ? clampCutoff(cutoff) : DEFAULT_CUTOFF,
+    filters: structuredClone(FILTERS),
+  }
+}
+
+function readSources(): SourceInfo[] {
+  const conn = db()
+  const boards = new Map(
+    (conn.prepare("SELECT ats, COUNT(*) AS n FROM companies WHERE active = 1 GROUP BY ats").all() as { ats: string; n: number }[]).map((r) => [r.ats, r.n]),
+  )
+  const last = conn.prepare("SELECT id FROM runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get() as { id: number } | undefined
+  const found = new Map(
+    last
+      ? (conn.prepare("SELECT source, SUM(jobs_found) AS n FROM run_sources WHERE run_id = ? GROUP BY source").all(last.id) as { source: string; n: number }[]).map(
+          (r) => [r.source, r.n],
+        )
+      : [],
+  )
+  const board = (ats: string): SourceInfo => {
+    const n = boards.get(ats) ?? 0
+    return { name: SOURCE_NAME[ats], what: `${n} company job ${n === 1 ? "board" : "boards"}`, enabled: n > 0, found: found.get(ats) ?? 0, health: "ok" }
+  }
+  return [
+    board("greenhouse"),
+    board("lever"),
+    board("ashby"),
+    board("workable"),
+    { name: "Indeed", what: "Search: tech roles near Phoenix, and remote in the US", enabled: true, found: found.get("indeed") ?? 0, health: "ok" },
+  ]
+}
+
+/** data/resume.md (next to the database). Skills are the ones the last scoring used. */
+function readResume(today: string): Resume {
+  const file = path.join(path.dirname(dbPath()), "resume.md")
+  let uploadedOn = today
+  let text = ""
+  try {
+    uploadedOn = localDay(statSync(file).mtime)
+    text = readFileSync(file, "utf8")
+  } catch {
+    // No resume yet: the panel still shows, with no skills.
+  }
+  const stored = settingValue("resume_skills")
+  const skills = Array.isArray(stored) ? stored.filter((s): s is string => typeof s === "string") : skillsSection(text)
+  return { fileName: path.basename(file), uploadedOn, skills }
+}
+
+/** Before the first scoring: the items under "## Skills", the way the resume lists them. */
+function skillsSection(markdown: string): string[] {
+  const out: string[] = []
+  let inSkills = false
+  for (const line of markdown.split("\n")) {
+    if (line.startsWith("## ")) inSkills = /skills/i.test(line)
+    else if (inSkills && /^\s*[-*]/.test(line)) {
+      const items = line.split(":").slice(-1)[0].replace(/[()[\]]/g, ",")
+      out.push(...items.split(",").map((s) => s.replace(/\*/g, "").trim()).filter(Boolean))
+    }
+  }
+  return [...new Set(out)]
 }

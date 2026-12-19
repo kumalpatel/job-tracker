@@ -1,14 +1,15 @@
 "use client"
 
 /**
- * New matches: 10 at a time, with an All / Software / Data filter kept in the URL (?family=data),
- * so a job page opened from here steps through the same filtered list and Back returns to it.
- * Side column: Older, Below your cutoff and Skipped (collapsed), plus a line about hidden jobs.
+ * New matches: 10 at a time, with a Role filter (one of the 11 role families) kept in the URL
+ * (?family=ai_ml), so a job page opened from here steps through the same filtered list and Back
+ * returns to it. Side column: Older, Below your cutoff and Skipped (collapsed, narrowed by the same
+ * filter), plus a line about hidden jobs.
  */
 import { ChevronDown, EyeOff, Search, Sparkles, Undo2 } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { useId, useState, useSyncExternalStore } from "react"
+import { useEffect, useId, useState, useSyncExternalStore } from "react"
 
 import { MatchRow, Meta, TitleLink } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
@@ -16,8 +17,9 @@ import { Block, Empty, keepFocusAfter, PageHeader } from "@/components/app/page-
 import { useSearch } from "@/components/app/search"
 import { focusRing, press, shell, typeScale } from "@/components/app/styles"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { plural } from "@/lib/format"
-import { FAMILY_LABEL, freshPhrase, isFamily, type From } from "@/lib/lifecycle"
+import { FAMILIES, FAMILY_LABEL, freshPhrase, isFamily, isLockedRepost, type From } from "@/lib/lifecycle"
 import { ROUTES } from "@/lib/routes"
 import type { Family, Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -35,7 +37,15 @@ export function NewMatches() {
   const [shown, setShown] = useState({ family, n: PAGE })
   // A new filter starts again at the first 10.
   const count = shown.family === family ? shown.n : PAGE
-  const setFamily = (f: Family | null) => router.replace(f ? `${pathname}?family=${f}` : pathname, { scroll: false })
+  // Choosing a role replaces the URL (no extra Back step) and keeps the #section you were looking at.
+  const setFamily = (f: Family | null) =>
+    router.replace(`${pathname}${f ? `?family=${f}` : ""}${window.location.hash}`, { scroll: false })
+
+  // An unknown ?family= is treated as All roles, and dropped from the URL.
+  const unknownFamily = raw !== null && !family
+  useEffect(() => {
+    if (unknownFamily) router.replace(`${pathname}${window.location.hash}`, { scroll: false })
+  }, [unknownFamily, pathname, router])
 
   const inFamily = (j: Job) => !family || j.family === family
   const fresh = lists.newMatches.filter(inFamily)
@@ -47,15 +57,16 @@ export function NewMatches() {
 
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="New matches" aside={<FamilyToggle value={family} onChange={setFamily} />}>
-        {plural(fresh.length, family ? `${FAMILY_LABEL[family].toLowerCase()} job` : "job")} {freshPhrase(aging)} that you haven&apos;t saved or skipped. Best match first.
+      <PageHeader title="New matches" aside={<RoleSelect value={family} onChange={setFamily} />}>
+        {plural(fresh.length, "job")}
+        {family ? ` in ${FAMILY_LABEL[family]}` : ""} {freshPhrase(aging)} that you haven&apos;t saved or skipped. Best match first.
       </PageHeader>
 
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-12">
         <Block
           id="fresh"
           title={family ? `${FAMILY_LABEL[family]} roles, best match first` : "Best match first"}
-          note={`Showing ${visible.length} of ${fresh.length} · Save moves a job to To apply, Skip hides it`}
+          note={fresh.length ? `Showing ${visible.length} of ${fresh.length} · Save moves a job to To apply, Skip hides it` : undefined}
           className="min-w-0 lg:col-span-8"
         >
           {fresh.length ? (
@@ -75,6 +86,12 @@ export function NewMatches() {
                 </div>
               )}
             </>
+          ) : family ? (
+            <Empty icon={Sparkles} title={`No new ${FAMILY_LABEL[family]} matches right now.`}>
+              <Link href={ROUTES.newMatches} replace scroll={false} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-2", press)}>
+                Show all roles
+              </Link>
+            </Empty>
           ) : (
             <Empty icon={Sparkles} title="You're caught up">
               Nothing new left to decide on.{filterNote} The next check runs tomorrow at {lastRun.time}.
@@ -126,42 +143,41 @@ export function NewMatches() {
             </ol>
           </Collapsible>
 
-          <Skipped />
+          <Skipped family={family} />
         </div>
       </div>
     </main>
   )
 }
 
-function FamilyToggle({ value, onChange }: { value: Family | null; onChange: (f: Family | null) => void }) {
+/**
+ * The Role filter: All roles plus the 11 families, each with its count of new matches. A family is
+ * listed only when it has something in New matches or the side column (or it's the one chosen).
+ */
+function RoleSelect({ value, onChange }: { value: Family | null; onChange: (f: Family | null) => void }) {
   const { lists } = useLifecycle()
-  const n = (f: Family | null) => lists.newMatches.filter((j) => !f || j.family === f).length
-  const options: { value: Family | null; label: string }[] = [
-    { value: null, label: "All" },
-    { value: "software", label: FAMILY_LABEL.software },
-    { value: "data", label: FAMILY_LABEL.data },
-  ]
+  const newCount = (f: Family | null) => lists.newMatches.filter((j) => !f || j.family === f).length
+  const present = new Set([...lists.newMatches, ...lists.older, ...lists.belowCutoff, ...lists.skipped].map((j) => j.family))
+  const families = FAMILIES.filter((f) => f === value || present.has(f))
+  const label = (v: string | null) => (isFamily(v) ? FAMILY_LABEL[v] : "All roles")
   return (
-    <div role="group" aria-label="Kind of role" className="flex gap-1 rounded-xl bg-muted p-1">
-      {options.map((o) => (
-        <button
-          key={o.label}
-          type="button"
-          aria-pressed={value === o.value}
-          onClick={() => onChange(o.value)}
-          className={cn(
-            "rounded-lg px-3 py-1 text-sm font-semibold transition-colors",
-            focusRing,
-            press,
-            value === o.value ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {o.label} <span className="font-normal text-muted-foreground tabular-nums">{n(o.value)}</span>
-        </button>
-      ))}
-    </div>
+    <Select value={value ?? ALL} onValueChange={(v) => onChange(isFamily(v) ? v : null)}>
+      <SelectTrigger aria-label="Role" className={cn("min-w-40 bg-card", focusRing, press)}>
+        <SelectValue>{(v: string | null) => label(v)}</SelectValue>
+      </SelectTrigger>
+      <SelectContent align="end" alignItemWithTrigger={false} className="min-w-56">
+        {[ALL, ...families].map((f) => (
+          <SelectItem key={f} value={f}>
+            <span className="flex-1">{label(f)}</span>
+            <span className="text-muted-foreground tabular-nums">{newCount(isFamily(f) ? f : null)}</span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
+
+const ALL = "all"
 
 const subscribeHash = (onChange: () => void) => {
   window.addEventListener("hashchange", onChange)
@@ -240,7 +256,7 @@ function CompactRow({ job, from, family }: { job: Job; from: From; family: Famil
         </p>
       </div>
       <div className="flex gap-2">
-        {!job.repostOf && (
+        {!isLockedRepost(job) && (
           <Button variant="outline" size="xs" onClick={(e) => (keepFocusAfter(e.currentTarget.closest("li")), save(job.id))} className={press}>
             Save
             <span className="sr-only"> {job.title}</span>
@@ -274,24 +290,25 @@ function SearchButton() {
   )
 }
 
-function Skipped() {
+function Skipped({ family }: { family: Family | null }) {
   const { lists, moveTo } = useLifecycle()
-  const n = lists.skipped.length
+  const skipped = lists.skipped.filter((j) => !family || j.family === family)
+  const n = skipped.length
   return (
     <Collapsible
       id="skipped"
       title="Skipped"
-      note="Jobs you passed on, all roles. They won't come back as new."
+      note={`Jobs you passed on. They won't come back as new.${family ? ` ${FAMILY_LABEL[family]} roles only.` : ""}`}
       count={n}
       showLabel={`Show ${n} skipped`}
       emptyText="Nothing skipped yet."
     >
       <ol className="flex flex-col divide-y border-t">
-        {lists.skipped.map((j) => (
+        {skipped.map((j) => (
           <li key={j.id} className="flex items-center gap-3 px-5 py-3">
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-bold">
-                <TitleLink job={j} from="skipped" />
+                <TitleLink job={j} from="skipped" filter={family} />
               </p>
               <p className="truncate text-xs text-muted-foreground">{j.company}</p>
             </div>

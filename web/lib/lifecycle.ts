@@ -9,6 +9,11 @@ import type { AgingRule, Family, Job, Status, StatusEvent } from "./types"
 /* ---------------- Words ---------------- */
 
 /** The forward path, in order. Closed and Skipped are exits, not steps. */
+export const STATUSES = ["new", "saved", "applied", "interviewing", "offer", "closed", "skipped"] as const satisfies Status[]
+export const isStatus = (v: unknown): v is Status => typeof v === "string" && (STATUSES as readonly string[]).includes(v)
+/** Job ids are the database's row ids, as strings. */
+export const isJobId = (v: unknown): v is string => typeof v === "string" && /^\d{1,15}$/.test(v)
+
 export const FLOW = ["new", "saved", "applied", "interviewing", "offer"] as const satisfies Status[]
 /** The part of the path that counts as "an application" (after you've sent it). */
 export const APPLICATION_STAGES = ["applied", "interviewing", "offer"] as const satisfies Status[]
@@ -46,7 +51,34 @@ export const PLACE: Record<Status, string> = {
   skipped: "Skipped",
 }
 
-export const FAMILY_LABEL: Record<Family, string> = { software: "Software", data: "Data" }
+/** The 11 role families, in the order the Role filter lists them (labels match the database). */
+export const FAMILIES = [
+  "software",
+  "web",
+  "mobile",
+  "ai_ml",
+  "data",
+  "devops_cloud",
+  "qa",
+  "security",
+  "it_systems",
+  "solutions_support",
+  "product_platform",
+] as const satisfies readonly Family[]
+
+export const FAMILY_LABEL: Record<Family, string> = {
+  software: "Software",
+  web: "Web",
+  mobile: "Mobile",
+  ai_ml: "AI & ML",
+  data: "Data",
+  devops_cloud: "DevOps & cloud",
+  qa: "QA & testing",
+  security: "Security",
+  it_systems: "IT & systems",
+  solutions_support: "Solutions & support",
+  product_platform: "Product & platform",
+}
 
 export const isApplication = (s: Status): s is ApplicationStage => (APPLICATION_STAGES as readonly Status[]).includes(s)
 export const isExit = (s: Status) => s === "closed" || s === "skipped"
@@ -99,10 +131,13 @@ export function ageBucket(foundOn: string, rule: AgingRule, today: string): AgeB
   return "fresh"
 }
 
-/** Keep the rule sane: at least 1 day, and hiding always comes after Older. */
+/** The most days the aging rule can be set to (Settings' day fields stop here too). */
+export const MAX_AGING_DAYS = 60
+
+/** Keep the rule sane: 1 to 60 days, and hiding always comes after Older. Client and server share it. */
 export function clampAging(next: Partial<AgingRule>, current: AgingRule): AgingRule {
-  const olderAfterDays = Math.max(1, Math.round(next.olderAfterDays ?? current.olderAfterDays))
-  const hideAfterDays = Math.max(olderAfterDays + 1, Math.round(next.hideAfterDays ?? current.hideAfterDays))
+  const olderAfterDays = Math.min(MAX_AGING_DAYS - 1, Math.max(1, Math.round(next.olderAfterDays ?? current.olderAfterDays)))
+  const hideAfterDays = Math.min(MAX_AGING_DAYS, Math.max(olderAfterDays + 1, Math.round(next.hideAfterDays ?? current.hideAfterDays)))
   return { olderAfterDays, hideAfterDays }
 }
 
@@ -157,18 +192,33 @@ export function wording(to: Status, from: Status): { headline: string; where: st
   }
 }
 
+/** "Already applied Nov 20", "Already saved Dec 2", "Dismissed Dec 3": the label a repost carries. */
+export function repostLabel(r: NonNullable<Job["repostOf"]>): string {
+  const on = formatDate(r.on)
+  return r.kind === "applied" ? `Already applied ${on}` : r.kind === "saved" ? `Already saved ${on}` : `Dismissed ${on}`
+}
+
+/**
+ * A new repost of a job you applied to or saved: it can only be skipped. A repost of one you
+ * dismissed can still be saved, so it isn't locked.
+ */
+export const isLockedRepost = (job: Pick<Job, "status" | "repostOf">) => job.status === "new" && !!job.repostOf && job.repostOf.kind !== "dismissed"
+
 /** Why a save is refused, or null if it's allowed. */
 export function saveBlocked(job: Pick<Job, "status" | "repostOf">): { headline: string; where: string } | null {
-  if (job.repostOf && job.status === "new")
-    return { headline: `Already applied ${formatDate(job.repostOf.appliedOn)}`, where: "this is a repost, so it can't be saved again" }
+  if (isLockedRepost(job) && job.repostOf)
+    return { headline: repostLabel(job.repostOf), where: "this is a repost, so it can't be saved again" }
   if (isApplication(job.status) || job.status === "saved") return { headline: `Already ${STATUS_LABEL[job.status]}`, where: `it's in ${PLACE[job.status]}` }
   return null
 }
 
 /** Why "Mark as applied" is refused, or null if it's allowed. */
 export function applyBlocked(job: Pick<Job, "status" | "repostOf">): { headline: string; where: string } | null {
-  if (job.repostOf && job.status === "new")
-    return { headline: `Already applied ${formatDate(job.repostOf.appliedOn)}`, where: "this is a repost of that application" }
+  if (isLockedRepost(job) && job.repostOf)
+    return {
+      headline: repostLabel(job.repostOf),
+      where: job.repostOf.kind === "applied" ? "this is a repost of that application" : "mark the saved one as applied instead",
+    }
   if (isApplication(job.status)) return { headline: "Already applied", where: `it's in ${PLACE[job.status]}` }
   return null
 }
@@ -271,14 +321,14 @@ export function searchJobs(jobs: Job[], query: string): Job[] {
 export type From = "new" | "older" | "below" | "skipped" | "to-apply" | "applications" | "closed"
 export const FROMS: From[] = ["new", "older", "below", "skipped", "to-apply", "applications", "closed"]
 export const isFrom = (v: string | null | undefined): v is From => !!v && (FROMS as string[]).includes(v)
-export const isFamily = (v: string | null | undefined): v is Family => v === "software" || v === "data"
+export const isFamily = (v: string | null | undefined): v is Family => !!v && (FAMILIES as readonly string[]).includes(v)
 
-/** Lists on New matches that the Software / Data filter applies to. */
-export const FILTERABLE: From[] = ["new", "older", "below"]
+/** Lists on New matches that the Role filter applies to: the main list and the whole side column. */
+export const FILTERABLE: From[] = ["new", "older", "below", "skipped"]
 
 export const isStage = (v: string | null | undefined): v is ApplicationStage => !!v && (APPLICATION_STAGES as readonly string[]).includes(v)
 
-/** The filter a list was being viewed with: Software / Data on New matches, or one stage on Applications. */
+/** The filter a list was being viewed with: a role family on New matches, or one stage on Applications. */
 export type ListFilter = Family | ApplicationStage
 
 /** `filter`, if it's one that applies to that list; otherwise null. */
@@ -310,7 +360,7 @@ export function statusesOf(from: From, filter?: ListFilter | null): Status[] {
 
 /**
  * The jobs a job page steps through, in the order that list shows them. For the New matches lists,
- * the Software / Data filter you were viewing carries over; for Applications, the stage.
+ * the role family you were viewing carries over; for Applications, the stage.
  */
 export function listFor(from: From, lists: Lists, filter?: ListFilter | null): Job[] {
   const f = filterFor(from, filter)
@@ -323,7 +373,7 @@ export function listFor(from: From, lists: Lists, filter?: ListFilter | null): J
     case "below":
       return lists.belowCutoff.filter(inFamily)
     case "skipped":
-      return lists.skipped
+      return lists.skipped.filter(inFamily)
     case "to-apply":
       return lists.toApply
     case "applications":
