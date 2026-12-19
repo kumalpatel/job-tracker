@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { LifecycleProvider } from "@/components/app/lifecycle-provider"
+import { LifecycleProvider, type LifecycleWrites } from "@/components/app/lifecycle-provider"
 import { Shell } from "@/components/app/shell"
 import { Applications } from "@/components/pages/applications"
 import { Home } from "@/components/pages/home"
@@ -10,8 +10,9 @@ import { NewMatches } from "@/components/pages/new-matches"
 import { SettingsPage } from "@/components/pages/settings"
 import { Styleguide } from "@/components/pages/styleguide"
 import { ToApply } from "@/components/pages/to-apply"
-import { getJobs, getLastRun, getResume, getSettings, getSources, getToday } from "@/lib/data"
 import type { Job, Resume, RunInfo, Settings, SourceInfo } from "@/lib/types"
+
+import { FAKE_JOBS, FAKE_RESUME, FAKE_RUN, FAKE_SETTINGS, FAKE_SOURCES, FAKE_TODAY } from "./fixtures/fake-data"
 
 const nav = vi.hoisted(() => ({ pathname: "/", search: "", push: vi.fn(), replace: vi.fn() }))
 vi.mock("next/navigation", () => ({
@@ -22,8 +23,8 @@ vi.mock("next/navigation", () => ({
 
 let jobs: Job[], settings: Settings, today: string, lastRun: RunInfo, sources: SourceInfo[], resume: Resume
 
-beforeAll(async () => {
-  ;[jobs, settings, today, lastRun, sources, resume] = await Promise.all([getJobs(), getSettings(), getToday(), getLastRun(), getSources(), getResume()])
+beforeAll(() => {
+  ;[jobs, settings, today, lastRun, sources, resume] = [structuredClone(FAKE_JOBS).sort((a, b) => b.score - a.score), FAKE_SETTINGS, FAKE_TODAY, FAKE_RUN, FAKE_SOURCES, FAKE_RESUME]
   // jsdom has no ResizeObserver (the timeline measures its width).
   globalThis.ResizeObserver ??= class {
     observe() {}
@@ -36,14 +37,14 @@ beforeEach(() => {
   nav.pathname = "/"
   nav.search = ""
   nav.push.mockReset()
-  localStorage.clear()
+  nav.replace.mockReset()
 })
 
-function renderApp(page: React.ReactNode, pathname = "/", search = "") {
+function renderApp(page: React.ReactNode, pathname = "/", search = "", writes?: LifecycleWrites) {
   nav.pathname = pathname
   nav.search = search
   return render(
-    <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+    <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} writes={writes}>
       <Shell>{page}</Shell>
     </LifecycleProvider>,
   )
@@ -141,5 +142,80 @@ describe("Did you apply? check-in", () => {
     fireEvent.click(within(question).getByRole("button", { name: "Yes, applied" }))
     expect(screen.getByRole("status")).toHaveTextContent("Marked as applied")
     open.mockRestore()
+  })
+})
+
+describe("Role filter", () => {
+  it("lists All roles and only the families that have jobs, with new-match counts", async () => {
+    renderApp(<NewMatches />, "/new")
+    const trigger = screen.getByRole("combobox", { name: "Role" })
+    expect(trigger).toHaveTextContent("All roles")
+    fireEvent.click(trigger)
+    const options = await screen.findAllByRole("option")
+    expect(options.map((o) => o.textContent?.replace(/\d+$/, ""))).toEqual(["All roles", "Software", "Data"])
+  })
+
+  it("shows the chosen family even with nothing in it, and offers all roles", () => {
+    renderApp(<NewMatches />, "/new", "family=ai_ml")
+    expect(screen.getByRole("combobox", { name: "Role" })).toHaveTextContent("AI & ML")
+    expect(screen.getByText("No new AI & ML matches right now.")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Show all roles" })).toHaveAttribute("href", "/new")
+  })
+
+  it("drops an unknown family from the URL", () => {
+    renderApp(<NewMatches />, "/new", "family=marketing")
+    expect(screen.getByRole("combobox", { name: "Role" })).toHaveTextContent("All roles")
+    expect(nav.replace).toHaveBeenCalledWith("/new", { scroll: false })
+  })
+})
+
+describe("Saving", () => {
+  const ok = async () => ({ ok: true as const })
+  const writesWith = (saveStatus: LifecycleWrites["saveStatus"]): LifecycleWrites => ({
+    saveStatus,
+    undoActions: vi.fn(ok),
+    saveOpened: vi.fn(ok),
+    saveNotYet: vi.fn(ok),
+    saveSettings: vi.fn(ok),
+  })
+
+  it("sends Save to the database with the move it made", () => {
+    const saveStatus = vi.fn(ok)
+    renderApp(<Home />, "/", "", writesWith(saveStatus))
+    const best = screen.getByRole("region", { name: "Best new matches" })
+    fireEvent.click(within(best).getAllByRole("button", { name: /^Save/ })[0])
+    expect(saveStatus).toHaveBeenCalledWith(expect.objectContaining({ from: "new", to: "saved", actionId: expect.stringMatching(/^[0-9a-f-]{36}$/) }))
+  })
+
+  it("puts the job back and says so when the database refuses", async () => {
+    const saveStatus = vi.fn(async () => ({ ok: false as const, error: "the database is busy with a run" }))
+    renderApp(<Home />, "/", "", writesWith(saveStatus))
+    const best = screen.getByRole("region", { name: "Best new matches" })
+    const first = within(best).getAllByRole("link").find((a) => a.getAttribute("href")?.startsWith("/job/"))!.getAttribute("href")
+    fireEvent.click(within(best).getAllByRole("button", { name: /^Save/ })[0])
+    expect(await screen.findByText(/Couldn't save/)).toBeInTheDocument()
+    expect(screen.getByRole("status")).toHaveTextContent("the database is busy with a run · it's back in New matches")
+    expect(within(best).getAllByRole("link").map((a) => a.getAttribute("href"))).toContain(first)
+  })
+})
+
+describe("Settings", () => {
+  it("shows experience, places, remote and sources read-only, and saves the cutoff", async () => {
+    const saveSettings = vi.fn(async () => ({ ok: true as const }))
+    const ok = async () => ({ ok: true as const })
+    renderApp(<SettingsPage filters={settings.filters} sources={sources} resume={resume} />, "/settings", "", {
+      saveStatus: ok,
+      undoActions: ok,
+      saveOpened: ok,
+      saveNotYet: ok,
+      saveSettings,
+    })
+    expect(screen.getAllByText(/Not used yet/)).toHaveLength(2)
+    expect(screen.queryByText("Kinds of role")).not.toBeInTheDocument()
+    for (const sw of screen.getAllByRole("switch")) expect(sw).toHaveAttribute("aria-disabled", "true")
+    const hide = screen.getByLabelText("Hide after")
+    fireEvent.change(hide, { target: { value: "20" } })
+    fireEvent.blur(hide)
+    await vi.waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ aging: { olderAfterDays: 3, hideAfterDays: 20 } })), { timeout: 2000 })
   })
 })

@@ -1,8 +1,9 @@
 /**
- * Fake data for the app shell, until the daily run fills SQLite. Only lib/data.ts reads this file.
- * "Today" is fixed at FAKE_TODAY so every date below means the same thing on every render.
+ * Test fixtures: the fake data the app shell was built with. The page and store tests render it
+ * directly; tests/fixtures/db.ts loads it into a throwaway SQLite file for the data-module tests.
+ * "Today" is fixed at FAKE_TODAY so every date below means the same thing on every run.
  */
-import type { Job, Resume, RunInfo, Settings, SourceInfo } from "./types"
+import type { Job, Resume, RunInfo, Settings, SourceInfo } from "@/lib/types"
 
 export const FAKE_TODAY = "2026-12-18"
 
@@ -12,7 +13,6 @@ export const FAKE_SETTINGS: Settings = {
   aging: { olderAfterDays: 3, hideAfterDays: 14 },
   cutoff: 60,
   filters: {
-    families: ["software", "data"],
     levelOptions: ["0–1 years", "1–3 years", "3–5 years"],
     levels: ["0–1 years", "1–3 years"],
     places: ["Phoenix metro", "Tucson", "Prescott"],
@@ -1569,7 +1569,8 @@ export const FAKE_JOBS: Job[] = [
     "flags": [],
     "repostOf": {
       "jobId": "fernway-backend",
-      "appliedOn": "2026-10-06"
+      "kind": "applied",
+      "on": "2026-10-06"
     },
     "about": "Fernway Payments moves money for small property managers.",
     "does": [
@@ -2529,7 +2530,8 @@ export const FAKE_JOBS: Job[] = [
     ],
     "repostOf": {
       "jobId": "gen-71",
-      "appliedOn": "2026-11-06"
+      "kind": "applied",
+      "on": "2026-11-06"
     },
     "url": "https://example.com/jobs/gen-71-repost"
   },
@@ -3743,7 +3745,8 @@ export const FAKE_JOBS: Job[] = [
     ],
     "repostOf": {
       "jobId": "gen-64",
-      "appliedOn": "2026-12-03"
+      "kind": "applied",
+      "on": "2026-12-03"
     },
     "url": "https://example.com/jobs/gen-64-repost"
   },
@@ -4151,7 +4154,8 @@ export const FAKE_JOBS: Job[] = [
     ],
     "repostOf": {
       "jobId": "gen-65",
-      "appliedOn": "2026-11-23"
+      "kind": "applied",
+      "on": "2026-11-23"
     },
     "url": "https://example.com/jobs/gen-65-repost"
   },
