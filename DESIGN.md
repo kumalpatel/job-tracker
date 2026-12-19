@@ -27,8 +27,9 @@ Why: it was calm without hiding anything. The home has a handful of blocks, and 
 ### New matches: Role filter
 - Every job has exactly one role family. The filter narrows the list; it never changes the order. The score does the ranking.
 - **Control:** a single-select shadcn Select in the page header aside. The trigger reads "All roles" by default, or the chosen family ("AI & ML"), with an outlined chevron. Compact size, same height as the other header controls. At 390px it sits on its own line under the heading.
-- **Options,** in this order, each with its count of new matches on the right in muted text: All roles · Software · Web · Mobile · AI & ML · Data · DevOps & cloud · QA & testing · Security · IT & systems · Solutions & support · Product & platform. Families with 0 new matches are hidden. The selected one shows a check.
+- **Options,** in this order, each with its count of new matches on the right in muted text: All roles · Software · Web · Mobile · AI & ML · Data · DevOps & cloud · QA & testing · Security · IT & systems · Solutions & support · Product & platform. A family is hidden only when it has nothing in New matches or the side column, so you can still filter Older or Skipped by it; the count shows new matches and may be 0. The selected one shows a check.
 - **URL:** `?family=<key>` (`software`, `web`, `mobile`, `ai_ml`, `data`, `devops_cloud`, `qa`, `security`, `it_systems`, `solutions_support`, `product_platform`). All roles has no `family` value. Choosing an option replaces the URL, it doesn't add a history step.
+- **Side column too:** the filter also narrows Older, Below your cutoff and Skipped, and their counts. Stepping from one of them keeps the family (`?from=older&family=data`). The option counts stay counts of new matches.
 - **Unknown `?family=` value:** treated as All roles, and dropped from the URL.
 - **Known family with no jobs** (e.g. an old link): the trigger still shows that family, and the list says "No new AI & ML matches right now." with a "Show all roles" link.
 - **Settings stays out of it.** Families aren't something you can turn on or off, so "What to look for" doesn't list them.
@@ -75,7 +76,7 @@ New → **To apply** → Applied → Interviewing → Offer, or Closed / Skipped
 
 ## Decided (Dec 2026, were open questions)
 - **Filter carries into stepping:** the Role filter on New matches carries into Save & next. Stepping stays within what you're viewing.
-- **Eleven role families (Dec 2026):** the All / Software / Data toggle became a Role dropdown with eleven families, because twelve options don't fit a toggle at 390px. Single-select, so the URL and stepping rules stay as they were.
+- **Eleven role families (Dec 2026):** the All / Software / Data toggle became a Role dropdown with eleven families, because twelve options don't fit a toggle at 390px. Single-select, so the URL and stepping rules stay as they were. Kumal confirmed: it narrows the side column too, and choosing a role replaces the URL (no extra Back step).
 - **To apply stepping:** yes. A saved job opened from To apply gets "Mark as applied & next" (A), with the same stepping and counter.
 - **Timeline window:** the last 6 weeks, fixed. No zoom yet; revisit once there are months of history.
 - **Job titles stay in the normal text colour.** The accent goes only on page headings, and only in dark mode.
