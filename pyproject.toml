@@ -3,7 +3,11 @@ name = "job-tracker"
 version = "0.1.0"
 description = "Daily ranked job feed from public ATS boards and Indeed."
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "httpx>=0.29.0",
+    "pyyaml>=6.0.5",
+]
 
 [dependency-groups]
 dev = ["pytest>=8"]
