@@ -275,7 +275,7 @@ CREATE TABLE short_links (
 
 
 # v4: scores against the resume (score.py). Derived data, recomputed every run; a job outside the
-# feed keeps its row with score NULL. job_embeddings caches the description's chunk vectors so a run
+# feed keeps its row with score NULL (a job you acted on keeps its last score). job_embeddings caches the description's chunk vectors so a run
 # only embeds new or changed descriptions.
 _SCHEMA_V4 = """
 CREATE TABLE job_scores (
@@ -314,6 +314,28 @@ CREATE TABLE job_skill_matches (
 """
 
 
+# v6: what the dashboard writes. app_settings holds one JSON value per key: the aging rule and score
+# cutoff (written by the dashboard) and resume_skills (written by scoring, shown in Settings). posting_opens remembers "Open posting" clicks and the "Did you apply?" answer.
+# status_history.action_id ties the rows one dashboard action wrote together, so Undo can remove them.
+_SCHEMA_V6 = """
+CREATE TABLE app_settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE posting_opens (
+    job_id     INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    opened_on  TEXT NOT NULL,
+    answer     TEXT CHECK (answer IS NULL OR answer = 'not_yet'),
+    updated_at TEXT NOT NULL
+);
+
+ALTER TABLE status_history ADD COLUMN action_id TEXT;
+CREATE INDEX status_history_action ON status_history(action_id);
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -327,6 +349,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V3, foreign_keys_off=True),
     Migration(_SCHEMA_V4),
     Migration(_SCHEMA_V5),
+    Migration(_SCHEMA_V6),
 )
 
 

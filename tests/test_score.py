@@ -330,6 +330,21 @@ def test_job_leaving_the_feed_keeps_its_row_with_no_score(conn):
     assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 4
 
 
+def test_job_you_acted_on_keeps_its_last_score_when_its_listing_closes(conn):
+    score.score_all(conn, CV, FakeEmbedder(), now=NOW)
+    before = conn.execute("SELECT score FROM job_scores WHERE job_id = 1").fetchone()["score"]
+    conn.execute("UPDATE jobs SET status = 'applied', listing_closed_at = '2026-12-19' WHERE id = 1")
+    summary = score.score_all(conn, CV, FakeEmbedder(), now=NOW)
+    assert summary.unscored == 0
+    assert conn.execute("SELECT score FROM job_scores WHERE job_id = 1").fetchone()["score"] == before
+
+
+def test_scoring_records_the_resume_skills_for_the_dashboard(conn):
+    score.score_all(conn, CV, FakeEmbedder(), now=NOW)
+    row = conn.execute("SELECT value FROM app_settings WHERE key = 'resume_skills'").fetchone()
+    assert json.loads(row["value"]) == list(CV.skills)
+
+
 def test_empty_feed_scores_nothing(tmp_path):
     c = db.connect(tmp_path / "e.db")
     assert score.score_all(c, CV, FakeEmbedder(), now=NOW).scored == 0

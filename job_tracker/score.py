@@ -544,9 +544,17 @@ def score_all(
         )  # fmt: skip
         summary.unscored = conn.execute(
             "UPDATE job_scores SET score = NULL, family_percentile = NULL, scored_at = ? "
-            "WHERE score IS NOT NULL AND job_id NOT IN (SELECT id FROM _pool)",
+            # A job you acted on keeps its last score when its listing closes (Kumal, Dec 2026).
+            "WHERE score IS NOT NULL AND job_id NOT IN (SELECT id FROM _pool) "
+            "AND job_id NOT IN (SELECT id FROM jobs WHERE status != 'new')",
             (scored_at,),
         ).rowcount
+        # The dashboard's "Skills we found" list: the skills every job was just scored against.
+        conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ('resume_skills', ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (json.dumps(list(resume.skills)), scored_at),
+        )
     summary.scored = len(results)
     summary.seconds = time.monotonic() - started
     return summary
