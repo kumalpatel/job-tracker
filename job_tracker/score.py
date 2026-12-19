@@ -60,6 +60,8 @@ FRESH_DAYS = 3
 SALARY_POINTS = 3
 ENTRY_LEVEL_POINTS = 2
 FIVE_PLUS_YEARS_POINTS = -15
+FIVE_PLUS_PREFERRED_POINTS = -8
+"""5+ years asked only as a nice-to-have (Kumal, Dec 2026)."""
 THREE_PLUS_YEARS_POINTS = -5
 CLEARANCE_POINTS = -10
 MISSING_SKILLS_MIN = 3
@@ -194,9 +196,10 @@ class Adjustment:
     """Shown as a red flag (penalties, and warnings worth 0 points)."""
 
 
-_METRO = re.compile(r"\b(phoenix|gilbert|mesa|tempe|chandler|scottsdale|glendale|peoria)\b", re.IGNORECASE)
-"""Phoenix-metro cities (SPEC.md boost). Tucson and Prescott pass the location filter but are not
-the metro, so they get no location boost."""
+_METRO = re.compile(
+    r"\b(phoenix|gilbert|mesa|tempe|chandler|scottsdale|glendale|peoria|tucson|prescott)\b", re.IGNORECASE
+)
+"""Arizona cities that get the local boost: the Phoenix metro plus Tucson and Prescott (Kumal, Dec 2026)."""
 _ENTRY_TITLE = re.compile(
     r"\b(junior|jr\.?|entry[- ]level|new grad(?:uate)?|early[- ]career|apprentice)\b"
     r"|^\s*associate\b(?!\s*(?:director|vice|partner|principal|manager))"
@@ -275,11 +278,7 @@ def adjustments(job: JobRow, match: SkillMatch, now: datetime) -> list[Adjustmen
     if _ENTRY_TITLE.search(job.title) or said(_ENTRY_TEXT, job.description):
         out.append(Adjustment(ENTRY_LEVEL_POINTS, reason="Entry-level friendly"))
 
-    asked = filters.years_asked(job.description)
-    if asked is not None and asked[0] >= filters.FIVE_PLUS:
-        out.append(Adjustment(FIVE_PLUS_YEARS_POINTS, flag=f"Asks for {asked[0]}+ years"))
-    elif asked is not None and asked[0] >= 3:
-        out.append(Adjustment(THREE_PLUS_YEARS_POINTS, flag=f"Asks for {asked[0]}+ years"))
+    out += _years(filters.years_asks(job.description))
 
     if said(_CLEARANCE, job.description):
         out.append(Adjustment(CLEARANCE_POINTS, flag="Needs security clearance"))
@@ -287,9 +286,22 @@ def adjustments(job: JobRow, match: SkillMatch, now: datetime) -> list[Adjustmen
         out.append(Adjustment(0, flag="May be contract"))
     if len(match.missing) >= MISSING_SKILLS_MIN and len(match.matched) < len(match.missing):
         out.append(Adjustment(0, flag="Missing skills: " + ", ".join(match.missing[:3])))
-    if job.employment_type == "unknown":
-        out.append(Adjustment(0, flag="Job type not stated"))
     return out
+
+
+def _years(asks: Sequence[filters.YearsAsk]) -> list[Adjustment]:
+    """One penalty for the years asked: required 5+ (-15), else preferred 5+ (-8), else 3-4 (-5)."""
+    required = max((a.years for a in asks if not a.preferred), default=0)
+    preferred = max((a.years for a in asks if a.preferred), default=0)
+    if required >= filters.FIVE_PLUS:
+        return [Adjustment(FIVE_PLUS_YEARS_POINTS, flag=f"Asks for {required}+ years")]
+    if preferred >= filters.FIVE_PLUS:
+        return [Adjustment(FIVE_PLUS_PREFERRED_POINTS, flag=f"Prefers {preferred}+ years")]
+    if required >= 3:
+        return [Adjustment(THREE_PLUS_YEARS_POINTS, flag=f"Asks for {required}+ years")]
+    if preferred >= 3:
+        return [Adjustment(THREE_PLUS_YEARS_POINTS, flag=f"Prefers {preferred}+ years")]
+    return []
 
 
 def _days_ago(iso: str | None, now: datetime) -> int | None:

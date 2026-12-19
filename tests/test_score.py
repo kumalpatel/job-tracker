@@ -73,6 +73,31 @@ def test_three_years_is_a_small_penalty():
     assert [(a.points, a.flag) for a in adj if a.flag] == [(score.THREE_PLUS_YEARS_POINTS, "Asks for 3+ years")]
 
 
+def test_five_plus_preferred_is_a_smaller_penalty():
+    adj = score.adjustments(row(description="5+ years of experience preferred."), NO_MATCH, NOW)
+    assert [(a.points, a.flag) for a in adj if a.flag] == [(score.FIVE_PLUS_PREFERRED_POINTS, "Prefers 5+ years")]
+
+
+def test_preferred_heading_counts_as_preferred():
+    text = "Requirements:\n- 2+ years of Python\nPreferred qualifications:\n- 6+ years of Go"
+    assert flags(row(description=text)) == ["Prefers 6+ years"]
+
+
+def test_required_five_plus_wins_over_preferred():
+    text = "5+ years of experience required. 8+ years preferred."
+    assert flags(row(description=text)) == ["Asks for 5+ years"]
+
+
+def test_preferred_five_plus_beats_required_three():
+    text = "3+ years of experience required. 5+ years preferred."
+    assert flags(row(description=text)) == ["Prefers 5+ years"]
+
+
+def test_three_years_preferred_is_still_minus_five():
+    adj = score.adjustments(row(description="3+ years of experience is a plus."), NO_MATCH, NOW)
+    assert [(a.points, a.flag) for a in adj if a.flag] == [(score.THREE_PLUS_YEARS_POINTS, "Prefers 3+ years")]
+
+
 def test_two_years_is_fine():
     assert flags(row(description="2+ years of experience with React.")) == []
 
@@ -126,8 +151,8 @@ def test_contract_words_that_are_not_contracts(text):
     assert "May be contract" not in flags(row(description=text))
 
 
-def test_job_type_not_stated():
-    assert flags(row(employment_type="unknown")) == ["Job type not stated"]
+def test_unknown_job_type_is_not_flagged():
+    assert flags(row(employment_type="unknown")) == []
 
 
 def test_missing_skills_needs_three_missing_and_poor_coverage():
@@ -142,9 +167,9 @@ def test_local_beats_remote_label():
     assert reasons(row(locations=("Tempe, AZ", "Remote"), remote=True)) == ["Local: Tempe"]
 
 
-def test_tucson_and_prescott_get_no_location_boost():
-    assert reasons(row(locations=("Tucson, AZ",), remote=False)) == []
-    assert reasons(row(locations=("Prescott, AZ",), remote=False)) == []
+def test_tucson_and_prescott_get_the_local_boost():
+    assert reasons(row(locations=("Tucson, AZ",), remote=False)) == ["Local: Tucson"]
+    assert reasons(row(locations=("Prescott, AZ",), remote=False)) == ["Local: Prescott"]
     assert reasons(row(locations=("Remote - US",), remote=True)) == ["Remote (US)"]
 
 
