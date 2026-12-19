@@ -1,0 +1,304 @@
+"""Targeting filters (SPEC.md "Who it's for / targeting"). Pure functions; db.py applies them.
+
+A job that fails is kept in the database with `excluded_reason` set (never deleted), so changing a
+rule here and re-running brings it back. Every rule works from the title, employment type,
+locations, remote flag and description.
+
+1. Role family (from the title):
+   software: software engineer/developer, full-stack, frontend, backend, web, Python, application
+             developer, and mobile (iOS, Android, React Native, Flutter).
+   data:     data analyst, data engineer, analytics engineer, BI / business intelligence.
+   Not in either (excluded): data scientist, ML engineer, DevOps/SRE, QA/SDET/"in test".
+2. Level: titles with Senior, Sr., Staff, Principal, Lead, Manager, Director, Head of, VP or
+   Architect are excluded, and so are levels III and up ("Engineer III", "Developer 4").
+3. Full-time only: contract, part-time, internship and temporary are excluded. When the source
+   gives no type ("unknown"), a title naming one of those excludes it.
+4. Location: a Phoenix-metro city, Tucson or Prescott in Arizona; or remote and not tied to a
+   country outside the US.
+5. 5+ years: not excluded. The sentence asking for it is stored as a flag.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from .models import RoleFamily
+
+# ---------------- Role family ----------------
+
+_NOT_TARGET = re.compile(
+    r"\b(sdet|qa|quality assurance|in test|test engineer|devops|site reliability|sre|"
+    r"data scientist|machine learning engineer|ml engineer)\b"
+)
+_SOFTWARE = re.compile(
+    r"\b("
+    r"software (?:development )?(?:engineer|developer)|swe|"
+    r"full[ -]?stack|front[ -]?end|back[ -]?end|"
+    r"web (?:developer|engineer|application developer)|"
+    r"python (?:developer|engineer)|"
+    r"applications? developer|programmer analyst|sde|sde i|sde ii|"
+    r"(?:java|net|dotnet|c sharp|c\+\+|react|angular|vue|node|node js|nodejs|golang|go|ruby|rails|"
+    r"ruby on rails|php|typescript|javascript|js|django|ui|ux engineer ui) (?:developer|engineer)|"
+    r"(?:ios|android|mobile|react native|flutter|swift|kotlin) (?:developer|engineer)|"
+    r"(?:ios|android|mobile) software engineer"
+    r")\b"
+)
+_DATA = re.compile(
+    r"\b("
+    r"data (?:analyst|engineer)|analytics engineer|data platform engineer|"
+    r"data warehouse (?:engineer|developer)|(?:sql|etl|tableau|looker) (?:developer|engineer)|"
+    r"business intelligence|bi (?:analyst|developer|engineer)"
+    r")\b"
+)
+
+
+def role_family(title: str) -> RoleFamily | None:
+    t = _plain(title)
+    if _NOT_TARGET.search(t):
+        return None
+    if _DATA.search(t):
+        return "data"
+    if _SOFTWARE.search(t):
+        return "software"
+    return None
+
+
+# ---------------- Level ----------------
+
+_TOO_SENIOR = re.compile(r"\b(senior|sr|staff|principal|director|head of|vp|vice president|architect)\b")
+_LEAD_OR_MANAGER = re.compile(r"\b(lead|manager|mgr)\b")
+_HIGH_LEVEL = re.compile(
+    r"\b(?:engineer|developer|analyst|programmer|swe|sde|level)\s+(?:iii|iv|v|vi|3|4|5|6)\b"
+)
+_TITLE_HEAD = re.compile(r"\s(?:[,|(]|[-–—]\s)|[,|(]")
+
+
+def too_senior(title: str) -> str | None:
+    """"Lead" and "Manager" only count in the title's head, before the first comma, dash or
+    bracket, so "Engineering Manager, Payments" is excluded but "Software Engineer, Ads Manager" and
+    "Data Analyst - Lead Generation" (a team or product name) are not."""
+    t = _plain(title)
+    head = _plain(_TITLE_HEAD.split(title or "", maxsplit=1)[0])
+    m = _TOO_SENIOR.search(t) or _LEAD_OR_MANAGER.search(head) or _HIGH_LEVEL.search(t)
+    return m.group(0) if m else None
+
+
+# ---------------- Employment type ----------------
+
+_NOT_FULL_TIME_TITLE = re.compile(
+    r"\b(intern|internship|co op|coop|contract|contractor|contract to hire|part time|"
+    r"temporary|temp|seasonal|apprentice|apprenticeship|freelance)\b"
+)
+_TYPE_LABELS = {
+    "part_time": "part-time",
+    "contract": "contract",
+    "internship": "internship",
+    "temporary": "temporary",
+}
+
+
+def not_full_time(employment_type: str, title: str) -> str | None:
+    if employment_type in _TYPE_LABELS:
+        return _TYPE_LABELS[employment_type]
+    m = _NOT_FULL_TIME_TITLE.search(_plain(title))
+    return m.group(0) if m else None
+
+
+# ---------------- Location ----------------
+
+AZ_PLACES = ("phoenix", "gilbert", "mesa", "tempe", "chandler", "scottsdale", "glendale", "peoria", "tucson", "prescott")
+_AZ_PLACE = re.compile(r"\b(" + "|".join(AZ_PLACES) + r")\b")
+_AZ_STATE = re.compile(r"\b(az|arizona)\b")
+_REMOTE = re.compile(r"\b(remote|anywhere|work from home|wfh|distributed)\b")
+
+_US_STATES = (
+    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND "
+    "OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC"
+).split()
+_US = re.compile(r"\b(us|usa|u s|u s a|united states|united states of america|north america|amer)\b")
+_US_STATE_NAMES = re.compile(
+    r"\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|"
+    r"illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|"
+    r"mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|"
+    r"north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|"
+    r"south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming)\b"
+)
+_REMOTE_DASH_STATE = re.compile(r"\b(?:" + "|".join(_US_STATES) + r")\s*$")
+_US_STATE_ABBR = re.compile(r",\s*(" + "|".join(_US_STATES) + r")\b")
+_NON_US = re.compile(
+    r"\b("
+    # regions
+    r"latam|latin america|south america|central america|emea|apac|apj|europe|eu|asia|africa|middle east|oceania|nordics|dach|benelux|"
+    # Americas
+    r"canada|mexico|brazil|argentina|colombia|chile|peru|costa rica|uruguay|paraguay|bolivia|ecuador|"
+    r"venezuela|guatemala|panama|dominican republic|puerto rico|jamaica|"
+    r"toronto|vancouver|montreal|ottawa|calgary|ontario|british columbia|quebec|alberta|mississauga|"
+    # Europe
+    r"uk|united kingdom|great britain|england|scotland|wales|london|ireland|dublin|germany|berlin|munich|"
+    r"france|paris|spain|madrid|barcelona|portugal|lisbon|netherlands|amsterdam|belgium|luxembourg|"
+    r"poland|warsaw|krakow|romania|bulgaria|serbia|croatia|slovenia|slovakia|ukraine|moldova|belarus|"
+    r"russia|estonia|latvia|lithuania|sweden|stockholm|denmark|copenhagen|norway|oslo|finland|helsinki|"
+    r"iceland|switzerland|zurich|austria|vienna|italy|milan|rome|czech|czechia|prague|hungary|budapest|"
+    r"greece|athens|turkey|istanbul|cyprus|malta|georgia tbilisi|armenia|"
+    # Middle East & Africa
+    r"israel|tel aviv|uae|dubai|abu dhabi|saudi|qatar|egypt|cairo|morocco|nigeria|lagos|kenya|nairobi|"
+    r"ghana|south africa|cape town|johannesburg|"
+    # Asia & Pacific
+    r"india|bangalore|bengaluru|hyderabad|pune|chennai|delhi|mumbai|gurgaon|gurugram|noida|pakistan|"
+    r"bangladesh|sri lanka|nepal|philippines|manila|vietnam|thailand|bangkok|malaysia|kuala lumpur|"
+    r"indonesia|jakarta|singapore|japan|tokyo|osaka|nagoya|korea|seoul|china|shanghai|beijing|shenzhen|"
+    r"hong kong|taiwan|taipei|australia|sydney|melbourne|brisbane|perth|new zealand|auckland"
+    r")\b"
+)
+
+
+def outside_us(location: str) -> bool:
+    """Names a place outside the US and no US place ("Remote - Canada", "Paris"; not "US or Canada")."""
+    return bool(_NON_US.search(_plain(location))) and not _mentions_us(location)
+
+
+_AZ_ONLY_PLACE = re.compile(r"\b(phoenix|scottsdale|tempe|chandler|gilbert|tucson|prescott)\b")
+"""Metro names safe to read as Arizona without a state ("Chandler", "Scottsdale, Onsite"). Glendale,
+Peoria and Mesa also exist elsewhere, so they need "AZ" / "Arizona"."""
+
+
+def is_az_place(location: str) -> bool:
+    t = _plain(location)
+    if _AZ_PLACE.search(t) and _AZ_STATE.search(t):
+        return True
+    # A bare metro name, with no other state or country named.
+    return bool(
+        _AZ_ONLY_PLACE.search(t)
+        and not _US_STATE_ABBR.search(location)
+        and not _US_STATE_NAMES.search(t)
+        and not _NON_US.search(t)
+    )
+
+
+def _mentions_us(location: str) -> bool:
+    t = _plain(location)
+    return bool(_US.search(t) or _US_STATE_NAMES.search(t) or _US_STATE_ABBR.search(location))
+
+
+def _remote_only_in_another_state(location: str) -> bool:
+    """"Remote - CA", "Remote - Must reside in Texas": names a US state other than Arizona and does
+    not also say US-wide ("US-Remote, Chicago" and "Remote - New York, USA" still pass)."""
+    t = _plain(location)
+    if _US.search(t) or _AZ_STATE.search(t) or _AZ_PLACE.search(t):
+        return False
+    return bool(_US_STATE_NAMES.search(t) or _US_STATE_ABBR.search(location) or _REMOTE_DASH_STATE.search(location))
+
+
+def location_problem(locations: Iterable[str], remote: bool) -> str | None:
+    """None if the job is in the Phoenix metro / Tucson / Prescott, or remote within the US.
+    Otherwise a short reason."""
+    locs = [loc for loc in locations if loc and loc.strip()]
+    if any(is_az_place(loc) for loc in locs):
+        return None
+    remote_locs = [loc for loc in locs if _REMOTE.search(_plain(loc))]
+    if remote or remote_locs:
+        # Judge the remote entries; if none says remote (the source's flag did), judge them all.
+        judged = remote_locs or locs
+        foreign = [loc for loc in judged if outside_us(loc)]
+        if judged and len(foreign) == len(judged):
+            return f"remote outside the US ({foreign[0]})"
+        other_state = [loc for loc in judged if _remote_only_in_another_state(loc)]
+        if remote_locs and len(other_state) == len(judged):
+            return f"remote, but only in another state ({other_state[0]})"
+        return None
+    if not locs:
+        return "no location given"
+    return f"not in Phoenix metro or remote ({locs[0]})"
+
+
+# ---------------- Years of experience ----------------
+
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15,
+}  # fmt: skip
+_NUM = r"(\d{1,2}|" + "|".join(_NUMBER_WORDS) + r")"
+_YEARS = re.compile(
+    r"(?<![\d.,])" + _NUM + r"(?![.,]\d)\s*(?:\(\s*\d{1,2}\s*\)\s*)?\+?\s*"
+    r"(?:(?:-|–|—|to|or)\s*" + _NUM + r"\s*\+?\s*)?(?:(?:or more|or greater|plus)\s+)?(?:years?|yrs?)\b"
+    r"(?:\s+(?:in|of|working|developing|building|doing)\b|(?:[^.;\n]{0,80}?)\bexperience)",
+    re.IGNORECASE,
+)
+_YEAR_WORD = re.compile(r"(?:years?|yrs?)\b", re.IGNORECASE)
+_COMPANY_HISTORY = re.compile(r"\b(ago|past|last|founded|in business|our company|we have|we've)\b", re.IGNORECASE)
+"""Words that make "N years … experience" about the company, not an ask ("Over the past 5 years …")."""
+FIVE_PLUS = 5
+_MAX_SENSIBLE_YEARS = 15
+
+
+def _num(token: str) -> int:
+    token = token.lower()
+    return _NUMBER_WORDS[token] if token in _NUMBER_WORDS else int(token)
+
+
+def years_flag(description: str) -> str | None:
+    """The sentence asking for the most years, if that's FIVE_PLUS or more. A range counts by its
+    low end, so "3-5 years" is not flagged and "5-7 years" is."""
+    if not description:
+        return None
+    best: tuple[int, int, int] | None = None
+    # The full pattern is slow to try at every character, so only try it just before each "year".
+    for anchor in _YEAR_WORD.finditer(description):
+        offset = max(0, anchor.start() - 40)
+        m = next(
+            (m for m in _YEARS.finditer(description, offset, anchor.end() + 90) if m.start() <= anchor.start() < m.end()),
+            None,
+        )
+        if m is None or _COMPANY_HISTORY.search(description, max(0, m.start() - 25), m.end()):
+            continue
+        low = _num(m.group(1))
+        if low > _MAX_SENSIBLE_YEARS:
+            continue
+        if best is None or low > best[0]:
+            best = (low, m.start(), m.end())
+    if best is None or best[0] < FIVE_PLUS:
+        return None
+    return _sentence_around(description, best[1], best[2])
+
+
+def _sentence_around(text: str, start: int, end: int, limit: int = 180) -> str:
+    left = max(text.rfind(".", 0, start), text.rfind("\n", 0, start), text.rfind("•", 0, start)) + 1
+    right_candidates = [i for i in (text.find(".", end), text.find("\n", end)) if i != -1]
+    right = min(right_candidates) if right_candidates else len(text)
+    sentence = re.sub(r"\s+", " ", text[left:right]).strip(" •-–—*:;,")
+    if len(sentence) > limit:
+        sentence = re.sub(r"\s+", " ", text[start:end]).strip()
+    return sentence[:1].upper() + sentence[1:]
+
+
+# ---------------- All together ----------------
+
+
+@dataclass(frozen=True)
+class FilterResult:
+    role_family: RoleFamily | None
+    excluded_reason: str | None
+    flags: tuple[str, ...] = field(default=())
+
+
+def evaluate(*, title: str, employment_type: str, locations: Iterable[str], remote: bool, description: str) -> FilterResult:
+    family = role_family(title)
+    reason: str | None = None
+    if family is None:
+        reason = "not a software or data role"
+    elif (senior := too_senior(title)) is not None:
+        reason = f"level: title says {senior!r}"
+    elif (kind := not_full_time(employment_type, title)) is not None:
+        reason = f"not full-time ({kind})"
+    else:
+        reason = location_problem(list(locations), remote)
+    flag = years_flag(description)
+    return FilterResult(role_family=family, excluded_reason=reason, flags=(flag,) if flag else ())
+
+
+def _plain(text: str) -> str:
+    """Lowercase, punctuation to spaces ("Sr." → "sr", "Full-Stack" → "full stack")."""
+    t = (text or "").lower().replace("&", " and ")
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9+]+", " ", t)).strip()
