@@ -26,6 +26,7 @@ The job tracker described in `SPEC.md` (read it before every phase). This is a f
 - Always ask instead of guessing; state assumptions.
 - Flag scope creep immediately instead of quietly expanding.
 - Never delete data or files without Kumal's explicit confirmation.
+- Git: never run git init, add, commit, push, branch, reset or any command that changes Git history or the remote. Kumal does all Git himself. At the end of every step, list the files changed and suggest one or more conventional commit messages (feat:, fix:, chore:, docs:, test:, refactor:) with which files belong in each.
 
 ## Speed
 - Parallel designers: when the designer is asked for several directions, start one designer subagent per direction, all running at the same time in the background. Give each the same brief plus its own direction letter and folder. Each one builds only its own mockup. When they're all done, have one designer pass compare the set and write the combined recommendation.
