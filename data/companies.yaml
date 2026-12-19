@@ -1,0 +1,74 @@
+# Seed list of company job boards. run_feed.py adds any entry missing from the database;
+# rows already in the database are not changed by edits here (the database becomes the source
+# of truth once discovery and manual adds start).
+#
+# Every slug was checked against its live public endpoint on 2026-12-19.
+# Tags: arizona = has Phoenix-metro / Arizona openings; remote-friendly = posts US-remote roles.
+# Fields: name, ats (greenhouse | lever | ashby | workable), slug, tags.
+
+companies:
+  # ---- Arizona (Greenhouse) ----
+  - { name: Waymo, ats: greenhouse, slug: waymo, tags: [arizona] }
+  - { name: Carvana, ats: greenhouse, slug: carvana, tags: [arizona] }
+  - { name: Axon, ats: greenhouse, slug: axon, tags: [arizona, remote-friendly] }
+  - { name: Lucid Motors, ats: greenhouse, slug: lucidmotors, tags: [arizona] }
+  - { name: Nextiva, ats: greenhouse, slug: nextiva, tags: [arizona, remote-friendly] }
+  - { name: ZipRecruiter, ats: greenhouse, slug: ziprecruiter, tags: [arizona, remote-friendly] }
+  - { name: GoDaddy, ats: greenhouse, slug: godaddy, tags: [arizona] }
+  - { name: Gusto, ats: greenhouse, slug: gusto, tags: [arizona, remote-friendly] }
+  - { name: Justworks, ats: greenhouse, slug: justworks, tags: [arizona, remote-friendly] }
+  - { name: Flexport, ats: greenhouse, slug: flexport, tags: [arizona] }
+  - { name: Samsara, ats: greenhouse, slug: samsara, tags: [arizona, remote-friendly] }
+  - { name: Databricks, ats: greenhouse, slug: databricks, tags: [arizona, remote-friendly] }
+  - { name: Zscaler, ats: greenhouse, slug: zscaler, tags: [arizona, remote-friendly] }
+
+  # ---- Arizona (Lever) ----
+  - { name: Zoox, ats: lever, slug: zoox, tags: [arizona] }
+  - { name: GoodLeap, ats: lever, slug: goodleap, tags: [arizona] }
+
+  # ---- Remote-friendly (Greenhouse) ----
+  - { name: GitLab, ats: greenhouse, slug: gitlab, tags: [remote-friendly] }
+  - { name: Stripe, ats: greenhouse, slug: stripe, tags: [remote-friendly] }
+  - { name: Datadog, ats: greenhouse, slug: datadog, tags: [remote-friendly] }
+  - { name: Twilio, ats: greenhouse, slug: twilio, tags: [remote-friendly] }
+  - { name: Reddit, ats: greenhouse, slug: reddit, tags: [remote-friendly] }
+  - { name: Dropbox, ats: greenhouse, slug: dropbox, tags: [remote-friendly] }
+  - { name: Coinbase, ats: greenhouse, slug: coinbase, tags: [remote-friendly] }
+  - { name: Instacart, ats: greenhouse, slug: instacart, tags: [remote-friendly] }
+  - { name: Pinterest, ats: greenhouse, slug: pinterest, tags: [remote-friendly] }
+  - { name: Affirm, ats: greenhouse, slug: affirm, tags: [remote-friendly] }
+  - { name: Grafana Labs, ats: greenhouse, slug: grafanalabs, tags: [remote-friendly] }
+  - { name: Fivetran, ats: greenhouse, slug: fivetran, tags: [remote-friendly] }
+  - { name: Toast, ats: greenhouse, slug: toast, tags: [remote-friendly] }
+  - { name: Okta, ats: greenhouse, slug: okta, tags: [remote-friendly] }
+  - { name: Airtable, ats: greenhouse, slug: airtable, tags: [remote-friendly] }
+  - { name: Vercel, ats: greenhouse, slug: vercel, tags: [remote-friendly] }
+  - { name: PrizePicks, ats: greenhouse, slug: prizepicks, tags: [remote-friendly] }
+  - { name: ZenBusiness, ats: greenhouse, slug: zenbusiness, tags: [remote-friendly] }
+  - { name: Sigma Computing, ats: greenhouse, slug: sigmacomputing, tags: [remote-friendly] }
+
+  # ---- Remote-friendly (Lever) ----
+  - { name: Metabase, ats: lever, slug: metabase, tags: [remote-friendly] }
+  - { name: PointClickCare, ats: lever, slug: pointclickcare, tags: [remote-friendly] }
+  - { name: Olo, ats: lever, slug: olo, tags: [remote-friendly] }
+  - { name: Wealthfront, ats: lever, slug: wealthfront, tags: [remote-friendly] }
+  - { name: Ro, ats: lever, slug: ro, tags: [remote-friendly] }
+
+  # ---- Remote-friendly (Ashby) ----
+  - { name: Notion, ats: ashby, slug: notion, tags: [remote-friendly] }
+  - { name: Linear, ats: ashby, slug: linear, tags: [remote-friendly] }
+  - { name: Ramp, ats: ashby, slug: ramp, tags: [remote-friendly] }
+  - { name: OpenAI, ats: ashby, slug: openai, tags: [remote-friendly] }
+  - { name: Vanta, ats: ashby, slug: vanta, tags: [remote-friendly] }
+  - { name: Supabase, ats: ashby, slug: supabase, tags: [remote-friendly] }
+  - { name: PostHog, ats: ashby, slug: posthog, tags: [remote-friendly] }
+  - { name: Replit, ats: ashby, slug: replit, tags: [remote-friendly] }
+  - { name: Sentry, ats: ashby, slug: sentry, tags: [remote-friendly] }
+  - { name: Airbyte, ats: ashby, slug: airbyte, tags: [remote-friendly] }
+  - { name: Hex, ats: ashby, slug: hex, tags: [remote-friendly] }
+  - { name: ClickHouse, ats: ashby, slug: clickhouse, tags: [remote-friendly] }
+
+  # ---- Remote-friendly (Workable) ----
+  - { name: Hugging Face, ats: workable, slug: huggingface, tags: [remote-friendly] }
+  - { name: Netguru, ats: workable, slug: netguru, tags: [remote-friendly] }
+  - { name: RemoFirst, ats: workable, slug: remofirst, tags: [remote-friendly] }
