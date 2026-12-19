@@ -132,7 +132,7 @@ describe("actions", () => {
   })
 
   it("refuses to save or apply to a repost of an application", () => {
-    const repost = job({ id: "r", repostOf: { jobId: "x", appliedOn: "2026-11-20" } })
+    const repost = job({ id: "r", repostOf: { jobId: "x", kind: "applied", on: "2026-11-20" } })
     expect(saveBlocked(repost)?.headline).toBe("Already applied Nov 20")
     expect(applyBlocked(repost)?.headline).toBe("Already applied Nov 20")
     expect(saveBlocked(job({ id: "n" }))).toBeNull()
@@ -152,5 +152,15 @@ describe("actions", () => {
     })
     expect(progressIndex(closed)).toBe(3)
     expect(reopenTo(closed)).toBe("interviewing")
+  })
+})
+
+describe("About the job paragraphs", () => {
+  it("splits on blank lines, and groups run-on text into a few sentences each", async () => {
+    const { toParagraphs } = await import("@/components/pages/job-page")
+    expect(toParagraphs("One.\n\nTwo\nlines.")).toEqual(["One.", "Two\nlines."])
+    expect(toParagraphs("A one. B two! C three? D four. E five.")).toEqual(["A one. B two! C three?", "D four. E five."])
+    expect(toParagraphs("No full stop at the end")).toEqual(["No full stop at the end"])
+    expect(toParagraphs("   ")).toEqual([])
   })
 })

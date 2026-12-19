@@ -2,16 +2,16 @@ import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it } from "vitest"
 
 import { LifecycleProvider, useLifecycle } from "@/components/app/lifecycle-provider"
-import { getJobs, getSettings } from "@/lib/data"
-import type { Job } from "@/lib/types"
+import type { AgingRule, Job } from "@/lib/types"
+
+import { FAKE_JOBS, FAKE_SETTINGS } from "./fixtures/fake-data"
 
 let jobs: Job[]
-let aging: Awaited<ReturnType<typeof getSettings>>["aging"]
+let aging: AgingRule
 
-beforeEach(async () => {
-  localStorage.clear()
-  jobs = await getJobs()
-  aging = (await getSettings()).aging
+beforeEach(() => {
+  jobs = structuredClone(FAKE_JOBS).sort((a, b) => b.score - a.score)
+  aging = FAKE_SETTINGS.aging
 })
 
 function setup() {
@@ -73,5 +73,32 @@ describe("lifecycle store", () => {
     act(() => void result.current.answerCheckIn(id, true))
     expect(result.current.get(id)?.status).toBe("applied")
     expect(result.current.opened(id)).toBeUndefined()
+  })
+})
+
+describe("saving failures", () => {
+  it("an Undo that fails after its Save also failed leaves the job where the database has it", async () => {
+    let failSave: (r: { ok: false; error: string }) => void = () => {}
+    let failUndo: (r: { ok: false; error: string }) => void = () => {}
+    const writes = {
+      saveStatus: () => new Promise<{ ok: false; error: string }>((r) => (failSave = r)),
+      undoActions: () => new Promise<{ ok: false; error: string }>((r) => (failUndo = r)),
+      saveOpened: async () => ({ ok: true as const }),
+      saveNotYet: async () => ({ ok: true as const }),
+      saveSettings: async () => ({ ok: true as const }),
+    }
+    const { result } = renderHook(() => useLifecycle(), {
+      wrapper: ({ children }) => (
+        <LifecycleProvider jobs={jobs} today="2026-12-18" lastRun={{ date: "2026-12-18", time: "7:00 AM" }} aging={aging} cutoff={60} writes={writes}>
+          {children}
+        </LifecycleProvider>
+      ),
+    })
+    const id = result.current.lists.newMatches.find((j) => !j.repostOf)!.id
+    act(() => void result.current.save(id))
+    act(() => void result.current.undo())
+    await act(async () => failSave({ ok: false, error: "busy" }))
+    await act(async () => failUndo({ ok: false, error: "busy" }))
+    expect(result.current.get(id)?.status).toBe("new")
   })
 })
