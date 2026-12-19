@@ -6,13 +6,16 @@ locations, remote flag and description.
 
 1. Role family (from the title): one of the tech families in models.ROLE_FAMILIES, or none.
    Embedded and firmware roles are excluded. The first family that matches wins, in this order:
-   QA & testing, Security, AI & ML, Data, DevOps & cloud, Mobile, Web, Product & platform,
-   Solutions & support, IT & systems, Software. The title's head (before the first comma, dash or
-   bracket) is read first, so "Software Engineer, Security" is Software; only if the head names no
-   family is the whole title read ("Engineer - Machine Learning").
-2. Level: titles with Senior, Sr., Staff, Principal, Lead, Manager, Director, Head of, VP or
-   Architect are excluded, and so are levels III and up ("Engineer III", "Technician 4",
-   "Tier 3 Support").
+   QA & testing, Security, AI & ML, Data, DevOps & cloud, Mobile, full-stack (Software), Web,
+   Product & platform, Solutions & support, IT & systems, Software. The title's head (before the
+   first comma, dash, bracket or |) is read first, so "Software Engineer, Security" is Software;
+   only if the head names no family is the whole title read ("Engineer - Machine Learning").
+   Ambiguous titles ("Systems Engineer", "Product Engineer", "Sales Engineer") don't count when
+   the title reads as hardware or non-software ("Mechanical Systems Engineer") and says nothing
+   that makes it software ("Sales Engineer - Solar Software" still counts).
+2. Level: titles with Senior, Sr., Staff, Principal, Lead, Manager, Supervisor, Director, Head of,
+   VP or Architect are excluded, and so are levels III and up ("Engineer III", "Technician 4",
+   "Tier 3 Support"). Company levels like "L3" are not read (Google's L3 is entry level).
 3. Full-time only: contract, part-time, internship and temporary are excluded. When the source
    gives no type ("unknown"), a title naming one of those excludes it.
 4. Location: a Phoenix-metro city, Tucson or Prescott in Arizona; or remote and not tied to a
@@ -32,93 +35,114 @@ from .models import RoleFamily
 
 _EXCLUDED_TECH = re.compile(r"\b(embedded|firmware)\b")
 
-_HARDWARE = re.compile(
-    r"\b(mechanical|electrical|electronics?|avionics|missiles?|propulsion|aerospace|spacecraft|defense|"
-    r"manufacturing|semiconductor|wafer|fab|injection molding|molding|plastics|hardware|rf|analog|optical|"
-    r"thermal|hvac|railcar|rail|automotive|vehicle|battery|bess|energy storage|solar|lean|process|"
-    r"industrial|chemical|civil|structural|interior trim|design release|motion safety|packaging|"
-    r"equipment|plc|controls)\b"
+_NON_SOFTWARE = re.compile(
+    r"\b(mechanical|electrical|electronics?|avionics|missiles?|weapons?|propulsion|aerospace|spacecraft|space|"
+    r"satellite|flight|radar|payload|mission|defense|autonomy|autonomous|adas|driving|perception|"
+    r"manufacturing|semiconductor|wafer|fab|injection molding|molding|plastics|hardware|rf|wireless|analog|"
+    r"optical|thermal|hvac|railcar|rail|automotive|vehicle|battery|bess|energy storage|solar|power|lean|"
+    r"industrial|chemical|civil|structural|interior trim|design release|motion safety|packaging|equipment|"
+    r"plc|controls|fire protection|building|water|facilities|maintenance|plant|logistics|broadband|cable|"
+    r"physical|loss prevention|asset protection|payroll|benefits|hr|human resources|tax|accounting)\b"
 )
-"""Words that make a "Systems Engineer", "Product Engineer", "Sales Engineer", "Test Engineer" or
-"Release Engineer" title a hardware / factory job. Only checked for the families that share those
-titles with non-software work (_HARDWARE_PRONE), so "Software Engineer, Manufacturing Systems" stays."""
-_HARDWARE_PRONE: frozenset[str] = frozenset({"it_systems", "product_platform", "solutions_support", "devops_cloud", "qa"})
+"""Words that make an ambiguous title ("Systems Engineer", "Product Engineer", "Sales Engineer",
+"Support Engineer", "Security Analyst") a hardware, factory or non-software job."""
+_SOFTWARE_CONTEXT = re.compile(
+    r"\b(software|saas|cloud|devops|it|sdet|qa|web|app|apps|application|applications|data|analytics|api|"
+    r"cyber|cybersecurity|information|network security|platform software|code|coding)\b"
+)
+"""Words that settle an ambiguous title as software, whatever else it says ("Sales Engineer - Solar
+Software", "Technical Support Engineer, Controls Software")."""
 
 _ROLE = r"(?:engineer|developer|programmer)"
-_FAMILY_RULES: tuple[tuple[RoleFamily, re.Pattern[str]], ...] = (
+_AI = r"(?:machine learning|ml|artificial intelligence|ai|generative ai|genai|gen ai|deep learning|nlp|llm|computer vision)"
+_AI_ROLE = r"(?:engineer|developer|scientist|researcher)"
+
+# (family, pattern, ambiguous). An ambiguous pattern also names non-software jobs, so it doesn't
+# count when the title has a _NON_SOFTWARE word and no _SOFTWARE_CONTEXT word.
+_FAMILY_RULES: tuple[tuple[RoleFamily, re.Pattern[str], bool], ...] = (
     ("qa", re.compile(
         r"\b(qa (?:engineer|analyst|tester|automation|specialist|developer)|software quality assurance|"
         r"quality assurance (?:engineer|analyst|tester)|sdet|in test|"
-        r"(?:software|qa|automation|automated|api|performance|mobile|web|game) test engineer|test automation|"
+        r"(?:software|qa|automation|automated|api|mobile|web|game) test engineer|test automation|"
         r"automation tester|software tester|qa tester|manual tester|software quality (?:engineer|analyst)|"
         r"test analyst|qe engineer)\b"
-    )),
+    ), False),
+    ("qa", re.compile(r"\b(performance (?:test )?engineer)\b"), True),
     ("security", re.compile(
         r"\b((?:cyber ?|information |info |it |application |app |cloud |network |product |offensive |"
-        r"detection )?security (?:engineer|analyst|developer)|(?:cyber ?|information |it |network )security specialist|"
-        r"soc (?:analyst|engineer)|security operations (?:center )?(?:analyst|engineer)|secops (?:engineer|analyst)|"
+        r"detection |platform )security (?:engineer|analyst|developer)|(?:cyber ?|information |it |network )security specialist|"
+        r"soc (?:analyst|engineer|specialist)|security (?:analyst|specialist) soc|"
+        r"security operations (?:center )?(?:analyst|engineer)|secops (?:engineer|analyst)|"
         r"cybersecurity (?:engineer|analyst|specialist)|cyber (?:analyst|engineer)|cyber defense|"
+        r"detection (?:and )?response engineer|threat (?:research|detection|hunting) (?:engineer|analyst)|"
         r"penetration tester|pen tester|incident response (?:analyst|engineer)|threat (?:intelligence )?analyst|"
         r"vulnerability (?:analyst|engineer)|iam (?:engineer|analyst)|identity (?:and access )?(?:engineer|analyst))\b"
-    )),
+    ), False),
+    ("security", re.compile(r"\b(security (?:engineer|analyst))\b"), True),
     ("ai_ml", re.compile(
-        r"\b(machine learning|ml (?:engineer|developer|ops)|mlops|ai (?:ml )?(?:engineer|developer)|"
-        r"(?:ai|ml) (?:systems?|platform|automation|operations|infrastructure|research|software|applications?|"
-        r"solutions|agent|agents) (?:engineer|developer|scientist)|rag engineer|"
-        r"ai and ml|ml and ai|ai ml|artificial intelligence|deep learning|computer vision (?:engineer|developer)|"
-        r"nlp (?:engineer|scientist)|llm (?:engineer|developer)|generative ai|genai|applied scientist|"
-        r"prompt engineer)\b"
-    )),
+        r"\b(" + _AI + r"(?: [a-z0-9+]+){0,2} " + _AI_ROLE + r"|" + _AI_ROLE + r" " + _AI + r"|"
+        r"ml ops|mlops|rag engineer|prompt engineer|applied scientist)\b"
+    ), False),
+    ("ai_ml", re.compile(r"\b(research engineer)\b"), True),
     ("data", re.compile(
-        r"\b(data (?:analyst|engineer|scientist|science|analytics engineer)|analytics engineer|"
+        r"\b(data (?:analyst|engineer|scientist|analytics engineer)|data science(?: [a-z]+)? (?:engineer|analyst|scientist)|"
+        r"analytics engineer|"
         r"data (?:platform|warehouse|quality|migration|ops|integration|pipeline|infrastructure) (?:engineer|developer)|"
         r"dataops|database (?:engineer|developer)|(?:sql|etl|tableau|looker|power bi) " + _ROLE + "|"
-        r"business intelligence|bi (?:analyst|developer|engineer)|decision scientist|reporting analyst|"
+        r"business intelligence(?: [a-z]+)? (?:analyst|developer|engineer|specialist|consultant)|"
+        r"bi (?:analyst|developer|engineer)|decision scientist|"
+        r"(?<!financial )(?<!finance )(?<!sec )(?<!tax )(?<!regulatory )(?<!compliance )reporting analyst|"
         r"analytics analyst|product analyst)\b"
-    )),
+    ), False),
     ("devops_cloud", re.compile(
-        r"\b(devops|devsecops|site reliability|sre|cloud (?:platform |infrastructure |operations |devops )?"
-        r"(?:engineer|developer|administrator)|(?:aws|azure|gcp) (?:cloud )?(?:engineer|developer|administrator)|"
+        r"\b(devops|devsecops|site reliability|sre|finops (?:engineer|analyst)|ci (?:cd )?engineer|"
+        r"cloud (?:platform |infrastructure |operations |devops )?(?:engineer|developer|administrator)|"
+        r"(?:aws|azure|gcp) (?:cloud )?(?:engineer|developer|administrator)|"
         r"(?:cloud |platform |it |site )infrastructure engineer|kubernetes (?:engineer|administrator)|"
-        r"(?:software )?build engineer|(?:software )?release engineer|build and release engineer|"
-        r"platform reliability engineer|database reliability engineer)\b"
-    )),
+        r"build and release engineer|platform reliability engineer|database reliability engineer)\b"
+    ), False),
+    ("devops_cloud", re.compile(
+        r"\b((?:network )?infrastructure engineer|(?:software )?build engineer|(?:software )?release engineer)\b"
+    ), True),
     ("mobile", re.compile(
         r"\b((?:ios|android|mobile|react native|flutter|swift|xamarin) "
         r"(?:application |app |software |platform )?" + _ROLE + r")\b"
-    )),
+    ), False),
     # Full-stack before Web, so "Full Stack React Developer" stays Software.
-    ("software", re.compile(r"\b(full ?stack)\b")),
+    ("software", re.compile(r"\b(full ?stack)\b"), False),
     ("web", re.compile(
         r"\b((?:front ?end|frontend)(?: [a-z0-9+]+){0,2} " + _ROLE + r"|(?:engineer|developer) (?:front ?end|frontend)|"
         r"web (?:application )?" + _ROLE + r"|ui " + _ROLE + r"|ux engineer|"
         r"(?:react|angular|vue|vue js|javascript|typescript|(?<!node )js|wordpress|shopify|drupal) " + _ROLE + r")\b"
-    )),
-    ("product_platform", re.compile(r"\b(product (?:software )?engineer|platform (?:software )?engineer)\b")),
+    ), False),
+    ("product_platform", re.compile(r"\b(product (?:software )?engineer|platform (?:software )?engineer)\b"), True),
+    ("solutions_support", re.compile(
+        r"\b(application support (?:analyst|specialist)|customer success engineer|"
+        r"forward deployed (?:software )?engineer|technical account engineer|escalations? engineer|"
+        r"(?:technical |customer |application |product |production |software )support engineer)\b"
+    ), False),
     ("solutions_support", re.compile(
         r"\b((?:technical )?solutions? engineer|(?:pre ?)?sales engineer|presales engineer|"
-        r"(?<!it )(?<!desktop )(?<!it field )(?:technical |customer |application |product |production |software )?support engineer|"
-        r"application support (?:analyst|specialist)|implementation (?:engineer|specialist|consultant)|"
-        r"integrations? engineer|customer success engineer|forward deployed (?:software )?engineer|"
-        r"technical account engineer|escalations? engineer)\b"
-    )),
+        r"(?<!it )(?<!desktop )(?<!it field )support engineer|implementation (?:engineer|specialist|consultant)|"
+        r"integrations? engineer)\b"
+    ), True),
     ("it_systems", re.compile(
-        r"\b(it (?:support|specialist|analyst|technician|engineer|administrator|associate)|"
+        r"\b(it (?:site |field |onsite |desktop )?(?:support|specialist|analyst|technician|engineer|administrator|associate)|"
         r"it support (?:specialist|technician|analyst|engineer)|it systems|it operations (?:engineer|analyst)|"
         r"information technology (?:specialist|analyst|technician|support)|computer support (?:specialist|technician)|"
         r"(?:help ?desk|service desk) (?:technician|analyst|specialist|support|engineer|associate|agent)|it help ?desk|"
         r"desktop support|technical support (?:specialist|technician|analyst)|"
         r"(?:systems?|linux|windows|unix|m365|microsoft 365|network|server|database) administrator|sysadmin|dba|"
-        r"network (?:engineer|technician|analyst|specialist)|"
-        r"(?:noc|network operations(?: center)?) (?:technician|engineer|analyst)|"
-        r"(?<!software )systems? engineer|systems analyst|data center technician|computer technician|"
-        r"it field technician)\b"
-    )),
-    # A title that is only "Help Desk" / "Service Desk" (plus level words); not "Customer Service - Help Desk".
-    ("it_systems", re.compile(r"^(?:it )?(?:help ?desk|helpdesk|service desk)\b")),
+        r"network (?:engineer|analyst|specialist)|"
+        r"(?:noc|network operations(?: center)?) (?:technician|engineer|analyst|specialist)|"
+        r"systems analyst|data ?center (?:technician|networking technician)|computer technician)\b"
+    ), False),
+    ("it_systems", re.compile(r"\b((?<!software )systems? engineer|network technician)\b"), True),
+    # A title that is only "Help Desk" / "Service Desk", maybe with a tier or level.
+    ("it_systems", re.compile(r"^(?:it )?(?:help ?desk|helpdesk|service desk)(?: (?:tier|level))?(?: (?:i|ii|1|2))?$"), False),
     ("software", re.compile(
         r"\b("
-        r"software (?:development |systems? )?(?:engineer|developer)|swe|"
+        r"software (?:development |systems? )?(?:engineer|developer)|swe|api (?:engineer|developer)|"
         r"back ?end(?: [a-z0-9+]+){0,2} " + _ROLE + r"|(?:engineer|developer) back ?end|"
         r"python(?: [a-z0-9+]+)? " + _ROLE + "|"
         r"applications? developer|integration developer|programmer analyst|sde|sde i|sde ii|"
@@ -127,58 +151,71 @@ _FAMILY_RULES: tuple[tuple[RoleFamily, re.Pattern[str]], ...] = (
         r"sharepoint|power platform|power apps|mulesoft|sap|abap) " + _ROLE + "|"
         r"(?:ios|android|mobile) software engineer"
         r")\b"
-    )),
+    ), False),
     # Just "Developer" / "Programmer", maybe with a level word.
-    ("software", re.compile(
-        r"^(?:junior |jr |entry level |associate )?(?:developer|programmer)(?: (?:i|ii|1|2))?$"
-    )),
+    ("software", re.compile(r"^(?:junior |jr |entry level |associate )?(?:developer|programmer)(?: (?:i|ii|1|2))?$"), False),
 )
 
 
+@dataclass(frozen=True)
+class _Classified:
+    family: RoleFamily | None
+    non_software: bool = False
+    """True when an ambiguous family matched but the title reads as hardware / non-software."""
+    embedded: bool = False
+
+
+def _classify(title: str) -> _Classified:
+    t = _plain(title)
+    if not t:
+        return _Classified(None)
+    if _EXCLUDED_TECH.search(t):
+        return _Classified(None, embedded=True)
+    head = _plain(_TITLE_HEAD.split(title or "", maxsplit=1)[0])
+    blocked = bool(_NON_SOFTWARE.search(t)) and not _SOFTWARE_CONTEXT.search(t)
+    skipped = False
+    for text in (head, t) if head != t else (t,):
+        for family, rule, ambiguous in _FAMILY_RULES:
+            if rule.search(text):
+                if ambiguous and blocked:
+                    skipped = True
+                    continue
+                return _Classified(family)
+    return _Classified(None, non_software=skipped)
+
+
 def role_family(title: str) -> RoleFamily | None:
-    t = _plain(title)
-    if not t or _EXCLUDED_TECH.search(t):
-        return None
-    head = _plain(_TITLE_HEAD.split(title or "", maxsplit=1)[0])
-    for text in (head, t) if head != t else (t,):
-        for family, rule in _FAMILY_RULES:
-            if rule.search(text):
-                return None if family in _HARDWARE_PRONE and _HARDWARE.search(t) else family
-    return None
-
-
-def is_hardware(title: str) -> bool:
-    """A title that would be a tech family but for its hardware / factory words."""
-    t = _plain(title)
-    if not t or not _HARDWARE.search(t):
-        return False
-    head = _plain(_TITLE_HEAD.split(title or "", maxsplit=1)[0])
-    for text in (head, t) if head != t else (t,):
-        for family, rule in _FAMILY_RULES:
-            if rule.search(text):
-                return family in _HARDWARE_PRONE
-    return False
+    return _classify(title).family
 
 
 # ---------------- Level ----------------
 
-_TOO_SENIOR = re.compile(r"\b(senior|sr|staff|principal|director|head of|vp|vice president|architect)\b")
+_TOO_SENIOR = re.compile(
+    r"\b(senior|sr|snr|staff|principal|director|head of|vp|vice president|architect|tech lead|team lead|supervisor)\b"
+)
 _LEAD_OR_MANAGER = re.compile(r"\b(lead|manager|mgr)\b")
+_LEAD_ALONE = re.compile(r"^(?:lead|manager|mgr)$")
 _HIGH_LEVEL = re.compile(
     r"\b(?:engineer|developer|analyst|programmer|swe|sde|level|tier|administrator|admin|technician|tech|"
-    r"specialist|scientist|tester|consultant|associate|support|sdet)\s+(?:iii|iv|v|vi|3|4|5|6|l[3-9])\b"
+    r"specialist|scientist|tester|consultant|associate|support|sdet)\s+(?:iii|iv|v|vi|3|4|5|6)\b"
 )
 _TITLE_HEAD = re.compile(r"\s(?:[,|(\[]|[-–—]\s)|[,|(\[]")
 
 
 def too_senior(title: str) -> str | None:
-    """"Lead" and "Manager" only count in the title's head, before the first comma, dash or
-    bracket, so "Engineering Manager, Payments" is excluded but "Software Engineer, Ads Manager" and
-    "Data Analyst - Lead Generation" (a team or product name) are not."""
+    """"Lead" and "Manager" count in the title's head (before the first comma, dash, bracket or |),
+    or as a part on their own ("Software Engineer (Lead)"), so "Engineering Manager, Payments" is
+    excluded but "Software Engineer, Ads Manager" and "Data Analyst - Lead Generation" (a team or
+    product name) are not. "Tech lead", "team lead" and "supervisor" count anywhere."""
     t = _plain(title)
-    head = _plain(_TITLE_HEAD.split(title or "", maxsplit=1)[0])
+    parts = [_plain(p) for p in _TITLE_HEAD.split(title or "")]
+    head = parts[0] if parts else ""
     m = _TOO_SENIOR.search(t) or _LEAD_OR_MANAGER.search(head) or _HIGH_LEVEL.search(t)
-    return m.group(0) if m else None
+    if m:
+        return m.group(0)
+    # A later part that is only the level word ("Software Engineer (Lead)", "Data Analyst - Manager").
+    alone = next((p for p in parts[1:] if _LEAD_ALONE.match(p)), None)
+    return alone
 
 
 # ---------------- Employment type ----------------
@@ -380,12 +417,13 @@ class FilterResult:
 
 
 def evaluate(*, title: str, employment_type: str, locations: Iterable[str], remote: bool, description: str) -> FilterResult:
-    family = role_family(title)
+    classified = _classify(title)
+    family = classified.family
     reason: str | None = None
     if family is None:
         reason = (
-            "embedded or firmware role" if _EXCLUDED_TECH.search(_plain(title))
-            else "hardware or manufacturing role" if is_hardware(title)
+            "embedded or firmware role" if classified.embedded
+            else "hardware or non-software role" if classified.non_software
             else "not a tech role we track"
         )
     elif (senior := too_senior(title)) is not None:
