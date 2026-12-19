@@ -9,7 +9,7 @@ The job tracker described in `SPEC.md` (read it before every phase). This is a f
 - **SQLite** — single database file, in `/data`.
 
 ## Workflow (every task)
-1. **Plan first** and wait for Kumal's "go".
+1. **Plan first** and wait for Kumal's "go". Before planning any step, list every SPEC.md and DESIGN.md item the step touches, and flag anything the prompt leaves out or contradicts. Treat SPEC.md and DESIGN.md as the source of truth, not the prompt.
 2. **Build in small steps.**
 3. **Run the review team:** `designer` (anything visual), `tester` and `code-reviewer`.
 4. **Fix what they find.**
