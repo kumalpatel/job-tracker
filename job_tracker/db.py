@@ -274,6 +274,46 @@ CREATE TABLE short_links (
 """
 
 
+# v4: scores against the resume (score.py). Derived data, recomputed every run; a job outside the
+# feed keeps its row with score NULL. job_embeddings caches the description's chunk vectors so a run
+# only embeds new or changed descriptions.
+_SCHEMA_V4 = """
+CREATE TABLE job_scores (
+    job_id            INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    score             INTEGER CHECK (score IS NULL OR score BETWEEN 0 AND 100),
+    fit               REAL,
+    similarity        REAL,
+    skill_overlap     REAL,
+    family_percentile REAL,
+    matched_skills    TEXT NOT NULL DEFAULT '[]',
+    missing_skills    TEXT NOT NULL DEFAULT '[]',
+    reasons           TEXT NOT NULL DEFAULT '[]',
+    red_flags         TEXT NOT NULL DEFAULT '[]',
+    scored_at         TEXT NOT NULL
+);
+CREATE INDEX job_scores_score ON job_scores(score);
+
+CREATE TABLE job_embeddings (
+    job_id    INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    text_hash TEXT NOT NULL,
+    model     TEXT NOT NULL,
+    dims      INTEGER NOT NULL CHECK (dims > 0),
+    vectors   BLOB NOT NULL
+);
+"""
+
+
+# v5: cached skill matches per job (finding ~130 skills in 10k descriptions takes minutes). Keyed on
+# a hash of the text, the company and the skill vocabulary, so any change to those re-reads the job.
+_SCHEMA_V5 = """
+CREATE TABLE job_skill_matches (
+    job_id    INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    text_hash TEXT NOT NULL,
+    asked     TEXT NOT NULL DEFAULT '[]'
+);
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -281,7 +321,13 @@ class Migration:
     """For a table rebuild: DROP TABLE would otherwise cascade (ON DELETE CASCADE) into other tables."""
 
 
-MIGRATIONS: tuple[Migration, ...] = (Migration(_SCHEMA_V1), Migration(_SCHEMA_V2), Migration(_SCHEMA_V3, foreign_keys_off=True))
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(_SCHEMA_V1),
+    Migration(_SCHEMA_V2),
+    Migration(_SCHEMA_V3, foreign_keys_off=True),
+    Migration(_SCHEMA_V4),
+    Migration(_SCHEMA_V5),
+)
 
 
 def utc_now() -> str:

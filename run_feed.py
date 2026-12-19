@@ -1,11 +1,12 @@
 """Entry point for one feed run.
 
 Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → store → mark new.
-Built so far: everything except score (a later phase).
 
-    uv run python run_feed.py                      # every active board + Indeed; store; log the run
-    uv run python run_feed.py --dry-run            # collect and count; nothing written
+    uv run python run_feed.py                      # every active board + Indeed; store; score; log the run
+    uv run python run_feed.py --dry-run            # collect and count; nothing written, nothing scored
     uv run python run_feed.py --sources indeed     # only some sources (comma-separated)
+    uv run python run_feed.py --score-only         # re-score the stored jobs; collect nothing
+    uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
 
 Ends with a table per source: found / after dedupe / after filters / new.
 """
@@ -20,7 +21,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from job_tracker import db
+from job_tracker import db, resume, score
 from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
@@ -46,6 +47,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=list(ALL_SOURCES),
         help=f"comma-separated subset of {','.join(ALL_SOURCES)} (default: all)",
     )
+    p.add_argument("--resume", default=str(resume.DEFAULT_RESUME_PATH), help="resume to score against (default: data/resume.md)")
+    p.add_argument("--score-only", action="store_true", help="score the stored jobs; collect nothing")
+    p.add_argument("--report", action="store_true", help="after scoring, print the top 10 per family and top 20 overall")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     return p.parse_args(argv)
 
@@ -75,8 +79,12 @@ def main(
     *,
     fetcher_factory: Callable[[], PoliteFetcher] = PoliteFetcher,
     indeed_fn: IndeedFn | None = indeed.collect_all,
+    embedder_factory: Callable[[], score.Embedder] | None = None,
 ) -> int:
     args = parse_args(argv)
+    if args.dry_run and (args.score_only or args.report):
+        print("--dry-run writes nothing, so it can't score or report; leave it out", file=sys.stderr)
+        return 2
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(message)s",
@@ -85,6 +93,21 @@ def main(
     if not args.verbose:
         logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request is noise
     log = logging.getLogger("run_feed")
+    make_embedder = embedder_factory or score.default_embedder
+
+    if args.score_only:
+        try:
+            conn = db.connect(args.db)
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            log.error("can't open the database %s: %s", args.db, exc)
+            return 2
+        try:
+            code = _score(conn, args, make_embedder, log)
+            if code == 0 and args.report:
+                print("\n".join(score.format_report(conn)))
+            return code
+        finally:
+            conn.close()
 
     try:
         seeds = load_companies(args.companies)
@@ -122,6 +145,8 @@ def main(
                         args.companies,
                     )
                 summary = run_feed(conn, fetcher, indeed_fn=indeed_fn, sources=args.sources)
+        score_code = _score(conn, args, make_embedder, log) if conn is not None else 0
+        report = score.format_report(conn) if conn is not None and score_code == 0 and args.report else []
     finally:
         signal.signal(signal.SIGTERM, previous)
         if conn is not None:
@@ -147,7 +172,26 @@ def main(
         log.info("discovery %s %d boards: %s", verb, len(summary.boards_added), ", ".join(summary.boards_added))
     for line in format_stages(summary):
         log.info("%s", line)
-    return 1 if summary.status == "failed" else 0
+    if report:
+        print("\n".join(report))  # after the run summary, so it reads last
+    return 1 if summary.status == "failed" else score_code
+
+
+def _score(conn: sqlite3.Connection, args: argparse.Namespace, make_embedder, log: logging.Logger) -> int:
+    """Score the stored feed jobs. 0 if it worked, 1 if not. A SIGTERM while scoring stops it with
+    SystemExit (handled by the caller's finally); scores already saved stay, and the run row, closed
+    before scoring, keeps its collection status."""
+    try:
+        cv = resume.load(args.resume)
+    except resume.ResumeError as exc:
+        log.error("not scoring: %s", exc)
+        return 1
+    try:
+        score.rescore(conn, cv, make_embedder())
+    except Exception:
+        log.exception("scoring failed; the jobs are stored, but their scores are from the last run that scored")
+        return 1
+    return 0
 
 
 def _stored_short_links(path) -> dict[str, str | None]:
