@@ -1,7 +1,7 @@
 import pytest
 
 from job_tracker import filters
-from job_tracker.filters import evaluate, location_problem, role_family, too_senior, years_flag
+from job_tracker.filters import evaluate, location_problem, role_family, too_senior, years_asked, years_asks, years_flag
 
 
 @pytest.mark.parametrize(
@@ -441,3 +441,159 @@ def test_evaluate_flags_but_does_not_exclude_five_plus_years():
 def test_evaluate_reasons(title, etype, locations, reason_starts):
     r = evaluate(title=title, employment_type=etype, locations=locations, remote=False, description="")
     assert r.excluded_reason.startswith(reason_starts)
+
+
+@pytest.mark.parametrize(
+    "text, years",
+    [
+        ("Minimum 3 years required.", 3),
+        ("Experience: 3-5 years", 3),
+        ("Experience: +6 years", 6),
+        ("*Experience:* 3–5 years (Mid-Level)", 3),
+        ("You have 4+ years building production ML infrastructure", 4),
+        ("10+ years designing production cloud architectures", 10),
+        ("5 years or greater as a Sales Engineer", 5),
+        ("Worked in Agile utilizing SCRUM (3 years+)", 3),
+        ("4+ years minimum in sales engineering", 4),
+        ("Bachelor's degree and 3+ years, or Master's and 1+ year.", 3),
+        ("At least 2 years of experience; 5 years preferred.", 5),
+        ("8+ years in Business Systems Analysis", 8),
+        ("What we're looking for\n\n5+ years of experience in support", 5),
+        ("in lieu of a degree Experience At least 5-7 years of experience in data analysis", 5),
+        ("Equivalent experience may be considered in lieu of a degree.\n\n• Ten (10) years of modeling experience.", 10),
+        ("- 6+ years SQL", 6),
+        ("For more than 30 years, we've served complex programs", None),
+        ("Over the next 3 years, Acme is rebuilding its platform", None),
+        ("residing in the UK for the past 5 years", None),
+        ("Bachelor's of Science degree from a 4-year accredited university", None),
+        ("Relevant PhD can count for up to 2 years of experience", None),
+        ("This is a long-term (one year or longer) remote contract position", None),
+        ("In lieu of a bachelors degree, coursework and/or experience totaling seven (7) years", None),
+        ("Must be 18 years old.", None),
+        ("Salary $120,000 per year", None),
+        ("Offer valid within 2 years.", None),
+    ],
+)
+def test_years_asked_reads_more_phrasings(text, years):
+    got = years_asked(text)
+    assert (got[0] if got else None) == years
+
+
+@pytest.mark.parametrize(
+    "text, preferred",
+    [
+        ("5+ years of experience preferred but not required", True),
+        ("5+ years of experience is a plus", True),
+        ("Preferred qualifications:\n- 6+ years of Go", True),
+        ("Preferred:\n- 5+ years SQL\nRequired:\n- 3+ years of Java", True),
+        ("Requirements:\n- 5+ years of experience with Python", False),
+        ("5+ years of experience required.", False),
+    ],
+)
+def test_years_preferred(text, preferred):
+    assert years_asks(text)[0].preferred is preferred
+
+
+@pytest.mark.parametrize(
+    "text, years",
+    [
+        # review round 2: not asks
+        ("Named a Top Workplace 5 years running.", None),
+        ("With 5 years at the company you get a sabbatical", None),
+        ("Benefits vest over 4 years", None),
+        ("Our team has over 10 years of experience building products", None),
+        ("Earn 3 weeks of PTO after 5 years of employment", None),
+        ("5 years in a row on the Best Places list", None),
+        ("Bachelor's degree (4 years) in Computer Science", None),
+        ("Graduate with a 4 year degree in CS", None),
+        ("Employees with 5 years of service get extra PTO.", None),
+        ("Tuition reimbursement after 2 years of service.", None),
+        ("401k match after 1 year of employment.", None),
+        ("Vesting over 4 years with a 1 year cliff.", None),
+        ("Equity vests over four years.", None),
+        ("We often years later look back", None),
+        # still asks
+        ("Minimum 5 years of work history in IT", 5),
+        ("5+ years working within cross-functional teams", 5),
+        ("The next hire will have 5+ years of experience", 5),
+        ("Minimum of 3+ years of experience coding with Rust", 3),
+        ("BS in CS (or 4 years of experience in lieu of a degree) and 5+ years of Python", 5),
+        ("20+ years of experience in enterprise architecture", 20),
+    ],
+)
+def test_years_asked_review_cases(text, years):
+    got = years_asked(text)
+    assert (got[0] if got else None) == years
+
+
+def test_in_lieu_years_are_dropped_but_the_real_ask_stays():
+    asks = years_asks("BS in CS (or 4 years of experience in lieu of a degree) and 5+ years of Python")
+    assert [a.years for a in asks] == [5]
+
+
+@pytest.mark.parametrize(
+    "text, preferred",
+    [
+        ("5+ years of SQL required, Tableau preferred", False),
+        ("5+ years of experience in Python, with Go experience a plus", False),
+        ("5+ years of experience with Python (Django preferred)", False),
+        ("10+ years of experience is a big plus", True),
+        ("Ideal candidate has 5+ years of experience", True),
+        ("Required and Preferred Qualifications:\n- 5+ years of Java", False),
+        ("Requirements:\n- Docker is a plus\n- 5+ years of Python", False),
+        ("Required:\n- Familiarity with CI/CD is preferred\n- 6+ years of Go", False),
+        ("Preferred qualifications:\n- Must enjoy teamwork\n- 6+ years of Go", True),
+        ("REQUIRED SKILLS: Bachelor's and 5+ years of Aerospace experience. PREFERRED SKILLS: TCAS", False),
+        ("REQUIRED SKILLS: Bachelor's. PREFERRED SKILLS: 7+ years of TCAS work", True),
+    ],
+)
+def test_years_preferred_review_cases(text, preferred):
+    asks = years_asks(text)
+    assert asks and asks[-1].preferred is preferred
+
+
+def test_required_and_preferred_in_one_sentence():
+    asks = years_asks("Requires 5+ years of experience, 8+ years preferred.")
+    assert [(a.years, a.preferred) for a in asks] == [(5, False), (8, True)]
+
+
+def test_long_run_on_description_is_fast():
+    import time
+
+    text = ("We build great software and value teamwork. " * 300) + "5+ years of Python. " + ("Benefits. " * 500)
+    t = time.monotonic()
+    assert years_asked(text)[0] == 5
+    assert time.monotonic() - t < 0.5
+
+
+def test_run_on_sentence_keeps_words_around_the_match():
+    text = "Requirements " + "word " * 60 + "10+ years of software engineering experience " + "more " * 60
+    flag = years_flag(text)
+    assert flag.startswith("… ") and "10+ years of software engineering experience" in flag
+
+
+@pytest.mark.parametrize(
+    "text, preferred",
+    [
+        ("Preferred Qualifications:\n- Go\nQualifications\n• 5–8 years of data engineering", False),
+        ("Nice to have:\n- Rust\nWhat You Bring\n• 5+ years of sales engineering", False),
+        ("Bachelor's Degree 6-8 years or relative experience Nice to Have: Familiarity with Splunk", False),
+        ("Bonus Qualifications\n• 10+ years of total experience", True),
+        ("DESIRED CHARACTERISTICS\n\n• 5+ years of backend experience", True),
+    ],
+)
+def test_nearest_heading_decides(text, preferred):
+    assert years_asks(text)[0].preferred is preferred
+
+
+@pytest.mark.parametrize(
+    "text, years",
+    [
+        ("• 6+ years of experience programming in backend coding languages", 6),
+        ("What You Need: Scope & Tenure: 10+ years of hands-on experience in SRE", 10),
+        ("• At least 2 years of university education, or equivalent work experience", None),
+    ],
+)
+def test_years_real_postings(text, years):
+    got = years_asked(text)
+    assert (got[0] if got else None) == years

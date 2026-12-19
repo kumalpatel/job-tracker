@@ -352,23 +352,208 @@ _NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
     "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15,
 }  # fmt: skip
-_NUM = r"(\d{1,2}|" + "|".join(_NUMBER_WORDS) + r")"
+_NUM = r"(\d{1,2}|\b(?:" + "|".join(_NUMBER_WORDS) + r")\b)"
 _YEARS = re.compile(
-    r"(?<![\d.,])" + _NUM + r"(?![.,]\d)\s*(?:\(\s*\d{1,2}\s*\)\s*)?\+?\s*"
-    r"(?:(?:-|–|—|to|or)\s*" + _NUM + r"\s*\+?\s*)?(?:(?:or more|or greater|plus)\s+)?(?:years?|yrs?)\b"
-    r"(?:\s+(?:in|of|working|developing|building|doing)\b|(?:[^.;\n]{0,80}?)\bexperience)",
+    r"(?<![\d.,$/-])\+?\s*" + _NUM + r"(?![.,]\d)\s*(?:\(\s*\d{1,2}\s*\)\s*)?\+?\s*"
+    r"(?:(?:-|–|—|to|or)\s*\+?" + _NUM + r"\s*\+?\s*)?(?:(?:or more|or greater|plus)\s+)?(?:years?|yrs?)\b\s*\+?"
+    r"(?:\s*(?:or (?:more|greater|longer)|minimum|plus)\b)?",
     re.IGNORECASE,
 )
-_YEAR_WORD = re.compile(r"(?:years?|yrs?)\b", re.IGNORECASE)
-_COMPANY_HISTORY = re.compile(r"\b(ago|past|last|founded|in business|our company|we have|we've)\b", re.IGNORECASE)
-"""Words that make "N years … experience" about the company, not an ask ("Over the past 5 years …")."""
+_ASK_AFTER = re.compile(
+    r"^[\s,:)–-]*(?:of\b|in\b|as\b|with\b|on\b|at\b|across\b|working|experience|exp\b|background|professional|"
+    r"industry|relevant|related|hands[- ]on|direct|progressive|recent|post|required|preferred|minimum|"
+    r"(?:building|developing|designing|operating|managing|leading|delivering|shipping|supporting|implementing|"
+    r"administering|training|deploying|taking|writing|coding|programming|engineering|maintaining|creating|"
+    r"running|using|owning|architecting|testing|analyzing|doing|selling|consulting|handling|performing|"
+    r"providing|configuring|troubleshooting|automating|integrating|modeling|teaching|serving)\b|\(|[-–]\s*\w)",
+    re.IGNORECASE,
+)
+"""What follows "N years" when it is an ask: "of experience", "in software", "building ...", "required".
+Only work verbs count after it, so "5 years running." or "5 years ago" don't."""
+_ASK_BEFORE = re.compile(
+    r"\b(?:experience|exp|minimum|min|at least|requires?|required|preferred|must have|you have|have|having|"
+    r"possess|bring|with|qualifications?|requirements?|ideally|plus)\b[^.;\n•]{0,25}$",
+    re.IGNORECASE,
+)
+"""What comes just before an ask that names no work after it: "Experience: 3-5 years", "Minimum 3 years"."""
+_DEGREE_AND = re.compile(r"\b(?:degree|diploma|bachelor'?s|master'?s|ph\.?d|ba|bs|ms)\b[^.;\n•]{0,30}\band\s*$", re.IGNORECASE)
+"""A degree route: "Bachelor's degree and 3+ years, or Master's and 1+ year"."""
+_NOT_BEFORE = re.compile(
+    r"\b(?:within|after|every|up to|for more than|over the|in the|next|past|last|first|coming|vests? over|"
+    r"over a)\s*$",
+    re.IGNORECASE,
+)
+"""Right before the number: a time limit, a period or a benefit ("within 2 years", "after 5 years",
+"the next 3 years", "vest over 4 years"), not an ask."""
+_NOT_AFTER = re.compile(
+    r"^[\s)+]*(?:ago|old|of age|running(?=\s*[.,;!)]|\s*$)|in a row|straight|of service|of employment|"
+    r"(?:with|at) (?:the|our) company|in business(?=\s*[.,;!]|\s+for\b|\s*$)|warranty|of runway|cliff|of (?:company )?history|"
+    r"(?:\w+\s+){0,2}(?:degree|program|college|university)\b)",
+    re.IGNORECASE,
+)
+"""Right after the number: age, tenure, a streak or a degree's length, not an ask."""
+_NOT_AN_ASK = re.compile(
+    r"\b(?:founded|been in business|in business for|our (?:company|team|founders?|history)|we have been|we've|"
+    r"count for|anniversary|residing|lived|long[- ]term|sabbatical|vest\w*|pto|paid time off|401\(?k|"
+    r"parental leave|tuition|eligible|eligibility)",
+    re.IGNORECASE,
+)
+"""Near the number (25 characters before to 20 after): company history and benefits, not an ask."""
+_IN_LIEU = re.compile(r"\b(?:in lieu of|instead of a degree|without a degree|no degree)\b", re.IGNORECASE)
+"""The years that stand in for a degree: Kumal has one, so they don't apply."""
+_PREFERRED = re.compile(
+    r"\b(preferred|preferably|a (?:big |huge |strong |definite )?plus|nice[- ]to[- ]have|ideally|ideal(?: candidate)?|"
+    r"bonus|desired|desirable)\b",
+    re.IGNORECASE,
+)
+_INLINE_HEADING = re.compile(
+    r"\b(required|minimum|basic|preferred|desired|nice[- ]to[- ]have|bonus)\s*(?:skills|qualifications|experience|requirements)?\s*:",
+    re.IGNORECASE,
+)
+"""A heading inside one long line ("REQUIRED SKILLS: ... PREFERRED SKILLS: ...")."""
+_REQUIRED = re.compile(r"\b(required|requirements?|minimum|basic qualifications|must|you have|what you need)\b", re.IGNORECASE)
 FIVE_PLUS = 5
-_MAX_SENSIBLE_YEARS = 15
+_MAX_SENSIBLE_YEARS = 30
+
+
+@dataclass(frozen=True)
+class YearsAsk:
+    years: int
+    """A range counts by its low end ("3-5 years" is 3)."""
+    sentence: str
+    preferred: bool
+    """Asked as a nice-to-have ("5+ years preferred", or under a "Preferred qualifications" heading)."""
 
 
 def _num(token: str) -> int:
     token = token.lower()
     return _NUMBER_WORDS[token] if token in _NUMBER_WORDS else int(token)
+
+
+def years_asks(description: str) -> list[YearsAsk]:
+    """Every "N years" in the description that asks for experience, in order."""
+    if not description:
+        return []
+    out: list[YearsAsk] = []
+    for m in _year_matches(description):
+        low = _num(m.group(1))
+        if low > _MAX_SENSIBLE_YEARS:
+            continue
+        start, end = _clause(description, m.start(), m.end())
+        before, after = description[start : m.start()], description[m.end() : end]
+        near = description[max(start, m.start() - 25) : min(end, m.end() + 20)]
+        if (
+            _NOT_BEFORE.search(before[-25:])
+            or _NOT_AFTER.match(after)
+            or _NOT_AN_ASK.search(near)
+            or _stands_in_for_a_degree(description, start, m.start(), m.end(), end)
+            or re.search(r"\bdegree\s*\(\s*$", before)  # "Bachelor's degree (4 years)"
+        ):
+            continue
+        asks = (
+            _ASK_AFTER.match(after)
+            or _ASK_BEFORE.search(before)
+            or _DEGREE_AND.search(before)
+            or re.search(r"\bexperience\b", after, re.I)
+            or not before.strip(" \t-*–•")  # the line starts with it: "- 5+ years SQL", "6–9 years"
+            or (before.rstrip().endswith("(") and after.lstrip().startswith(")"))  # "SCRUM (3 years+)"
+        )
+        if not asks:
+            continue
+        sentence = _sentence_around(description, m.start(), m.end())
+        out.append(YearsAsk(low, sentence, _is_preferred(description, m.start(), m.end(), start, end)))
+    return out
+
+
+def _stands_in_for_a_degree(text: str, clause_start: int, pos: int, end: int, clause_end: int) -> bool:
+    """Years that replace a degree, in the same phrase as an "in lieu of":
+    - after it: "In lieu of a degree, ... experience totaling seven (7) years", unless a new phrase
+      starts in between (a ")", an "and", or a fresh "at least" / "minimum" / "required");
+    - or just before it: "4 years of experience in lieu of a degree"."""
+    if re.match(r"[^.;\n()]{0,40}?\bin lieu of\b", text[end:clause_end], re.IGNORECASE):
+        return True
+    window = text[max(clause_start, pos - 160) : pos]
+    lieu = None
+    for lieu in _IN_LIEU.finditer(window):
+        pass
+    if lieu is None:
+        return False
+    between = window[lieu.end() :]
+    return not re.search(r"\)|\band\b(?!/)|\b(?:minimum|at least|required)\b", between, re.IGNORECASE)
+
+
+_YEAR_WORD = re.compile(r"(?:years?|yrs?)\b", re.IGNORECASE)
+
+
+def _year_matches(text: str) -> list[re.Match[str]]:
+    """_YEARS matches, tried only around each "year" word (the full pattern is slow to try at
+    every character of a long description)."""
+    out: list[re.Match[str]] = []
+    for anchor in _YEAR_WORD.finditer(text):
+        if out and anchor.start() < out[-1].end():
+            continue  # already inside the last match ("3 years to 5 years" style)
+        m = next((m for m in _YEARS.finditer(text, max(0, anchor.start() - 45), anchor.end() + 40)
+                  if m.start() <= anchor.start() < m.end()), None)  # fmt: skip
+        if m is not None:
+            out.append(m)
+    return out
+
+
+def _clause(text: str, start: int, end: int) -> tuple[int, int]:
+    left = max(text.rfind(c, 0, start) for c in ".;\n•") + 1
+    rights = [i for i in (text.find(c, end) for c in ".;\n•") if i != -1]
+    return left, min(rights) if rights else len(text)
+
+
+def _is_preferred(text: str, start: int, end: int, clause_start: int, clause_end: int) -> bool:
+    """Preferred when said right at the ask, else when the nearest heading above says so.
+
+    - Right at the ask: just before it ("Ideally 5+ years", "Preferred: 5+ years") or after it up
+      to the next comma or "and"/"with" ("5+ years of experience preferred"), so "5+ years of SQL
+      required, Tableau preferred" stays required.
+    - Heading: an inline one in the same line ("PREFERRED SKILLS: ..."), the closest wins; else the
+      nearest heading-like line above (within ~600 characters): preferred only if it says so; a
+      neutral heading ("Qualifications") or one naming both ("Required and Preferred") is required.
+    """
+    tail = re.split(r",|;|\band\b|\bwith\b|\bbut\b", text[end:clause_end], maxsplit=1)[0][:80]
+    if (next_heading := _INLINE_HEADING.search(tail)) is not None:
+        tail = tail[: next_heading.start()]  # "6-8 years ... Nice to Have: X" — that heading starts the next list
+    head = text[max(clause_start, start - 30) : start]
+    if _PREFERRED.search(tail) or _PREFERRED.search(head):
+        return True
+    line_start = text.rfind("\n", 0, start) + 1
+    inline = None
+    for inline in _INLINE_HEADING.finditer(text, max(line_start, start - 2000), start):
+        pass
+    if inline is not None:
+        return bool(_PREFERRED.search(inline.group(1)) or re.match(r"(?i)nice|bonus", inline.group(1)))
+    above = text[max(0, start - 600) : line_start]
+    if start > 600:
+        above = above[above.find("\n") + 1 :]  # whole lines only
+    for line in reversed(above.splitlines()):
+        line = line.strip()
+        if not _looks_like_heading(line):
+            continue
+        # The nearest heading decides; a neutral one ("Qualifications", "What You Bring") means required.
+        return bool(_PREFERRED.search(line)) and not _REQUIRED.search(line)
+    return False
+
+
+def _looks_like_heading(line: str) -> bool:
+    """A short line that isn't a bullet and either ends with ":" or has at most five words."""
+    if not line or len(line) > 60 or line[0] in "-*•·–" or re.match(r"\d+[.)]\s", line):
+        return False
+    return line.endswith(":") or len(line.split()) <= 5
+
+
+def years_asked(description: str) -> tuple[int, str] | None:
+    """The most years of experience the description asks for (required or preferred), and the
+    sentence that asks. None if it asks for no number of years."""
+    asks = years_asks(description)
+    if not asks:
+        return None
+    best = max(asks, key=lambda a: a.years)  # first of the highest
+    return best.years, best.sentence
 
 
 def years_flag(description: str) -> str | None:
@@ -380,38 +565,15 @@ def years_flag(description: str) -> str | None:
     return asked[1]
 
 
-def years_asked(description: str) -> tuple[int, str] | None:
-    """The most years of experience the description asks for, and the sentence that asks. A range
-    counts by its low end ("3-5 years" is 3). None if it asks for no number of years."""
-    if not description:
-        return None
-    best: tuple[int, int, int] | None = None
-    # The full pattern is slow to try at every character, so only try it just before each "year".
-    for anchor in _YEAR_WORD.finditer(description):
-        offset = max(0, anchor.start() - 40)
-        m = next(
-            (m for m in _YEARS.finditer(description, offset, anchor.end() + 90) if m.start() <= anchor.start() < m.end()),
-            None,
-        )
-        if m is None or _COMPANY_HISTORY.search(description, max(0, m.start() - 25), m.end()):
-            continue
-        low = _num(m.group(1))
-        if low > _MAX_SENSIBLE_YEARS:
-            continue
-        if best is None or low > best[0]:
-            best = (low, m.start(), m.end())
-    if best is None:
-        return None
-    return best[0], _sentence_around(description, best[1], best[2])
-
-
 def _sentence_around(text: str, start: int, end: int, limit: int = 180) -> str:
     left = max(text.rfind(".", 0, start), text.rfind("\n", 0, start), text.rfind("•", 0, start)) + 1
     right_candidates = [i for i in (text.find(".", end), text.find("\n", end)) if i != -1]
     right = min(right_candidates) if right_candidates else len(text)
     sentence = re.sub(r"\s+", " ", text[left:right]).strip(" •-–—*:;,")
-    if len(sentence) > limit:
-        sentence = re.sub(r"\s+", " ", text[start:end]).strip()
+    if len(sentence) > limit:  # a run-on: keep the words around the match instead
+        a, b = text.rfind(" ", 0, max(0, start - 60)) + 1, text.find(" ", end + 100)
+        sentence = re.sub(r"\s+", " ", text[a : b if b != -1 else len(text)]).strip(" •-–—*:;,")
+        sentence = ("… " if a > left else "") + sentence + (" …" if b != -1 and b < right else "")
     return sentence[:1].upper() + sentence[1:]
 
 
