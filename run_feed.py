@@ -151,8 +151,9 @@ def main(
 
 
 def _stored_short_links(path) -> dict[str, str | None]:
-    """Short links a real run already looked up, read without writing (or migrating) anything, so a
-    dry run doesn't ask grnh.se again. Empty if there is no database or no short_links table yet."""
+    """Short links a real run already looked up, read without changing the database (no rows, no
+    migration; SQLite may leave empty -wal / -shm files beside it), so a dry run doesn't ask grnh.se
+    again. Empty if there is no database or no short_links table yet."""
     try:
         raw = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
     except (sqlite3.Error, ValueError):
