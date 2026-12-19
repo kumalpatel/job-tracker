@@ -1,0 +1,287 @@
+"""Indeed, through the open-source `python-jobspy` library (Indeed only; SPEC.md Sources #2).
+
+One run = every search term × every place. Results from different searches that share an Indeed
+job key are folded into one job.
+
+- JobSpy talks to Indeed's own API, so it does not go through `PoliteFetcher` (no robots.txt
+  check). Kept polite by volume instead: ~21 searches a run, one at a time, a pause between them.
+- JobSpy reports a failed search in `df.attrs["errors"]` instead of raising; that becomes an error.
+- `job_url_direct` is the employer's own apply link when Indeed has one. It goes in `apply_url`,
+  where discovery reads it.
+- Searches only ask for postings from the last `HOURS_OLD` hours. That keeps the feed fresh, but it
+  also means an Indeed job stops showing up in results once it is older than that, even while it is
+  still open (see the Indeed staleness note in db.py).
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
+from typing import Any
+
+from ..models import UNKNOWN_COMPANY, EmploymentType, NormalizedJob, SalaryPeriod, clean_title, safe_url, tidy_text, unique_locations
+from ._common import as_number, as_str
+
+log = logging.getLogger(__name__)
+
+SOFTWARE_TERMS: tuple[str, ...] = (
+    "software engineer",
+    "full stack developer",
+    "frontend developer",
+    "backend developer",
+    "python developer",
+    "web developer",
+    "mobile developer",
+)
+DATA_TERMS: tuple[str, ...] = (
+    "data analyst",
+    "data engineer",
+    "analytics engineer",
+    "business intelligence analyst",
+)
+
+
+@dataclass(frozen=True)
+class Place:
+    label: str
+    location: str
+    remote: bool
+    distance: int | None = None
+
+
+PLACES: tuple[Place, ...] = (
+    Place("Phoenix metro", "Phoenix, AZ", remote=False, distance=50),
+    Place("Remote US", "United States", remote=True),
+)
+
+HOURS_OLD = 168
+"""Only postings from the last 7 days."""
+RESULTS_PER_SEARCH = 50
+PAUSE_SECONDS = 4.0
+
+
+@dataclass(frozen=True)
+class Search:
+    term: str
+    place: Place
+
+    @property
+    def label(self) -> str:
+        return f"{self.term!r} in {self.place.label}"
+
+
+def default_searches() -> list[Search]:
+    return [Search(term, place) for term in (*SOFTWARE_TERMS, *DATA_TERMS) for place in PLACES]
+
+
+@dataclass
+class IndeedResult:
+    jobs: list[NormalizedJob] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    searches_run: int = 0
+
+    @property
+    def complete(self) -> bool:
+        """Every search answered. Only then may a job missing from the results count as missed."""
+        return self.searches_run > 0 and not self.errors
+
+
+ScrapeFn = Callable[..., Any]
+"""`jobspy.scrape_jobs`, or a fake in tests. Returns a DataFrame (or anything with
+`to_dict("records")` and `.attrs`), or a plain list of row dicts."""
+
+
+def _real_scrape(**kwargs: Any) -> Any:
+    from jobspy import scrape_jobs  # imported lazily: pandas is slow to import
+
+    return scrape_jobs(**kwargs)
+
+
+def collect_all(
+    *,
+    scrape_fn: ScrapeFn = _real_scrape,
+    searches: Iterable[Search] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    pause: float = PAUSE_SECONDS,
+    results_wanted: int = RESULTS_PER_SEARCH,
+    hours_old: int | None = HOURS_OLD,
+) -> IndeedResult:
+    result = IndeedResult()
+    by_key: dict[str, NormalizedJob] = {}
+    for i, search in enumerate(searches if searches is not None else default_searches()):
+        if i:
+            sleep(pause)
+        result.searches_run += 1
+        try:
+            rows = _scrape(search, scrape_fn, results_wanted=results_wanted, hours_old=hours_old)
+        except Exception as exc:  # one search failing must not stop the others
+            result.errors.append(f"indeed {search.label}: {type(exc).__name__}: {exc}")
+            log.warning("  indeed     %-40s ERROR %s", search.label, exc)
+            continue
+        jobs = [j for j in (parse_row(r) for r in rows) if j]
+        for job in jobs:
+            first = by_key.get(job.external_id)
+            if first is None:
+                by_key[job.external_id] = job
+            else:
+                by_key[job.external_id] = replace(
+                    first,
+                    locations=unique_locations([*first.locations, *job.locations]),
+                    remote=first.remote or job.remote,
+                )
+        log.info("  indeed     %-40s %4d jobs", search.label, len(jobs))
+    result.jobs = list(by_key.values())
+    return result
+
+
+class IndeedSearchError(Exception):
+    pass
+
+
+def _scrape(search: Search, scrape_fn: ScrapeFn, *, results_wanted: int, hours_old: int | None) -> list[dict]:
+    kwargs: dict[str, Any] = {
+        "site_name": ["indeed"],
+        "search_term": search.term,
+        "location": search.place.location,
+        "is_remote": search.place.remote,
+        "results_wanted": results_wanted,
+        "country_indeed": "usa",
+        "description_format": "plain",
+        "verbose": 0,
+    }
+    if search.place.distance is not None:
+        kwargs["distance"] = search.place.distance
+    if hours_old:
+        kwargs["hours_old"] = hours_old
+    frame = scrape_fn(**kwargs)
+    errors = (getattr(frame, "attrs", None) or {}).get("errors") or {}
+    if errors:
+        raise IndeedSearchError("; ".join(f"{site}: {msg}" for site, msg in errors.items()))
+    if isinstance(frame, list):
+        return frame
+    return frame.to_dict("records")
+
+
+# ---------------- One row → NormalizedJob ----------------
+
+_PERIODS: dict[str, SalaryPeriod] = {
+    "yearly": "year",
+    "monthly": "month",
+    "weekly": "week",
+    "daily": "day",
+    "hourly": "hour",
+}
+
+
+def _value(v: object) -> object:
+    """Enums to their value; pandas' NaN / NaT to None."""
+    if v is None:
+        return None
+    if isinstance(v, float) and math.isnan(v):
+        return None
+    if type(v).__name__ in ("NaTType", "NAType"):
+        return None
+    if hasattr(v, "value") and type(v).__module__.startswith("jobspy"):
+        return v.value
+    return v
+
+
+def parse_row(raw: object) -> NormalizedJob | None:
+    if not isinstance(raw, dict):
+        return None
+    row = {k: _value(v) for k, v in raw.items()}
+    key = as_str(row.get("id"))
+    if key and key.startswith("in-"):
+        key = key[3:]
+    title = clean_title(row.get("title"))
+    url = safe_url(row.get("job_url"))
+    if not key or not title:
+        return None
+
+    remote = bool(row.get("is_remote"))
+    location = _location(row.get("location"))
+    locations = unique_locations([location] if location else [])
+    if remote and not locations:
+        locations = ("Remote",)
+
+    period = _PERIODS.get(str(_value(row.get("interval")) or "").lower())
+    lo, hi = as_number(row.get("min_amount")), as_number(row.get("max_amount"))
+    currency = as_str(row.get("currency")) if (lo is not None or hi is not None) else None
+
+    return NormalizedJob(
+        source="indeed",
+        ats=None,
+        external_id=key,
+        company=as_str(row.get("company")) or UNKNOWN_COMPANY,
+        title=title,
+        locations=locations,
+        remote=remote,
+        employment_type=employment_type(row.get("job_type")),
+        salary_min=lo,
+        salary_max=hi,
+        salary_currency=currency,
+        salary_period=period if (lo is not None or hi is not None) else None,
+        posted_at=_posted(row.get("date_posted")),
+        url=url,
+        apply_url=safe_url(row.get("job_url_direct")) or url,
+        description=tidy_text(as_str(row.get("description")) or ""),
+    )
+
+
+def _location(value: object) -> str | None:
+    """JobSpy gives {city, state, country} (country "usa" or a name), or sometimes a string."""
+    if isinstance(value, str):
+        return value.strip() or None
+    if not isinstance(value, dict):
+        return None
+    city, state = as_str(value.get("city")), as_str(value.get("state"))
+    country = _value(value.get("country"))
+    country = as_str(country)
+    parts = [p for p in (city, state) if p]
+    if country and country.lower() not in ("usa", "us", "united states"):
+        parts.append(country.title())
+    elif country and not parts:
+        parts.append("United States")
+    return ", ".join(parts) or None
+
+
+_JOB_TYPES: dict[str, EmploymentType] = {
+    "fulltime": "full_time",
+    "parttime": "part_time",
+    "contract": "contract",
+    "temporary": "temporary",
+    "internship": "internship",
+    "perdiem": "temporary",
+}
+
+
+def employment_type(value: object) -> EmploymentType:
+    """Indeed tags a job with one or more types. Any contract / temporary / internship tag wins (the
+    spec excludes contract-to-hire), then full-time, then part-time."""
+    if value is None:
+        return "unknown"
+    items = value if isinstance(value, (list, tuple)) else [value]
+    found = {_JOB_TYPES.get(str(_value(v) or "").lower()) for v in items} - {None}
+    for t in ("contract", "temporary", "internship", "full_time", "part_time"):
+        if t in found:
+            return t  # type: ignore[return-value]
+    return "unknown"
+
+
+def _posted(value: object) -> str | None:
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=UTC)
+        return dt.astimezone(UTC).isoformat(timespec="seconds")
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=UTC).isoformat(timespec="seconds")
+    if isinstance(value, str) and value.strip():
+        try:
+            d = date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            return None
+        return datetime(d.year, d.month, d.day, tzinfo=UTC).isoformat(timespec="seconds")
+    return None

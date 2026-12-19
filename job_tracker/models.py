@@ -33,11 +33,14 @@ SALARY_PERIODS: tuple[SalaryPeriod, ...] = ("year", "month", "week", "day", "hou
 
 RoleFamily = Literal["software", "data"]
 
+UNKNOWN_COMPANY = "Unknown company"
+"""Company name stored when a source gives none (some Indeed results). Never used to match jobs."""
+
 
 @dataclass(frozen=True)
 class NormalizedJob:
     source: str
-    """Where it was found: the ATS name for board jobs ("greenhouse"); later also "indeed"."""
+    """Where it was found: the ATS name for board jobs ("greenhouse"), or "indeed"."""
     ats: Ats | None
     external_id: str
     """The source's own id for the posting. Unique within a source."""
