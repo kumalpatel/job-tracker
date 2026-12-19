@@ -1,0 +1,144 @@
+"use client"
+
+/**
+ * The confirmation for every lifecycle action: what happened, where the job went, and Undo.
+ *
+ * - Announced politely (role="status"); the live region is always in the DOM.
+ * - Undo is a real button, and ⌘Z / Ctrl+Z also undoes while an undoable toast is showing.
+ * - Dismisses itself after 6s; the timer pauses while hovered or while focus is inside.
+ * - Escape dismisses when focus is inside.
+ */
+import { Check, Info, Undo2, X } from "lucide-react"
+import Link from "next/link"
+import { useEffect, useRef, useState } from "react"
+
+import { Button, buttonVariants } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+
+import { isTypingTarget } from "./keys"
+import { useLifecycle, type Action } from "./lifecycle-provider"
+import { press } from "./styles"
+
+const DURATION_MS = 6000
+
+export function ActionToast({
+  className,
+  link,
+}: {
+  /** Position overrides, e.g. to clear the phone tab bar. */
+  className?: string
+  /** Optional link to where the job went ("Open To apply"). */
+  link?: (a: Action) => { label: string; href: string } | null
+}) {
+  const { toast, dismissToast, undo } = useLifecycle()
+  return (
+    <div role="status" aria-live="polite" aria-atomic="true" className={cn("pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4", className)}>
+      {toast && <TimedToast key={toast.id} action={toast} onDismiss={dismissToast} onUndo={() => undo(toast.id)} link={link?.(toast) ?? null} />}
+    </div>
+  )
+}
+
+function TimedToast({ action, onDismiss, onUndo, link }: { action: Action; onDismiss: () => void; onUndo: () => void; link: { label: string; href: string } | null }) {
+  const [paused, setPaused] = useState({ hover: false, focus: false })
+  const remaining = useRef(DURATION_MS)
+  const isPaused = paused.hover || paused.focus
+
+  useEffect(() => {
+    if (isPaused) return
+    const started = Date.now()
+    const t = setTimeout(onDismiss, remaining.current)
+    return () => {
+      clearTimeout(t)
+      remaining.current = Math.max(1500, remaining.current - (Date.now() - started))
+    }
+  }, [isPaused, onDismiss])
+
+  useEffect(() => {
+    if (!action.undoable) return
+    const onKey = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault()
+        onUndo()
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [action.undoable, onUndo])
+
+  return (
+    <ToastCard
+      action={action}
+      link={link}
+      onDismiss={onDismiss}
+      onUndo={onUndo}
+      onMouseEnter={() => setPaused((p) => ({ ...p, hover: true }))}
+      onMouseLeave={() => setPaused((p) => ({ ...p, hover: false }))}
+      onFocus={() => setPaused((p) => ({ ...p, focus: true }))}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPaused((p) => ({ ...p, focus: false }))
+      }}
+    />
+  )
+}
+
+/** The card itself, without timers (also shown on /styleguide). */
+export function ToastCard({
+  action,
+  link,
+  onDismiss,
+  onUndo,
+  className,
+  ...events
+}: {
+  action: Pick<Action, "kind" | "headline" | "where" | "detail" | "undoable">
+  link?: { label: string; href: string } | null
+  onDismiss?: () => void
+  onUndo?: () => void
+  className?: string
+} & Pick<React.HTMLAttributes<HTMLDivElement>, "onMouseEnter" | "onMouseLeave" | "onFocus" | "onBlur">) {
+  const ok = action.kind !== "blocked" && action.kind !== "notYet" && action.kind !== "opened"
+  const Icon = ok ? Check : Info
+  return (
+    <div
+      className={cn(
+        "pointer-events-auto flex w-full max-w-lg animate-in flex-wrap items-start gap-x-3 gap-y-2 rounded-2xl border bg-raised p-3 pl-4 text-raised-foreground shadow-lg fade-in slide-in-from-bottom-2 motion-reduce:animate-none",
+        className,
+      )}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation()
+          onDismiss?.()
+        }
+      }}
+      {...events}
+    >
+      <span className={cn("mt-0.5 grid size-6 shrink-0 place-items-center rounded-full", ok ? "bg-success/15 text-success" : "bg-muted text-muted-foreground")} aria-hidden>
+        <Icon className="size-3.5" strokeWidth={2.5} />
+      </span>
+      <div className="min-w-0 flex-1 basis-48 py-0.5">
+        <p className="text-sm">
+          <span className="font-bold">{action.headline}</span>
+          <span className="text-muted-foreground"> · {action.where}</span>
+        </p>
+        <p className="truncate text-xs text-muted-foreground">{action.detail}</p>
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        {link && (
+          <Link href={link.href} className={cn(buttonVariants({ variant: "ghost", size: "sm" }), press)} onClick={onDismiss}>
+            {link.label}
+          </Link>
+        )}
+        {action.undoable && (
+          <Button variant="outline" size="sm" onClick={onUndo} aria-keyshortcuts="Control+Z Meta+Z" className={press}>
+            <Undo2 aria-hidden />
+            Undo
+          </Button>
+        )}
+        <Button variant="ghost" size="icon-sm" onClick={onDismiss} aria-label="Dismiss" className={press}>
+          <X aria-hidden />
+        </Button>
+      </div>
+    </div>
+  )
+}

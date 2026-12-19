@@ -1,0 +1,343 @@
+"use client"
+
+/**
+ * A job's full page: step bar, title, status, progress, an action card for the current status,
+ * Why it matched, Check this first, About the job.
+ */
+import { AlertTriangle, ArrowRight, Bookmark, CalendarClock, Check, ChevronDown, History, Undo2, X } from "lucide-react"
+import Link from "next/link"
+import { useSearchParams } from "next/navigation"
+import { useCallback, useEffect, useMemo, useRef } from "react"
+
+import { OpenedReminder } from "@/components/app/check-in"
+import { MarkAppliedButton, PostingButton } from "@/components/app/job-parts"
+import { useLifecycle } from "@/components/app/lifecycle-provider"
+import { NotFoundView } from "@/components/app/not-found-view"
+import { DoneState, StepBar, useKeys, useStepper, type Stepper } from "@/components/app/stepper"
+import { LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/status"
+import { kicker, press, shell, typeScale } from "@/components/app/styles"
+import { Button, buttonVariants } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Kbd } from "@/components/ui/kbd"
+import { formatDate, salaryText } from "@/lib/format"
+import { dateOf, isApplication, isFrom, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
+import { fromLink, homeOf, jobHref, readListFilter } from "@/lib/routes"
+import type { Job, Status } from "@/lib/types"
+import { cn } from "@/lib/utils"
+
+export function JobPage({ id }: { id: string }) {
+  const params = useSearchParams()
+  const L = useLifecycle()
+  const job = L.get(id)
+  const fromRaw = params.get("from")
+  const from = isFrom(fromRaw) ? fromRaw : null
+  const filter = readListFilter(from, params)
+  const done = params.get("done") === "1"
+  const stepper = useStepper(from, filter, job?.id ?? null, done)
+
+  if (done) return <DoneState stepper={stepper} />
+
+  // The route already 404s for unknown ids; this covers a job the store doesn't have.
+  if (!job) return <NotFoundView what="job" />
+
+  const home = homeOf(job.status)
+  const movedAway = !!from && !statusesOf(from, filter).includes(job.status)
+  // Moved to another stage while stepping through one: name the stage it's in now.
+  const nowIn = !movedAway ? null : from === "applications" && isApplication(job.status) ? fromLink("applications", job.status) : home
+
+  return (
+    <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-8")}>
+      <StepBar stepper={stepper} backFallback={home} nowIn={nowIn} />
+
+      <div className="mt-4 grid items-start gap-6 md:gap-8 lg:grid-cols-12">
+        <header className="flex flex-col gap-3 lg:col-span-8 lg:row-start-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusChip job={job} />
+            <TierChip score={job.score} />
+          </div>
+          <JobTitle id={job.id} title={job.title} />
+          <p className="text-lg text-muted-foreground">
+            <span className="font-semibold text-foreground">{job.company}</span> · {job.location} · {salaryText(job.salary)}
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {job.status === "new" ? L.ageNote(job) : `Found ${L.relativeDay(job.foundOn)}`} · via {job.source}
+          </p>
+          <OpenedReminder job={job} />
+        </header>
+
+        <aside className="lg:sticky lg:top-20 lg:col-span-4 lg:col-start-9 lg:row-span-2 lg:row-start-1">
+          <ActionPanel job={job} stepper={stepper} />
+        </aside>
+
+        <div className="flex flex-col gap-6 md:gap-8 lg:col-span-8 lg:row-start-2">
+          <section aria-labelledby="progress" className="rounded-3xl border bg-card p-5 md:p-6">
+            <h2 id="progress" className={kicker}>
+              Progress
+            </h2>
+            <LifecycleSteps job={job} className="mt-3" />
+          </section>
+
+          <section aria-labelledby="why">
+            <h2 id="why" className="text-2xl font-black tracking-tight">
+              Why it matched
+            </h2>
+            <ol className="mt-3 grid gap-4 md:grid-cols-3">
+              {job.reasons.map((r, i) => (
+                <li key={r} className="flex flex-col gap-1 border-t-2 border-brand pt-3">
+                  <span className="text-xl font-black text-brand">{i + 1}</span>
+                  <span className="text-sm leading-snug">{r}</span>
+                </li>
+              ))}
+            </ol>
+          </section>
+
+          {job.flags.length > 0 && (
+            <section aria-labelledby="check" className="flex items-start gap-3 rounded-3xl bg-warning/10 p-5">
+              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" aria-hidden />
+              <div>
+                <h2 id="check" className="font-bold text-warning">
+                  Check this first
+                </h2>
+                <ul className="mt-1 flex flex-col gap-1 text-sm">
+                  {job.flags.map((f) => (
+                    <li key={f}>{f}</li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+          )}
+
+          <section aria-labelledby="about" className="rounded-3xl border bg-card p-5 md:p-6">
+            <h2 id="about" className="text-2xl font-black tracking-tight">
+              About the job
+            </h2>
+            <p className="mt-2 text-muted-foreground">{job.about}</p>
+            <div className="mt-5 grid gap-6 md:grid-cols-2">
+              <div>
+                <h3 className={kicker}>What you&apos;d do</h3>
+                <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 text-sm">
+                  {job.does.map((d) => (
+                    <li key={d}>{d}</li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <h3 className={kicker}>What they want</h3>
+                <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 text-sm">
+                  {job.wants.map((d) => (
+                    <li key={d}>{d}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  )
+}
+
+const NEXT_STAGE: Partial<Record<Status, Status>> = { applied: "interviewing", interviewing: "offer" }
+const PREV_STAGE: Partial<Record<Status, Status>> = { applied: "saved", interviewing: "applied", offer: "interviewing" }
+
+/** Score, what this status means, and the one main action for it. */
+function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
+  const { save, skip, moveTo, markApplied, today } = useLifecycle()
+  const s = job.status
+  const next = NEXT_STAGE[s]
+  const prev = PREV_STAGE[s]
+  const deciding = !!stepper && s === "new"
+  const applying = !!stepper && stepper.from === "to-apply" && s === "saved"
+  const goNext = stepper?.goNext
+  const saveNext = useCallback(() => {
+    if (save(job.id).kind !== "blocked") goNext?.()
+  }, [save, job.id, goNext])
+  const skipNext = useCallback(() => {
+    if (skip(job.id).kind !== "blocked") goNext?.()
+  }, [skip, job.id, goNext])
+  const appliedNext = useCallback(() => {
+    if (markApplied(job.id).kind !== "blocked") goNext?.()
+  }, [markApplied, job.id, goNext])
+  const keys = useMemo<Record<string, (() => void) | null | undefined>>(
+    () => (applying ? { a: appliedNext } : { s: job.repostOf ? null : saveNext, x: skipNext }),
+    [applying, appliedNext, job.repostOf, saveNext, skipNext],
+  )
+  useKeys(deciding || applying, keys)
+
+  return (
+    <div className="flex flex-col gap-5 rounded-3xl border bg-card p-5 md:p-6">
+      <div className="flex items-end justify-between gap-4">
+        <div>
+          <p className={kicker}>Match score</p>
+          <Score score={job.score} size="lg" />
+        </div>
+        <p className="text-right text-xs text-muted-foreground">out of 100, against your resume and filters</p>
+      </div>
+
+      <div className="border-t pt-4">
+        <p className={kicker}>Where it is</p>
+        <p className="mt-1 font-bold">{STATUS_LABEL[s]}</p>
+        <p className="text-sm text-muted-foreground">{s === "closed" && job.closedReason ? `${job.closedReason} · closed ${formatDate(dateOf(job.history, "closed") ?? today)}` : STATUS_MEANING[s]}</p>
+        {job.next && (
+          <p className="mt-2 flex items-start gap-1.5 text-sm font-semibold">
+            <CalendarClock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            {job.next}
+          </p>
+        )}
+      </div>
+
+      {job.repostOf && s === "new" ? (
+        <div className="flex flex-col gap-3">
+          <p className="flex items-start gap-2 rounded-2xl bg-warning/10 p-3 text-sm">
+            <History className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+            <span>
+              <span className="font-bold text-warning">You already applied on {formatDate(job.repostOf.appliedOn)}.</span> {job.company} posted it again, so it
+              can&apos;t be saved twice.
+            </span>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Link href={jobHref(job.repostOf.jobId, "applications")} className={cn(buttonVariants({ variant: "outline", size: "lg" }), press)}>
+              See your application
+              <ArrowRight aria-hidden />
+            </Link>
+            <Button variant="ghost" size="lg" onClick={deciding ? skipNext : () => skip(job.id)} className={press} aria-keyshortcuts={deciding ? "X" : undefined}>
+              <X aria-hidden />
+              {deciding ? "Skip & next" : "Skip"}
+              {deciding && <Kbd className="hidden md:inline-flex">X</Kbd>}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {s === "new" && deciding && (
+            <>
+              <Button variant="brand" size="lg" onClick={saveNext} aria-keyshortcuts="S" className={cn("w-full", press)}>
+                <Bookmark aria-hidden />
+                Save &amp; next
+                <Kbd className="ml-1 hidden bg-brand-foreground/20 text-brand-foreground md:inline-flex">S</Kbd>
+              </Button>
+              <Button variant="outline" size="lg" onClick={skipNext} aria-keyshortcuts="X" className={cn("w-full", press)}>
+                <X aria-hidden />
+                Skip &amp; next
+                <Kbd className="ml-1 hidden md:inline-flex">X</Kbd>
+              </Button>
+              <PostingButton job={job} size="lg" className="w-full" />
+              <p className="pt-1 text-xs text-muted-foreground">Save moves it to To apply, Skip hides it. Either way you go straight to the next job.</p>
+            </>
+          )}
+          {s === "new" && !deciding && (
+            <>
+              <Button variant="brand" size="lg" onClick={() => save(job.id)} className={cn("w-full", press)}>
+                <Bookmark aria-hidden />
+                Save to To apply
+              </Button>
+              <div className="grid grid-cols-2 gap-2">
+                <PostingButton job={job} size="lg" />
+                <Button variant="outline" size="lg" onClick={() => skip(job.id)} className={press}>
+                  <X aria-hidden />
+                  Skip
+                </Button>
+              </div>
+            </>
+          )}
+          {s === "saved" && (
+            <>
+              {applying ? (
+                <Button variant="brand" size="lg" onClick={appliedNext} aria-keyshortcuts="A" className={cn("w-full", press)}>
+                  <Check aria-hidden />
+                  Mark as applied &amp; next
+                  <Kbd className="ml-1 hidden bg-brand-foreground/20 text-brand-foreground md:inline-flex">A</Kbd>
+                </Button>
+              ) : (
+                <MarkAppliedButton job={job} size="lg" className="w-full" />
+              )}
+              <PostingButton job={job} size="lg" label="Open posting to apply" className="w-full" />
+              <p className="pt-1 text-xs text-muted-foreground">
+                Applied on their site? Mark it, and it moves to Applications dated today.{applying ? " You go straight to the next job." : ""}
+              </p>
+              <div className="flex flex-wrap gap-1 pt-1">
+                <Button variant="ghost" size="sm" onClick={() => moveTo(job.id, "new")} className={press}>
+                  <Undo2 aria-hidden />
+                  Move back to New matches
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => skip(job.id)} className={press}>
+                  <X aria-hidden />
+                  Not interested
+                </Button>
+              </div>
+            </>
+          )}
+          {isApplication(s) && (
+            <>
+              {next && (
+                <Button variant="outline" size="lg" onClick={() => moveTo(job.id, next)} className={cn("w-full", press)}>
+                  Move to {STATUS_LABEL[next]}
+                  <ArrowRight aria-hidden />
+                </Button>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <CloseMenu job={job} />
+                {prev && (
+                  <Button variant="ghost" size="lg" onClick={() => moveTo(job.id, prev)} className={press}>
+                    <Undo2 aria-hidden />
+                    Back to {STATUS_LABEL[prev]}
+                  </Button>
+                )}
+              </div>
+              {s === "applied" && <p className="pt-1 text-xs text-muted-foreground">Applied {formatDate(dateOf(job.history, "applied") ?? job.foundOn)}.</p>}
+            </>
+          )}
+          {s === "closed" && (
+            <Button variant="outline" size="lg" onClick={() => moveTo(job.id, reopenTo(job))} className={cn("w-full", press)}>
+              <Undo2 aria-hidden />
+              Reopen · back to {STATUS_LABEL[reopenTo(job)]}
+            </Button>
+          )}
+          {s === "skipped" && (
+            <Button variant="outline" size="lg" onClick={() => moveTo(job.id, "new")} className={cn("w-full", press)}>
+              <Undo2 aria-hidden />
+              Move back to New matches
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function CloseMenu({ job }: { job: Job }) {
+  const { moveTo } = useLifecycle()
+  const reasons = job.status === "offer" ? ["Accepted the offer", "Declined the offer", "Offer withdrawn"] : ["Rejected", "Withdrew", "Posting closed"]
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="outline" size="lg" className={press} />}>
+        Close…
+        <ChevronDown aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-56">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Why is it closing?</DropdownMenuLabel>
+          {reasons.map((r) => (
+            <DropdownMenuItem key={r} onClick={() => moveTo(job.id, "closed", { reason: r })}>
+              {r}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** The job's title. After "& next" the clicked button is gone, so focus moves here instead of being lost. */
+function JobTitle({ id, title }: { id: string; title: string }) {
+  const ref = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    const active = document.activeElement
+    if (!active || active === document.body) ref.current?.focus({ preventScroll: true })
+  }, [id])
+  return (
+    <h1 ref={ref} tabIndex={-1} className={cn(typeScale.jobTitle, "outline-none")}>
+      {title}
+    </h1>
+  )
+}
