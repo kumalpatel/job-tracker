@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Data (the database and resume stay local)
+data/*
+!data/.gitkeep
+!data/companies.yaml
+
+# Web
+web/node_modules/
+web/.next/
+web/screenshots/
+web/test-results/
+web/playwright-report/
+web/next-env.d.ts
+
+# OS
+.DS_Store

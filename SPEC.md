@@ -1,0 +1,105 @@
+# Job Tracker — Spec (v1)
+
+Put this file in the root of the new repo. Every Claude Code prompt refers back to it.
+
+## Problem
+I need a large, fresh, relevant daily feed of jobs to apply to, without fighting LinkedIn/Indeed-style blocking and without paid job APIs. Previous attempts were built differently and I wasn't happy with the results — this is a clean start. Do not reuse code or approaches from older job-hunt / jobpilot projects.
+
+## Success criteria
+- One click (or one scheduled run) pulls new jobs from all sources in under ~10 minutes.
+- The feed shows only jobs that pass my filters, ranked by fit to my resume, with the newest matches clearly marked.
+- No duplicates: the same job found on Indeed and on a company's Greenhouse board appears once, and a job I've already applied to or dismissed never comes back as new (reposts included).
+- The company list grows over time without me hand-adding every company.
+- The UI looks like a professional designer made it (see Design).
+
+## Who it's for / targeting
+- **Role families (tracked separately, each scored on its own):**
+  1. Software engineering — full-stack, frontend, backend, Python, web.
+  2. Data — data analyst, data engineer, analytics engineer, BI.
+- **Level:** junior to mid (roughly 0–3 years). Exclude titles containing Senior, Sr., Staff, Principal, Lead, Manager, Director, Head of, VP, Architect. Flag (don't drop) postings that ask for 5+ years.
+- **Location:** Phoenix metro (Phoenix, Gilbert, Mesa, Tempe, Chandler, Scottsdale, Glendale, Peoria) plus Tucson and Prescott; OR fully remote within the US.
+- **Type:** full-time only. Exclude contract, contract-to-hire, part-time, internship, temporary.
+
+## Sources
+1. **Company career boards (main feed).** Public job-board endpoints for Greenhouse, Lever, Ashby and Workable. No login, no scraping of rendered pages where a public JSON endpoint exists. Workday is a later phase (messier).
+2. **Indeed via JobSpy (secondary).** Use the open-source `python-jobspy` library, Indeed only, to catch local Phoenix employers that never post on an ATS board. Do NOT use LinkedIn, ZipRecruiter or Glassdoor in v1 (they block hard and need proxies).
+3. **Company discovery (how the board list grows):**
+   - Seed list of known companies per ATS (start with a hand-curated list in `data/companies.yaml`).
+   - Harvest: whenever an Indeed result's apply URL points at a Greenhouse/Lever/Ashby/Workable board, add that company to the list automatically.
+   - Search discovery: a script that runs web searches (e.g. via the `duckduckgo_search` library) for queries like `site:boards.greenhouse.io "software engineer" remote` and extracts board slugs.
+   - Manual add from the UI.
+
+Be polite: rate-limit requests, set a real User-Agent, respect robots.txt, cache responses during a run.
+
+## Pipeline (one run)
+collect → normalize → dedupe → filter → score → store → mark new
+
+- **Normalize** every job to one schema: id, source, company, title, role_family, location(s), remote flag, employment type, salary min/max (if given), posted_at, first_seen_at, last_seen_at, url, apply_url, description (plain text), ats.
+- **Dedupe** on normalized company + normalized title + location, falling back to fuzzy title match (e.g. `rapidfuzz`) within the same company. Keep the ATS version over the Indeed version when both exist.
+- **Never show a job twice, and never apply twice.** Every job gets one record for its whole life. A job you've saved, applied to or dismissed never comes back to the Feed as new, even when it shows up again on a later run or from another source. Reposts count too: if the same company posts a very similar title (fuzzy match) within 90 days of one you applied to or dismissed, it's linked to the earlier record and shown with an "Already applied <date>" or "Dismissed <date>" label instead of being treated as new.
+- **Track staleness:** a job not seen for 3 consecutive runs is marked closed and hidden by default.
+- **Score** 0–100 against my resume (`data/resume.md` or PDF I'll provide):
+  - semantic similarity between resume and description (local embeddings, e.g. `sentence-transformers`; free, no API),
+  - skill overlap from a skills list extracted from the resume,
+  - small boosts for remote / Phoenix-metro, posted in last 3 days, salary disclosed,
+  - penalty for years-of-experience mismatch.
+  - Store the top 3 "why it matched" reasons and any red flags for display.
+
+## Storage & runtime
+- Runs on my computer for now (no hosting cost). Built as one Python entry point (`run_feed.py`) so it can move to the cloud later without rewrites.
+- SQLite database (one file). Run log table: start/end time, jobs found per source, errors.
+- Daily schedule via the OS scheduler (cron or launchd), plus a **Refresh** button in the UI that triggers a run and shows progress.
+
+## App (dashboard)
+- Next.js + TypeScript + Tailwind + shadcn/ui, reading the same SQLite DB.
+- Python handles collection/scoring; Next.js handles UI and kicks off runs.
+
+### Layout (superseded: see DESIGN.md)
+> **Final design decisions live in [`DESIGN.md`](DESIGN.md), and they override this Layout section and the Screens section below.** The app uses Direction 1 (a calm home that drills into full pages, top bar / bottom tabs, no side panel and no kanban). The text below is the original starting proposal, kept for history only.
+
+Build the layout shell and design first, using placeholder data. Then connect each page one at a time.
+- Slim left sidebar (Linear/Notion style) with **Feed**, **Pipeline**, **Settings**. A top bar with search, Refresh and the theme toggle.
+- Clicking a job opens a side panel from the right, so the list stays visible. Score, status and the primary action go at the top of the panel. Later, it will also show the tailored resume and cover letter.
+- No analytics or charts page in v1.
+
+### Screens (superseded: see DESIGN.md)
+> Overridden by [`DESIGN.md`](DESIGN.md): the screens are Home, New matches, To apply, Applications, the Job page and Settings. Original proposal below, for history only.
+
+1. **Feed.** Works like an inbox: a ranked list with arrow keys to move, S to save and X to skip. It has a New badge, Software / Data / All filters, remote vs local, posted within, min score, source, and search.
+2. **Pipeline.** A kanban board (Saved, Applied, Interviewing, Offer, Closed) with the applied date recorded.
+3. **Settings.** Sources (the company list, ATS, jobs found, last checked, errors, add/remove, run history, pending discovered boards), Filters and Resume.
+
+## Review team (Claude Code subagents)
+Three subagents live in `.claude/agents/`, and the rules are in `CLAUDE.md`: **designer** (proposes 3 layout directions as clickable mockups before UI is built, records Kumal's pick in `DESIGN.md`, then reviews every UI change against it), **tester** (tests and clicking through the app) and **code-reviewer** (diff review for bugs, maintainability and security). The tester and code reviewer only report problems. The designer writes only mockups and DESIGN.md. Kumal has final say on design. Every step goes build → review → fix → report → wait for Kumal.
+
+## Design
+Goal: looks like a professional product designer made it — clean, neat, consistent.
+- **Light and dark mode** with a toggle; default follows the system.
+- Dark: near-black background, one bold accent colour for headings/highlights/active states. Light: white/off-white background, same accent used sparingly (no loud colour blocks on white).
+- **Compact** density (it's a dashboard for scanning many jobs), but clear spacing between groups.
+- **Big, bold page headings** with strong contrast against body text (Apple App Store "Today" style).
+- Soft, rounded corners on cards and buttons.
+- Outlined icons (e.g. `lucide-react`); active nav item filled / in accent colour.
+- Subtle motion only: hover states and a small scale on button press. Nothing flashy.
+- **Design system before screens:** one font (Geist or Inter), a fixed spacing scale, a type scale, a small palette defined as CSS variables/tokens. Every screen uses only these tokens and shadcn/ui components. No one-off colours or magic numbers.
+- Build a `/styleguide` page showing tokens and components in both modes.
+- Accessible: WCAG AA contrast in both modes, keyboard navigable, visible focus rings.
+
+## Out of scope (v1)
+- Auto-apply of any kind.
+- Resume tailoring and cover letters (cover letter builder is a separate project).
+- LinkedIn, ZipRecruiter, Glassdoor.
+- Cloud hosting, accounts/login, mobile app.
+- Weekly email summary (later).
+
+## Open questions
+- Resume file: `data/resume.md`, the tech version (Markdown). Added before the scoring phase.
+- Accent colour: chosen from 3 candidates shown on `/styleguide`; stored as a single token so it's easy to change.
+- Project folder: `~/Projects/job-tracker` (separate from the old `~/Projects/job-hunt`).
+- Workday support: phase 2, after v1 is solid.
+
+## Working rules for Claude Code
+- Before each phase, read this spec, propose a short plan, and wait for my "go".
+- Flag scope creep immediately instead of quietly expanding.
+- Ask me rather than guessing on anything ambiguous; state assumptions.
+- Never delete data or the database without explicit confirmation.
