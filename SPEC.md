@@ -49,13 +49,18 @@ collect → normalize → dedupe → filter → score → store → mark new
 - **Never show a job twice, and never apply twice.** Every job gets one record for its whole life. A job you've saved, applied to or dismissed never comes back to the Feed as new, even when it shows up again on a later run or from another source. Reposts count too: if the same company posts a very similar title (fuzzy match) within 90 days of one you applied to or dismissed, it's linked to the earlier record and shown with an "Already applied <date>" or "Dismissed <date>" label instead of being treated as new.
 - **Track staleness:** a board job not seen for 3 consecutive runs (where its board was checked in full) is marked closed and hidden by default. Indeed results are a search, not a full list, so Indeed jobs are not closed by missed runs: an Indeed job closes when it is 30 days old (from its posted date, else when first seen), or when the ATS copy it is linked to closes. Closing never changes your status.
 - **Confirmed rules (Dec 2026):** a new copy from another source, found after the listing you acted on has closed, is shown as a repost with its label, not hidden. Indeed's remote flag is trusted, even when the description says hybrid.
-- **Score** 0–100 against my resume (`data/resume.md` or PDF I'll provide):
+- **Score** 0–100 against my resume (`data/resume.md`, built from my LaTeX resume; see Resume sync below):
   - semantic similarity between resume and description (local embeddings, e.g. `sentence-transformers`; free, no API),
   - skill overlap from a skills list extracted from the resume,
   - small boosts for remote / Phoenix-metro, posted in last 3 days, salary disclosed,
   - penalty for years-of-experience mismatch.
   - Store the top 3 "why it matched" reasons and any red flags for display.
   - **Confirmed rules (Dec 2026):** jobs are scored within their role family: the family percentile is blended 50/50 with the absolute fit (fit = 0.6 similarity + 0.4 skill overlap), worth up to 85 points. Skills from projects and experience count, not only the Skills section. Boosts: +5 local (Phoenix metro, Tucson, Prescott) or remote US, +5 posted in the last 3 days, +3 salary listed, +2 entry-level wording. Penalties (one for years, the biggest that applies): −15 requires 5+ years, −8 prefers 5+ years (only as a nice-to-have), −5 asks for 3–4 years; and −10 security clearance. Years that stand in for a degree ("in lieu of a degree") don't count. Red flags without points: "May be contract", "Missing skills: …". A missing job type is not flagged. Score 0–100 after clamping.
+- **Resume sync (Dec 2026):** `data/resume.md` is rebuilt from my LaTeX resume in `~/Projects/resume` (`main.tex` and the files it inputs), never edited by hand.
+  - `run_feed.py --sync-resume` reads that folder without changing anything in it and rebuilds `resume.md` in the same format: contact, summary, experience, projects, skills, education. Additional Experience is left out (not tech work).
+  - No LaTeX may be left in the result. Anything it can't convert (an unknown command, math, a heading whose argument count changed) stops the sync with an error, and nothing is written.
+  - It shows a diff against the current `resume.md` and asks before overwriting. With no terminal to answer from, it refuses. The old file is kept as `data/resume.md.bak` (one copy). Then every feed job is re-scored. If nothing changed, it doesn't ask or re-score.
+  - Every other run warns in one line when a LaTeX file is newer than `resume.md` and the rebuilt text differs. It never syncs on its own.
 
 ## Storage & runtime
 - Runs on my computer for now (no hosting cost). Built as one Python entry point (`run_feed.py`) so it can move to the cloud later without rewrites.
@@ -105,7 +110,7 @@ Goal: looks like a professional product designer made it — clean, neat, consis
 - Weekly email summary (later).
 
 ## Open questions
-- Resume file: `data/resume.md`, the tech version (Markdown). Added before the scoring phase.
+- Resume file: `data/resume.md`, the tech version (Markdown), rebuilt from the LaTeX resume with `--sync-resume` (see Pipeline → Resume sync).
 - Accent colour: chosen from 3 candidates shown on `/styleguide`; stored as a single token so it's easy to change.
 - Project folder: `~/Projects/job-tracker` (separate from the old `~/Projects/job-hunt`).
 - Workday support: phase 2, after v1 is solid.
