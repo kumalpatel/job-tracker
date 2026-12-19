@@ -13,10 +13,20 @@ I need a large, fresh, relevant daily feed of jobs to apply to, without fighting
 - The UI looks like a professional designer made it (see Design).
 
 ## Who it's for / targeting
-- **Role families (tracked separately, each scored on its own):**
-  1. Software engineering — full-stack, frontend, backend, Python, web.
-  2. Data — data analyst, data engineer, analytics engineer, BI.
-- **Level:** junior to mid (roughly 0–3 years). Exclude titles containing Senior, Sr., Staff, Principal, Lead, Manager, Director, Head of, VP, Architect. Flag (don't drop) postings that ask for 5+ years.
+- **Role families (tracked separately, each scored on its own):** all tech roles, one family per job (Dec 2026; was Software and Data only).
+  1. Software — software engineer/developer, full-stack, backend, Python, Java, .NET, Go and similar.
+  2. Web — frontend, web developer, UI engineer.
+  3. Mobile — iOS, Android, React Native, Flutter.
+  4. AI & ML — ML engineer, AI engineer, MLOps.
+  5. Data — data analyst, data engineer, data scientist, analytics engineer, BI.
+  6. DevOps & cloud — DevOps, SRE, cloud engineer, infrastructure engineer.
+  7. QA & testing — QA engineer/analyst, SDET, test automation.
+  8. Security — security engineer, security analyst, SOC analyst.
+  9. IT & systems — IT support, IT specialist, IT analyst, IT technician, help desk, systems administrator, network engineer, systems engineer.
+  10. Solutions & support — solutions engineer, sales engineer, technical support engineer, implementation engineer.
+  11. Product & platform — product engineer, platform engineer.
+  - Excluded: embedded and firmware roles. A title gets the first family that matches, in the order QA, Security, AI & ML, Data, DevOps & cloud, Mobile, Web, Product & platform, Solutions & support, IT & systems, Software; the part of the title before a comma or dash decides first. The family narrows the feed; the score does the ranking.
+- **Level:** junior to mid (roughly 0–3 years). Exclude titles containing Senior, Sr., Staff, Principal, Lead, Manager, Director, Head of, VP, Architect, and levels III and up ("Engineer III", "Technician 4", "Tier 3"). Flag (don't drop) postings that ask for 5+ years.
 - **Location:** Phoenix metro (Phoenix, Gilbert, Mesa, Tempe, Chandler, Scottsdale, Glendale, Peoria) plus Tucson and Prescott; OR fully remote within the US.
 - **Type:** full-time only. Exclude contract, contract-to-hire, part-time, internship, temporary.
 
@@ -25,7 +35,7 @@ I need a large, fresh, relevant daily feed of jobs to apply to, without fighting
 2. **Indeed via JobSpy (secondary).** Use the open-source `python-jobspy` library, Indeed only, to catch local Phoenix employers that never post on an ATS board. Do NOT use LinkedIn, ZipRecruiter or Glassdoor in v1 (they block hard and need proxies).
 3. **Company discovery (how the board list grows):**
    - Seed list of known companies per ATS (start with a hand-curated list in `data/companies.yaml`).
-   - Harvest: whenever an Indeed result's apply URL points at a Greenhouse/Lever/Ashby/Workable board, add that company to the list automatically.
+   - Harvest: whenever an Indeed result's apply URL points at a Greenhouse/Lever/Ashby/Workable board, add that company to the list automatically. Greenhouse short links (`grnh.se`) are looked up once each (where they redirect) and read the same way.
    - Search discovery: a script that runs web searches (e.g. via the `duckduckgo_search` library) for queries like `site:boards.greenhouse.io "software engineer" remote` and extracts board slugs.
    - Manual add from the UI.
 
@@ -37,7 +47,8 @@ collect → normalize → dedupe → filter → score → store → mark new
 - **Normalize** every job to one schema: id, source, company, title, role_family, location(s), remote flag, employment type, salary min/max (if given), posted_at, first_seen_at, last_seen_at, url, apply_url, description (plain text), ats.
 - **Dedupe** on normalized company + normalized title + location, falling back to fuzzy title match (e.g. `rapidfuzz`) within the same company. Keep the ATS version over the Indeed version when both exist.
 - **Never show a job twice, and never apply twice.** Every job gets one record for its whole life. A job you've saved, applied to or dismissed never comes back to the Feed as new, even when it shows up again on a later run or from another source. Reposts count too: if the same company posts a very similar title (fuzzy match) within 90 days of one you applied to or dismissed, it's linked to the earlier record and shown with an "Already applied <date>" or "Dismissed <date>" label instead of being treated as new.
-- **Track staleness:** a job not seen for 3 consecutive runs is marked closed and hidden by default.
+- **Track staleness:** a board job not seen for 3 consecutive runs (where its board was checked in full) is marked closed and hidden by default. Indeed results are a search, not a full list, so Indeed jobs are not closed by missed runs: an Indeed job closes when it is 30 days old (from its posted date, else when first seen), or when the ATS copy it is linked to closes. Closing never changes your status.
+- **Confirmed rules (Dec 2026):** a new copy from another source, found after the listing you acted on has closed, is shown as a repost with its label, not hidden. Indeed's remote flag is trusted, even when the description says hybrid.
 - **Score** 0–100 against my resume (`data/resume.md` or PDF I'll provide):
   - semantic similarity between resume and description (local embeddings, e.g. `sentence-transformers`; free, no API),
   - skill overlap from a skills list extracted from the resume,

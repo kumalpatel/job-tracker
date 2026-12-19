@@ -14,7 +14,7 @@ Why: it was calm without hiding anything. The home has a handful of blocks, and 
 | Page | Route | What's on it |
 |---|---|---|
 | Home | `/` | Heading + one plain sentence ("53 new matches to decide on, 6 to apply to, and next up: …"). 4 blocks: lifecycle numbers (New matches, To apply, Applied, Interviewing, Offer; each a link); Best new matches (top 5, Save/Skip); To apply (newest 3, Mark as applied); Where your applications stand (timeline, 6 furthest along). |
-| New matches | `/new` | List 10 at a time ("Show 10 more"), All / Software / Data filter. Side column: Older, Below your cutoff and Skipped (collapsed sections), plus one line about hidden jobs with a Search button. |
+| New matches | `/new` | List 10 at a time ("Show 10 more"), Role filter in the header (see below). Side column: Older, Below your cutoff and Skipped (collapsed sections), plus one line about hidden jobs with a Search button. |
 | To apply | `/to-apply` | Cards (2–3 columns wide, 1 on phones): why it matched, when saved, next step, **Mark as applied** + Open posting; ⋯ menu for "Move back" / "Not interested". |
 | Applications | `/applications` | From Direction 2 (see below). |
 | Job | `/job/<id>?from=<list>` | Full page: step bar, title, status, progress steps, an action card for the current status, Why it matched, Check this first, About the job. |
@@ -24,9 +24,18 @@ Why: it was calm without hiding anything. The home has a handful of blocks, and 
 - **Width and density:** full width, compact rows, rounded-3xl cards, generous gaps between blocks, no empty table-like stretches.
 - **How detail is revealed:** drill-down only. Every number, block title and "Show all" link opens its page. Every row opens the job page. Applications are filtered through the URL (`?stage=interviewing`).
 
+### New matches: Role filter
+- Every job has exactly one role family. The filter narrows the list; it never changes the order. The score does the ranking.
+- **Control:** a single-select shadcn Select in the page header aside. The trigger reads "All roles" by default, or the chosen family ("AI & ML"), with an outlined chevron. Compact size, same height as the other header controls. At 390px it sits on its own line under the heading.
+- **Options,** in this order, each with its count of new matches on the right in muted text: All roles · Software · Web · Mobile · AI & ML · Data · DevOps & cloud · QA & testing · Security · IT & systems · Solutions & support · Product & platform. Families with 0 new matches are hidden. The selected one shows a check.
+- **URL:** `?family=<key>` (`software`, `web`, `mobile`, `ai_ml`, `data`, `devops_cloud`, `qa`, `security`, `it_systems`, `solutions_support`, `product_platform`). All roles has no `family` value. Choosing an option replaces the URL, it doesn't add a history step.
+- **Unknown `?family=` value:** treated as All roles, and dropped from the URL.
+- **Known family with no jobs** (e.g. an old link): the trigger still shows that family, and the list says "No new AI & ML matches right now." with a "Show all roles" link.
+- **Settings stays out of it.** Families aren't something you can turn on or off, so "What to look for" doesn't list them.
+
 ### Job page: working through a list
 - The list you came from is in the URL (`from=new|older|below|skipped|to-apply|applications|closed`). The list's order is frozen when you arrive, so after Save or Skip, "next" is still the job that came after this one.
-- The Software / Data filter carries into stepping (`&family=data`): you only step through what you were viewing, the counter says so ("3 of 12 in New matches · Data"), and Back returns to the filtered list.
+- The Role filter carries into stepping (`&family=ai_ml`): you only step through what you were viewing, the counter says so ("3 of 12 in New matches · AI & ML"), and Back returns to the filtered list.
 - The step bar shows "← Back to New matches", then Previous · "**3** of 53 in New matches" · Next.
 - Keys: ← / → or K / J step through the list. On a new job, **Save & next** (S) and **Skip & next** (X). Stepping through To apply, a saved job gets **Mark as applied & next** (A), with the same counter and end-of-list page. The keys are shown on the buttons, never in a legend. Shortcuts never fire while you're typing, in a menu, or in a dialog.
 - At the end of the list: a calm "That's all 53" page with a tally and links: Back to the list, Go through the ones left, Go to To apply.
@@ -65,7 +74,8 @@ New → **To apply** → Applied → Interviewing → Offer, or Closed / Skipped
 - **A–C:** first-round explorations, replaced by D/E/F.
 
 ## Decided (Dec 2026, were open questions)
-- **Filter carries into stepping:** the Software / Data filter on New matches carries into Save & next. Stepping stays within what you're viewing.
+- **Filter carries into stepping:** the Role filter on New matches carries into Save & next. Stepping stays within what you're viewing.
+- **Eleven role families (Dec 2026):** the All / Software / Data toggle became a Role dropdown with eleven families, because twelve options don't fit a toggle at 390px. Single-select, so the URL and stepping rules stay as they were.
 - **To apply stepping:** yes. A saved job opened from To apply gets "Mark as applied & next" (A), with the same stepping and counter.
 - **Timeline window:** the last 6 weeks, fixed. No zoom yet; revisit once there are months of history.
 - **Job titles stay in the normal text colour.** The accent goes only on page headings, and only in dark mode.
