@@ -31,7 +31,33 @@ EMPLOYMENT_TYPES: tuple[EmploymentType, ...] = (
 SalaryPeriod = Literal["year", "month", "week", "day", "hour"]
 SALARY_PERIODS: tuple[SalaryPeriod, ...] = ("year", "month", "week", "day", "hour")
 
-RoleFamily = Literal["software", "data"]
+RoleFamily = Literal[
+    "software",
+    "web",
+    "mobile",
+    "ai_ml",
+    "data",
+    "devops_cloud",
+    "qa",
+    "security",
+    "it_systems",
+    "solutions_support",
+    "product_platform",
+]
+ROLE_FAMILIES: tuple[tuple[RoleFamily, str], ...] = (
+    ("software", "Software"),
+    ("web", "Web"),
+    ("mobile", "Mobile"),
+    ("ai_ml", "AI & ML"),
+    ("data", "Data"),
+    ("devops_cloud", "DevOps & cloud"),
+    ("qa", "QA & testing"),
+    ("security", "Security"),
+    ("it_systems", "IT & systems"),
+    ("solutions_support", "Solutions & support"),
+    ("product_platform", "Product & platform"),
+)
+"""(key, label) in display order. The key is stored in jobs.role_family and used in ?family= URLs."""
 
 UNKNOWN_COMPANY = "Unknown company"
 """Company name stored when a source gives none (some Indeed results). Never used to match jobs."""
