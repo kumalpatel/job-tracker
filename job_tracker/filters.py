@@ -374,6 +374,15 @@ def _num(token: str) -> int:
 def years_flag(description: str) -> str | None:
     """The sentence asking for the most years, if that's FIVE_PLUS or more. A range counts by its
     low end, so "3-5 years" is not flagged and "5-7 years" is."""
+    asked = years_asked(description)
+    if asked is None or asked[0] < FIVE_PLUS:
+        return None
+    return asked[1]
+
+
+def years_asked(description: str) -> tuple[int, str] | None:
+    """The most years of experience the description asks for, and the sentence that asks. A range
+    counts by its low end ("3-5 years" is 3). None if it asks for no number of years."""
     if not description:
         return None
     best: tuple[int, int, int] | None = None
@@ -391,9 +400,9 @@ def years_flag(description: str) -> str | None:
             continue
         if best is None or low > best[0]:
             best = (low, m.start(), m.end())
-    if best is None or best[0] < FIVE_PLUS:
+    if best is None:
         return None
-    return _sentence_around(description, best[1], best[2])
+    return best[0], _sentence_around(description, best[1], best[2])
 
 
 def _sentence_around(text: str, start: int, end: int, limit: int = 180) -> str:
