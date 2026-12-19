@@ -60,6 +60,10 @@ class Fetcher(Protocol):
     def get_json(self, url: str) -> Any: ...
 
 
+class RedirectResolver(Protocol):
+    def redirect_target(self, url: str) -> tuple[int, str | None]: ...
+
+
 @dataclass
 class _HostState:
     robots: RobotFileParser | None = None
@@ -140,6 +144,27 @@ class PoliteFetcher:
             raise FetchError(f"response was not JSON: {exc}", url=url, status=response.status_code) from exc
         self._cache[url] = data
         return data
+
+    def redirect_target(self, url: str) -> tuple[int, str | None]:
+        """One request, without following redirects: (status, absolute Location or None). For short
+        links (grnh.se), where all we need is where they point. Same politeness as get_json (robots,
+        rate limit, retries, host health), and cached. Raises FetchError like get_json."""
+        key = f"redirect:{url}"
+        if key in self._cache:
+            return self._cache[key]
+        state = self._host(url)
+        if state.down:
+            raise HostDown(f"{self._origin(url)} kept failing; skipped for the rest of this run", url=url)
+        if not self.allowed(url):
+            raise RobotsDisallowed(f"robots.txt disallows {url}", url=url)
+        response = self._request(url, state=state)
+        if response.status_code in RETRY_STATUSES:
+            raise FetchError(f"HTTP {response.status_code}", url=url, status=response.status_code)
+        location = response.headers.get("Location")
+        target = urljoin(url, location) if response.status_code in REDIRECT_STATUSES and location else None
+        result = (response.status_code, target)
+        self._cache[key] = result
+        return result
 
     def allowed(self, url: str) -> bool:
         state = self._host(url)

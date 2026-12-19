@@ -62,3 +62,23 @@ def test_boards_in_lists_each_board_once_case_insensitively():
         j(5, None),
     ]
     assert boards_in(jobs) == {("lever", "Acme"): "Acme", ("greenhouse", "other"): "Other"}
+
+
+@pytest.mark.parametrize(
+    "url, short",
+    [
+        ("https://grnh.se/z9dcyaq2teu", True),
+        ("http://GRNH.SE/abc/", True),
+        ("https://www.grnh.se/abc", True),
+        ("https://grnh.se/", False),
+        ("https://grnh.se/a/b", False),
+        ("https://boards.greenhouse.io/acme/jobs/1", False),
+        ("ftp://grnh.se/abc", False),
+        (None, False),
+        ("", False),
+    ],
+)
+def test_is_short_link(url, short):
+    from job_tracker.discovery import is_short_link
+
+    assert is_short_link(url) is short

@@ -7,8 +7,8 @@ record; every other record in it points at the canonical one, either as a:
 - duplicate (`duplicate_of`): another copy of the same posting, usually Indeed's copy of an ATS
   posting. Hidden.
 - repost (`repost_of`): a new posting of a job you already acted on (saved, applied, skipped, …):
-  from the same source, or from any source once the acted-on listing has closed, or one you acted
-  on as well. Shown with an "Already applied <date>" /
+  from the same source, or from another source first seen after the acted-on listing closed, or
+  one you acted on as well. Shown with an "Already applied <date>" /
   "Dismissed <date>" label, never as new.
 
 Same job = same company and either:
@@ -204,6 +204,8 @@ class Record:
     status_changed_at: str
     first_seen_at: str
     listing_open: bool = True
+    listing_closed_at: str | None = None
+    """When the listing closed (None while open). A copy first seen before then is the same posting."""
     company_slug: str | None = None
     """The board slug of the company row an ATS job came from."""
     passes_filters: bool = True
@@ -265,7 +267,7 @@ def _same_job(canon: _Prepared, other: _Prepared) -> bool:
     return locations_overlap(canon.places, other.places) and titles_match(canon.title, other.title)
 
 
-def _parse(ts: str | None) -> datetime | None:
+def parse_timestamp(ts: str | None) -> datetime | None:
     """ISO timestamp to an aware datetime; one without a zone is taken as UTC."""
     try:
         dt = datetime.fromisoformat(ts)  # type: ignore[arg-type]
@@ -275,16 +277,24 @@ def _parse(ts: str | None) -> datetime | None:
 
 
 def _acted_at(r: Record) -> datetime | None:
-    return _parse(r.acted_at or r.status_changed_at)
+    return parse_timestamp(r.acted_at or r.status_changed_at)
 
 
 def _within_window(canon: Record, other: Record) -> bool:
     if not canon.acted:
         return True
-    acted_at, seen_at = _acted_at(canon), _parse(other.first_seen_at)
+    acted_at, seen_at = _acted_at(canon), parse_timestamp(other.first_seen_at)
     if acted_at is None or seen_at is None:
         return True
     return seen_at <= acted_at + REPOST_WINDOW
+
+
+def _seen_while_open(canon: Record, other: Record) -> bool:
+    """`other` was first seen while `canon`'s listing was still open (or it still is)."""
+    if canon.listing_open:
+        return True
+    closed_at, seen_at = parse_timestamp(canon.listing_closed_at), parse_timestamp(other.first_seen_at)
+    return closed_at is not None and seen_at is not None and seen_at <= closed_at
 
 
 def _rank(p: _Prepared) -> tuple:
@@ -296,7 +306,7 @@ def _rank(p: _Prepared) -> tuple:
         0 if r.listing_open else 1,
         0 if r.passes_filters else 1,
         0 if r.ats else 1,
-        _parse(r.first_seen_at).timestamp() if _parse(r.first_seen_at) else 0.0,
+        parse_timestamp(r.first_seen_at).timestamp() if parse_timestamp(r.first_seen_at) else 0.0,
         r.id,
     )
 
@@ -313,9 +323,11 @@ def link_records(records: Iterable[Record]) -> Links:
                 by_company.setdefault(key, []).append(p)
             continue
         c, r = canon.rec, p.rec
-        # A repost is a new posting of a job you acted on: same source, or the acted copy's listing
-        # has closed. A copy of a still-open acted job from another source is just hidden.
-        if c.acted and (r.acted or r.source == c.source or not c.listing_open):
+        # A repost is a new posting of a job you acted on: same source, or found from another source
+        # only after the acted copy's listing closed. A copy found while the acted listing was open is
+        # the same posting, and stays hidden even after that listing closes (e.g. an Indeed copy you
+        # applied through ages out while the ATS copy is still up).
+        if c.acted and (r.acted or r.source == c.source or not _seen_while_open(c, r)):
             repost_of[r.id] = c.id
         elif not r.acted:  # an acted record is never hidden as a duplicate
             duplicate_of[r.id] = c.id
@@ -337,7 +349,7 @@ def _find_cluster(p: _Prepared, by_company: dict[str, list[_Prepared]]) -> _Prep
         # The 90-day window limits reposts (a new posting) only. The same posting seen again
         # through another source (an exact apply-URL link, or the other copy is still open) always
         # links, however long ago you acted on it.
-        same_posting = _exact(c, p) or (c.rec.listing_open and c.rec.source != p.rec.source)
+        same_posting = _exact(c, p) or (c.rec.source != p.rec.source and _seen_while_open(c.rec, p.rec))
         if same_posting or _within_window(c.rec, p.rec):
             return c
     return None

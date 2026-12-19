@@ -188,12 +188,18 @@ def test_a_real_dataframe_round_trips():
     assert analyst.salary_min is None and analyst.salary_max == 120000.0
 
 
-def test_default_searches_cover_both_families_and_both_places():
+def test_default_searches_cover_every_family_and_both_places():
+    from job_tracker.filters import role_family
+    from job_tracker.models import ROLE_FAMILIES
+
     searches = indeed.default_searches()
-    terms = {s.term for s in searches}
-    assert {"software engineer", "data analyst", "mobile developer"} <= terms
+    assert set(indeed.SEARCH_TERMS) == {code for code, _ in ROLE_FAMILIES}
     assert {s.place.label for s in searches} == {"Phoenix metro", "Remote US"}
-    assert len(searches) == len(indeed.SOFTWARE_TERMS + indeed.DATA_TERMS) * 2
+    assert len(searches) == len(indeed.TERMS) * 2 == len({(s.term, s.place.label) for s in searches})
+    # Each term, read as a job title, lands in the family it searches for.
+    for family, terms in indeed.SEARCH_TERMS.items():
+        for term in terms:
+            assert role_family(term.title()) == family, term
 
 
 def test_real_jobspy_is_never_called_in_tests():

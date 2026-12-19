@@ -281,3 +281,46 @@ def test_non_json_body_is_an_error_and_not_cached():
     with pytest.raises(FetchError, match="not JSON"):
         fetcher.get_json(f"{HOST}/jobs")
     assert fetcher.get_json(f"{HOST}/jobs") == [1]
+
+
+# ---------------- redirect_target (short links) ----------------
+
+SHORT = "https://grnh.se"
+
+
+def test_redirect_target_returns_the_first_hop_without_following_it():
+    def handler(request):
+        if request.url.path == "/abc123us":
+            return httpx.Response(301, headers={"Location": "https://job-boards.greenhouse.io/acme/jobs/1?gh_src=abc"})
+        raise AssertionError(f"followed the redirect to {request.url}")
+
+    fetcher, seen, _ = make(handler)
+    assert fetcher.redirect_target(f"{SHORT}/abc123us") == (301, "https://job-boards.greenhouse.io/acme/jobs/1?gh_src=abc")
+    assert [r.url.host for r in api_requests(seen)] == ["grnh.se"]
+
+
+def test_redirect_target_makes_a_relative_location_absolute_and_caches():
+    fetcher, seen, _ = make(lambda r: httpx.Response(302, headers={"Location": "/elsewhere"}))
+    assert fetcher.redirect_target(f"{SHORT}/x") == (302, f"{SHORT}/elsewhere")
+    assert fetcher.redirect_target(f"{SHORT}/x") == (302, f"{SHORT}/elsewhere")
+    assert len(api_requests(seen)) == 1
+
+
+def test_redirect_target_without_a_redirect_has_no_target():
+    fetcher, _, _ = make(lambda r: httpx.Response(404))
+    assert fetcher.redirect_target(f"{SHORT}/gone") == (404, None)
+
+
+def test_redirect_target_respects_robots_and_rate_limit():
+    fetcher, _, clock = make(lambda r: httpx.Response(301, headers={"Location": "https://x.example/"}), robots="User-agent: *\nDisallow: /embed/")
+    with pytest.raises(RobotsDisallowed):
+        fetcher.redirect_target(f"{SHORT}/embed/x")
+    fetcher.redirect_target(f"{SHORT}/a")
+    fetcher.redirect_target(f"{SHORT}/b")
+    assert clock.sleeps and all(s == pytest.approx(1.0) for s in clock.sleeps)  # one second between requests
+
+
+def test_redirect_target_5xx_after_retries_is_an_error():
+    fetcher, _, _ = make(lambda r: httpx.Response(503), max_retries=1)
+    with pytest.raises(FetchError):
+        fetcher.redirect_target(f"{SHORT}/x")

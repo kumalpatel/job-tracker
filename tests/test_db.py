@@ -222,10 +222,156 @@ def test_old_running_runs_are_closed_as_abandoned(conn):
 def test_failed_migration_leaves_version_unchanged(tmp_path, monkeypatch):
     path = tmp_path / "m.db"
     db.connect(path).close()
-    monkeypatch.setattr(db, "MIGRATIONS", (*db.MIGRATIONS, "CREATE TABLE extra (id INTEGER); SELECT * FROM nope;"))
+    monkeypatch.setattr(db, "MIGRATIONS", (*db.MIGRATIONS, db.Migration("CREATE TABLE extra (id INTEGER); SELECT * FROM nope;")))
     with pytest.raises(sqlite3.OperationalError):
         db.connect(path)
     raw = sqlite3.connect(path)
     assert raw.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) - 1
     assert raw.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'extra'").fetchone()[0] == 0
     raw.close()
+
+
+# ---------------- v3: eleven role families, table rebuild ----------------
+
+
+def _v2_db(path):
+    """A database migrated only up to v2, with one job of each kind and some history."""
+    raw = sqlite3.connect(path)
+    for target, m in enumerate(db.MIGRATIONS[:2], start=1):
+        raw.executescript(f"BEGIN;\n{m.script}\nPRAGMA user_version = {target};\nCOMMIT;")
+    raw.executescript(
+        """
+        INSERT INTO statuses VALUES ('new', 'New', 1), ('applied', 'Applied', 3);
+        INSERT INTO companies (id, name, ats, slug, added_via, created_at) VALUES (1, 'Acme', 'greenhouse', 'acme', 'seed', 't');
+        INSERT INTO runs (id, started_at, status) VALUES (1, 't', 'ok');
+        INSERT INTO jobs (id, source, ats, external_id, company_id, company, title, role_family, first_seen_at,
+                          last_seen_at, first_seen_run_id, status, status_changed_at, listing_closed_at, missed_runs)
+        VALUES (1, 'greenhouse', 'greenhouse', '1', 1, 'Acme', 'Software Engineer', 'software', 't', 't', 1, 'applied', 't', 'c', 3),
+               (2, 'indeed', NULL, 'k1', NULL, 'Acme', 'Data Analyst', 'data', 't', 't', 1, 'new', 't', 'c', 5),
+               (3, 'greenhouse', 'greenhouse', '2', 1, 'Acme', 'Web Developer', NULL, 't', 't', 1, 'new', 't', NULL, 0);
+        UPDATE jobs SET duplicate_of = 1 WHERE id = 3;
+        INSERT INTO status_history (job_id, status, changed_at) VALUES (1, 'new', 't'), (1, 'applied', 't2'), (2, 'new', 't');
+        """
+    )
+    raw.close()
+
+
+def test_v3_keeps_every_job_and_its_history(tmp_path):
+    path = tmp_path / "v2.db"
+    _v2_db(path)
+    conn = db.connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    rows = {r["id"]: r for r in conn.execute("SELECT * FROM jobs")}
+    assert set(rows) == {1, 2, 3}
+    assert (rows[1]["status"], rows[1]["role_family"], rows[3]["duplicate_of"]) == ("applied", "software", 1)
+    assert conn.execute("SELECT COUNT(*) FROM status_history").fetchone()[0] == 3
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    # The view and indexes came back.
+    assert conn.execute("SELECT feed_state FROM job_feed_state WHERE id = 3").fetchone()[0] == "duplicate"
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs'")}
+    assert {"jobs_status", "jobs_company", "jobs_last_seen_run", "jobs_duplicate_of", "jobs_repost_of"} <= names
+    # Deleting a job still cascades into its history (the references point at the new table).
+    with conn:
+        conn.execute("DELETE FROM jobs WHERE id = 2")
+    assert conn.execute("SELECT COUNT(*) FROM status_history WHERE job_id = 2").fetchone()[0] == 0
+
+
+def test_v3_reopens_indeed_closures_and_labels_board_ones(tmp_path):
+    path = tmp_path / "v2.db"
+    _v2_db(path)
+    conn = db.connect(path)
+    board, indeed = (conn.execute("SELECT * FROM jobs WHERE id = ?", (i,)).fetchone() for i in (1, 2))
+    assert (board["listing_closed_at"], board["closed_reason"]) == ("c", "missed_runs")
+    assert (indeed["listing_closed_at"], indeed["closed_reason"], indeed["missed_runs"]) == (None, None, 0)
+
+
+def test_role_family_accepts_every_family_and_nothing_else(conn):
+    from job_tracker.models import ROLE_FAMILIES
+
+    run_id = db.start_run(conn)
+    db.upsert_jobs(conn, [job()], run_id=run_id, company_id=None)
+    for code, _ in ROLE_FAMILIES:
+        with conn:
+            conn.execute("UPDATE jobs SET role_family = ?", (code,))
+    with pytest.raises(sqlite3.IntegrityError), conn:
+        conn.execute("UPDATE jobs SET role_family = 'cooking'")
+    labels = [r["label"] for r in conn.execute("SELECT label FROM role_families ORDER BY sort_order")]
+    assert labels == [label for _, label in ROLE_FAMILIES]
+
+
+def test_a_broken_reference_stops_the_rebuild(tmp_path):
+    path = tmp_path / "v2.db"
+    _v2_db(path)
+    raw = sqlite3.connect(path)
+    raw.execute("INSERT INTO status_history (job_id, status, changed_at) VALUES (999, 'new', 't')")  # orphan
+    raw.commit()
+    raw.close()
+    with pytest.raises(sqlite3.IntegrityError, match="broken references"):
+        db.connect(path)
+    raw = sqlite3.connect(path)
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert raw.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 3
+    raw.close()
+
+
+def test_role_families_resync_survives_a_removed_family(tmp_path, monkeypatch):
+    from job_tracker import models
+
+    path = tmp_path / "f.db"
+    db.connect(path).close()
+    fewer = tuple(f for f in models.ROLE_FAMILIES if f[0] != "web")
+    monkeypatch.setattr(db, "ROLE_FAMILIES", fewer)
+    for _ in range(3):  # used to fail from the second connect on (UNIQUE sort_order)
+        conn = db.connect(path)
+        rows = [r["code"] for r in conn.execute("SELECT code FROM role_families ORDER BY sort_order")]
+        conn.close()
+    assert rows == [code for code, _ in fewer] + ["web"]  # kept (jobs may use it), listed last
+
+
+def test_rebuild_refuses_to_run_with_foreign_keys_on(tmp_path, monkeypatch):
+    path = tmp_path / "v2.db"
+    _v2_db(path)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("BEGIN")  # with a transaction open, PRAGMA foreign_keys = OFF is ignored
+    conn.execute("SELECT 1")
+    with pytest.raises(RuntimeError, match="foreign keys off"):
+        db._apply(conn, db.MIGRATIONS[2], 3)
+    conn.rollback()
+    assert conn.execute("SELECT COUNT(*) FROM status_history").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    conn.close()
+
+
+def test_v1_wal_database_goes_straight_to_v3(tmp_path):
+    """Kumal's database is v1, in WAL mode: v1 -> v2 -> v3 in one connect."""
+    path = tmp_path / "v1.db"
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA journal_mode = WAL")
+    raw.executescript(f"BEGIN;\n{db.MIGRATIONS[0].script}\nPRAGMA user_version = 1;\nCOMMIT;")
+    raw.executescript(
+        """
+        INSERT INTO statuses VALUES ('new', 'New', 1), ('skipped', 'Skipped', 7);
+        INSERT INTO runs (id, started_at, status) VALUES (1, 't', 'ok');
+        INSERT INTO jobs (id, source, external_id, company, title, role_family, first_seen_at, last_seen_at,
+                          first_seen_run_id, status, status_changed_at)
+        VALUES (1, 'indeed', 'k1', 'Acme', 'Data Analyst', 'data', 't', 't', 1, 'skipped', 't2'),
+               (2, 'indeed', 'k2', 'Acme', 'Web Developer', NULL, 't', 't', 1, 'new', 't');
+        INSERT INTO status_history (job_id, status, changed_at) VALUES (1, 'new', 't'), (1, 'skipped', 't2'), (2, 'new', 't');
+        """
+    )
+    raw.close()
+    conn = db.connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert [tuple(r) for r in conn.execute("SELECT id, status, role_family FROM jobs ORDER BY id")] == [
+        (1, "skipped", "data"),
+        (2, "new", None),
+    ]
+    assert conn.execute("SELECT COUNT(*) FROM status_history").fetchone()[0] == 3
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    conn.close()
+    db.connect(path).close()  # a second connect is a no-op

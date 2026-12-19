@@ -4,13 +4,14 @@ One run = every search term × every place. Results from different searches that
 job key are folded into one job.
 
 - JobSpy talks to Indeed's own API, so it does not go through `PoliteFetcher` (no robots.txt
-  check). Kept polite by volume instead: ~21 searches a run, one at a time, a pause between them.
+  check). Kept polite by volume instead: one search at a time with a pause between them (30 terms ×
+  2 places = 60 searches, about 4–5 minutes).
 - JobSpy reports a failed search in `df.attrs["errors"]` instead of raising; that becomes an error.
 - `job_url_direct` is the employer's own apply link when Indeed has one. It goes in `apply_url`,
   where discovery reads it.
 - Searches only ask for postings from the last `HOURS_OLD` hours. That keeps the feed fresh, but it
   also means an Indeed job stops showing up in results once it is older than that, even while it is
-  still open (see the Indeed staleness note in db.py).
+  still open. So Indeed jobs are not closed by missed runs (see INDEED_MAX_AGE in db.py).
 """
 
 from __future__ import annotations
@@ -28,21 +29,22 @@ from ._common import as_number, as_str
 
 log = logging.getLogger(__name__)
 
-SOFTWARE_TERMS: tuple[str, ...] = (
-    "software engineer",
-    "full stack developer",
-    "frontend developer",
-    "backend developer",
-    "python developer",
-    "web developer",
-    "mobile developer",
-)
-DATA_TERMS: tuple[str, ...] = (
-    "data analyst",
-    "data engineer",
-    "analytics engineer",
-    "business intelligence analyst",
-)
+SEARCH_TERMS: dict[str, tuple[str, ...]] = {
+    "software": ("software engineer", "full stack developer", "backend developer", "python developer"),
+    "web": ("frontend developer", "web developer"),
+    "mobile": ("mobile developer",),
+    "ai_ml": ("machine learning engineer", "ai engineer"),
+    "data": ("data analyst", "data engineer", "analytics engineer", "business intelligence analyst", "data scientist"),
+    "devops_cloud": ("devops engineer", "cloud engineer", "site reliability engineer"),
+    "qa": ("qa engineer",),
+    "security": ("security analyst", "security engineer", "soc analyst"),
+    "it_systems": ("it specialist", "it analyst", "help desk technician", "systems administrator", "network engineer"),
+    "solutions_support": ("solutions engineer", "technical support engineer"),
+    "product_platform": ("product engineer", "platform engineer"),
+}
+"""Search terms per role family (models.ROLE_FAMILIES). Searches only find candidates: the filters
+decide the family from each job's title."""
+TERMS: tuple[str, ...] = tuple(t for terms in SEARCH_TERMS.values() for t in terms)
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,7 @@ class Search:
 
 
 def default_searches() -> list[Search]:
-    return [Search(term, place) for term in (*SOFTWARE_TERMS, *DATA_TERMS) for place in PLACES]
+    return [Search(term, place) for term in TERMS for place in PLACES]
 
 
 @dataclass

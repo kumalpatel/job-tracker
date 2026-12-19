@@ -18,6 +18,7 @@ import signal
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from job_tracker import db
 from job_tracker.collectors import indeed
@@ -105,7 +106,9 @@ def main(
     try:
         with fetcher_factory() as fetcher:
             if conn is None:
-                summary = dry_run(seeds, fetcher, indeed_fn=indeed_fn, sources=args.sources)
+                summary = dry_run(
+                    seeds, fetcher, indeed_fn=indeed_fn, sources=args.sources, known_short_links=_stored_short_links(args.db)
+                )
             else:
                 added = db.sync_seed_companies(conn, seeds)
                 if added:
@@ -135,12 +138,31 @@ def main(
     )
     for e in summary.errors:
         log.info("  error: %s", e)
+    if summary.short_links_looked_up:
+        log.info(
+            "short links: looked up %d, %d point at a board", summary.short_links_looked_up, summary.short_links_to_boards
+        )
     if summary.boards_added:
         verb = "would try" if summary.run_id is None else "added"
         log.info("discovery %s %d boards: %s", verb, len(summary.boards_added), ", ".join(summary.boards_added))
     for line in format_stages(summary):
         log.info("%s", line)
     return 1 if summary.status == "failed" else 0
+
+
+def _stored_short_links(path) -> dict[str, str | None]:
+    """Short links a real run already looked up, read without writing (or migrating) anything, so a
+    dry run doesn't ask grnh.se again. Empty if there is no database or no short_links table yet."""
+    try:
+        raw = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    except (sqlite3.Error, ValueError):
+        return {}
+    try:
+        return {url: target for url, target in raw.execute("SELECT url, target FROM short_links")}
+    except sqlite3.Error:
+        return {}
+    finally:
+        raw.close()
 
 
 if __name__ == "__main__":

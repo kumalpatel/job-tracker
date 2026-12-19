@@ -15,6 +15,7 @@ Schema version lives in `PRAGMA user_version`; add a new entry to MIGRATIONS for
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -23,7 +24,9 @@ from pathlib import Path
 from typing import TypedDict
 
 from . import dedupe, filters
-from .models import ATS_NAMES, EMPLOYMENT_TYPES, SALARY_PERIODS, NormalizedJob
+from .models import ATS_NAMES, EMPLOYMENT_TYPES, ROLE_FAMILIES, SALARY_PERIODS, NormalizedJob
+
+log = logging.getLogger(__name__)
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "job_tracker.db"
 
@@ -40,6 +43,8 @@ STATUSES: tuple[tuple[str, str, int], ...] = (
 
 def _in(values: Iterable[str]) -> str:
     return ", ".join(f"'{v}'" for v in values)
+
+
 
 
 _SCHEMA_V1 = f"""
@@ -170,7 +175,113 @@ CREATE TABLE run_stage_counts (
 );
 """
 
-MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2)
+_JOB_COLUMNS = (
+    "id, source, ats, external_id, company_id, company, title, role_family, locations, remote, employment_type, "
+    "salary_min, salary_max, salary_currency, salary_period, posted_at, first_seen_at, last_seen_at, "
+    "first_seen_run_id, last_seen_run_id, url, apply_url, description, status, status_changed_at, "
+    "duplicate_of, repost_of, flags, excluded_reason, missed_runs, listing_closed_at"
+)
+
+# v3: eleven role families. SQLite can't change a CHECK in place, so `jobs` is rebuilt (the
+# documented 12-step way: new table, copy, drop, rename), with role_family now a reference to the
+# role_families table (a new family is then a row, not another rebuild). Also adds closed_reason
+# and the short_links cache. Runs with foreign keys off (see migrate), so the drop can't cascade
+# into status_history; a foreign_key_check before commit makes sure nothing was left dangling.
+_SCHEMA_V3 = f"""
+CREATE TABLE role_families (
+    code        TEXT PRIMARY KEY,
+    label       TEXT NOT NULL,
+    sort_order  INTEGER NOT NULL UNIQUE
+);
+-- Frozen as of v3; migrate() syncs labels and order with models.ROLE_FAMILIES afterwards.
+INSERT INTO role_families (code, label, sort_order) VALUES
+    ('software', 'Software', 1), ('web', 'Web', 2), ('mobile', 'Mobile', 3), ('ai_ml', 'AI & ML', 4),
+    ('data', 'Data', 5), ('devops_cloud', 'DevOps & cloud', 6), ('qa', 'QA & testing', 7),
+    ('security', 'Security', 8), ('it_systems', 'IT & systems', 9),
+    ('solutions_support', 'Solutions & support', 10), ('product_platform', 'Product & platform', 11);
+
+DROP VIEW IF EXISTS job_feed_state;
+
+CREATE TABLE jobs_v3 (
+    id                INTEGER PRIMARY KEY,
+    source            TEXT NOT NULL,
+    ats               TEXT CHECK (ats IS NULL OR ats IN ({_in(ATS_NAMES)})),
+    external_id       TEXT NOT NULL,
+    company_id        INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+    company           TEXT NOT NULL,
+    title             TEXT NOT NULL,
+    role_family       TEXT REFERENCES role_families(code),
+    locations         TEXT NOT NULL DEFAULT '[]',
+    remote            INTEGER NOT NULL DEFAULT 0 CHECK (remote IN (0, 1)),
+    employment_type   TEXT NOT NULL DEFAULT 'unknown' CHECK (employment_type IN ({_in(EMPLOYMENT_TYPES)})),
+    salary_min        REAL,
+    salary_max        REAL,
+    salary_currency   TEXT,
+    salary_period     TEXT CHECK (salary_period IS NULL OR salary_period IN ({_in(SALARY_PERIODS)})),
+    posted_at         TEXT,
+    first_seen_at     TEXT NOT NULL,
+    last_seen_at      TEXT NOT NULL,
+    first_seen_run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+    last_seen_run_id  INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+    url               TEXT,
+    apply_url         TEXT,
+    description       TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'new' REFERENCES statuses(code),
+    status_changed_at TEXT NOT NULL,
+    duplicate_of      INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+    repost_of         INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+    flags             TEXT NOT NULL DEFAULT '[]',
+    excluded_reason   TEXT,
+    missed_runs       INTEGER NOT NULL DEFAULT 0,
+    listing_closed_at TEXT,
+    closed_reason     TEXT CHECK (closed_reason IS NULL OR closed_reason IN ('missed_runs', 'too_old', 'ats_closed')),
+    UNIQUE (source, external_id)
+);
+INSERT INTO jobs_v3 ({_JOB_COLUMNS}) SELECT {_JOB_COLUMNS} FROM jobs;
+DROP TABLE jobs;
+ALTER TABLE jobs_v3 RENAME TO jobs;
+CREATE INDEX jobs_status ON jobs(status);
+CREATE INDEX jobs_company ON jobs(company_id);
+CREATE INDEX jobs_last_seen_run ON jobs(last_seen_run_id);
+CREATE INDEX jobs_duplicate_of ON jobs(duplicate_of);
+CREATE INDEX jobs_repost_of ON jobs(repost_of);
+
+-- Closures so far all came from missed runs. Indeed no longer closes that way: reopen its jobs and
+-- let this run's rules (age, linked ATS copy) decide again.
+UPDATE jobs SET closed_reason = 'missed_runs' WHERE listing_closed_at IS NOT NULL;
+UPDATE jobs SET listing_closed_at = NULL, closed_reason = NULL, missed_runs = 0 WHERE source = 'indeed';
+
+CREATE VIEW job_feed_state AS
+SELECT id,
+       CASE
+         WHEN duplicate_of IS NOT NULL      THEN 'duplicate'
+         WHEN status != 'new'               THEN 'acted'
+         WHEN excluded_reason IS NOT NULL   THEN 'excluded'
+         WHEN listing_closed_at IS NOT NULL THEN 'closed'
+         WHEN repost_of IS NOT NULL         THEN 'repost'
+         ELSE 'new'
+       END AS feed_state
+FROM jobs;
+
+-- Where each short apply link (grnh.se) redirects. target is NULL when the link answered without
+-- a redirect; network failures are not stored, so they are tried again next run.
+CREATE TABLE short_links (
+    url          TEXT PRIMARY KEY,
+    target       TEXT,
+    resolved_at  TEXT NOT NULL,
+    http_status  INTEGER
+);
+"""
+
+
+@dataclass(frozen=True)
+class Migration:
+    script: str
+    foreign_keys_off: bool = False
+    """For a table rebuild: DROP TABLE would otherwise cascade (ON DELETE CASCADE) into other tables."""
+
+
+MIGRATIONS: tuple[Migration, ...] = (Migration(_SCHEMA_V1), Migration(_SCHEMA_V2), Migration(_SCHEMA_V3, foreign_keys_off=True))
 
 
 def utc_now() -> str:
@@ -195,20 +306,81 @@ def migrate(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version > len(MIGRATIONS):
         raise RuntimeError(f"database schema v{version} is newer than this code (v{len(MIGRATIONS)})")
-    for target, script in enumerate(MIGRATIONS[version:], start=version + 1):
-        # executescript commits first; wrap each migration in its own transaction.
-        try:
-            conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {target};\nCOMMIT;")
-        except sqlite3.Error:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
+    for target, migration in enumerate(MIGRATIONS[version:], start=version + 1):
+        _apply(conn, migration, target)
     with conn:
         conn.executemany(
             "INSERT INTO statuses (code, label, sort_order) VALUES (?, ?, ?) "
             "ON CONFLICT(code) DO UPDATE SET label = excluded.label, sort_order = excluded.sort_order",
             STATUSES,
         )
+        if _has_table(conn, "role_families"):
+            # Labels and order follow models.ROLE_FAMILIES; a family is never removed (jobs may use it).
+            # Park every row out of the way first (sort_order is UNIQUE), then number the current
+            # families 1..n; a family no longer listed goes after them, in a fixed place.
+            conn.execute("UPDATE role_families SET sort_order = -1000000 - rowid")
+            conn.executemany(
+                "INSERT INTO role_families (code, label, sort_order) VALUES (?, ?, ?) "
+                "ON CONFLICT(code) DO UPDATE SET label = excluded.label, sort_order = excluded.sort_order",
+                [(code, label, i) for i, (code, label) in enumerate(ROLE_FAMILIES, start=1)],
+            )
+            conn.execute(
+                "UPDATE role_families SET sort_order = ? + rowid WHERE sort_order < 0", (len(ROLE_FAMILIES) + 1000,)
+            )
+
+
+_COUNTED_TABLES = ("jobs", "status_history", "companies", "runs", "run_sources")
+
+
+def _row_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in _COUNTED_TABLES if _has_table(conn, t)}
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
+def _apply(conn: sqlite3.Connection, migration: Migration, target: int) -> None:
+    # PRAGMA foreign_keys is ignored inside a transaction, so it is switched before BEGIN.
+    fk_was_on = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    if migration.foreign_keys_off:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        if conn.execute("PRAGMA foreign_keys").fetchone()[0]:
+            # Still on (a transaction was open): DROP TABLE would cascade and wipe status_history.
+            raise RuntimeError(f"migration to v{target} needs foreign keys off, but they could not be turned off")
+        before = _row_counts(conn)
+    try:
+        # executescript commits any open transaction first; the BEGIN keeps this migration in one.
+        conn.executescript(f"BEGIN;\n{migration.script}\nPRAGMA user_version = {target};")
+        if migration.foreign_keys_off:
+            after = _row_counts(conn)
+            if after != before:
+                raise sqlite3.IntegrityError(
+                    f"migration to v{target} changed row counts {before} -> {after}; "
+                    f"this migration was rolled back and the database stays at v{target - 1}"
+                )
+            broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if broken:
+                raise sqlite3.IntegrityError(
+                    f"migration to v{target} would leave {len(broken)} broken references "
+                    f"(first: table {broken[0][0]}, row {broken[0][1]} -> {broken[0][2]}); "
+                    f"this migration was rolled back and the database stays at v{target - 1}"
+                )
+        conn.commit()
+    except sqlite3.Error:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        if migration.foreign_keys_off and fk_was_on:
+            conn.execute("PRAGMA foreign_keys = ON")
+    if migration.foreign_keys_off:
+        # A rebuild leaves the old table's pages free (the file doubles); give them back once.
+        # The migration is already committed, so a failure here (e.g. disk full) is only logged.
+        try:
+            conn.execute("VACUUM")
+        except sqlite3.Error as exc:
+            log.warning("migration to v%d done, but VACUUM failed (%s); the file stays larger than needed", target, exc)
 
 
 # ---------------- Companies ----------------
@@ -407,6 +579,31 @@ def finish_run(
         )
 
 
+# ---------------- Short links ----------------
+
+
+def short_link_targets(conn: sqlite3.Connection, urls: Iterable[str]) -> dict[str, str | None]:
+    """{url: target} for the short links already looked up (target None: it didn't redirect)."""
+    urls = list(dict.fromkeys(urls))
+    found: dict[str, str | None] = {}
+    for i in range(0, len(urls), 500):
+        chunk = urls[i : i + 500]
+        marks = ", ".join("?" for _ in chunk)
+        for r in conn.execute(f"SELECT url, target FROM short_links WHERE url IN ({marks})", chunk):
+            found[r["url"]] = r["target"]
+    return found
+
+
+def save_short_link(conn: sqlite3.Connection, url: str, target: str | None, *, http_status: int, now: str | None = None) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO short_links (url, target, resolved_at, http_status) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(url) DO UPDATE SET target = excluded.target, resolved_at = excluded.resolved_at, "
+            "http_status = excluded.http_status",
+            (url, target, now or utc_now(), http_status),
+        )
+
+
 # ---------------- Jobs ----------------
 
 
@@ -457,7 +654,11 @@ def _upsert_jobs(
             values = [v for k, v in fields.items() if k not in keep]
             conn.execute(
                 f"UPDATE jobs SET {sets}, company_id = COALESCE(?, company_id), last_seen_at = ?, "
-                "last_seen_run_id = ?, missed_runs = 0, listing_closed_at = NULL WHERE id = ?",
+                "last_seen_run_id = ?, missed_runs = 0, "
+                # Seen again = open again, for boards. Indeed closures follow their own rules
+                # (close_indeed), so seeing an old Indeed job again doesn't reopen it.
+                "listing_closed_at = CASE WHEN source = 'indeed' THEN listing_closed_at END, "
+                "closed_reason = CASE WHEN source = 'indeed' THEN closed_reason END WHERE id = ?",
                 (*values, company_id, now, run_id, row["id"]),
             )
         seen += 1
@@ -489,13 +690,11 @@ def _job_fields(job: NormalizedJob) -> dict[str, object]:
 # ---------------- After collection: dedupe, filter, staleness, counts ----------------
 
 MISSED_RUNS_TO_CLOSE = 3
-MISSED_RUNS_TO_CLOSE_BY_SOURCE = {"indeed": 5}
-"""Indeed results are a search (ranked, and limited to recent postings), not a full board, so an
-open Indeed job can drop out of them; it gets more runs before it is marked closed."""
-
-
-def missed_runs_to_close(source: str) -> int:
-    return MISSED_RUNS_TO_CLOSE_BY_SOURCE.get(source, MISSED_RUNS_TO_CLOSE)
+"""A board job missing from this many fully checked runs in a row is closed."""
+INDEED_MAX_AGE = timedelta(days=30)
+"""Indeed results are a search over recent postings, not a full board, so a missing Indeed job says
+nothing. An Indeed job closes once it is this old or older (from its posted date, else first seen), or when
+the ATS copy it is linked to closes."""
 
 
 @dataclass(frozen=True)
@@ -510,8 +709,10 @@ class StageCounts:
 def process_run(
     conn: sqlite3.Connection, run_id: int, *, now: str | None = None, staleness: bool = True
 ) -> list[StageCounts]:
-    """Everything after collection, in one transaction: staleness, filters, dedupe links (filters
-    first, so dedupe can prefer a copy that passes), then the per-source counts for this run.
+    """Everything after collection, in one transaction: board staleness, filters, dedupe links
+    (filters first, so dedupe can prefer a copy that passes), Indeed closures (they need the links),
+    then the per-source counts for this run. If an Indeed job's state changed, links are worked out
+    once more, since dedupe prefers open listings.
     An interrupted run passes `staleness=False`: what it stored still gets filtered and linked, but
     nothing counts as missed from a half-finished run. Returns the counts."""
     now = now or utc_now()
@@ -519,58 +720,101 @@ def process_run(
         if staleness:
             update_staleness(conn, run_id, now=now)
         apply_filters(conn)
-        apply_dedupe(conn)
+        links = apply_dedupe(conn)
+        if close_indeed(conn, links, now=now):
+            apply_dedupe(conn)
         return _store_stage_counts(conn, run_id)
 
 
 def update_staleness(conn: sqlite3.Connection, run_id: int, *, now: str) -> int:
-    """Count a miss for every open job that wasn't seen this run although its source was checked in
-    full (an ok run_sources row: the job's company board, or Indeed). Close it at the source's limit.
-    A board that errored, or wasn't checked (inactive, --sources), costs its jobs nothing. Jobs seen
-    again are reset by the upsert. Returns how many jobs were closed now."""
+    """Board jobs only. Count a miss for every open board job that wasn't seen this run although
+    its company's board was checked in full (an ok run_sources row); close it at
+    MISSED_RUNS_TO_CLOSE. A board that errored, or wasn't checked (inactive, --sources), costs its
+    jobs nothing. Jobs seen again are reset by the upsert. Returns how many jobs were closed now."""
     conn.execute(
         """
         UPDATE jobs SET missed_runs = missed_runs + 1
         WHERE listing_closed_at IS NULL
+          AND source != 'indeed'
           AND (last_seen_run_id IS NULL OR last_seen_run_id != :run)
-          AND (
-            (source = 'indeed' AND EXISTS (
-                SELECT 1 FROM run_sources s WHERE s.run_id = :run AND s.source = 'indeed' AND s.ok = 1))
-            OR (source != 'indeed' AND company_id IN (
-                SELECT s.company_id FROM run_sources s
-                WHERE s.run_id = :run AND s.ok = 1 AND s.company_id IS NOT NULL))
-          )
+          AND company_id IN (
+            SELECT s.company_id FROM run_sources s
+            WHERE s.run_id = :run AND s.ok = 1 AND s.company_id IS NOT NULL)
         """,
         {"run": run_id},
     )
-    closed = 0
-    for source, limit in [*MISSED_RUNS_TO_CLOSE_BY_SOURCE.items(), (None, MISSED_RUNS_TO_CLOSE)]:
-        if source is None:
-            others = tuple(MISSED_RUNS_TO_CLOSE_BY_SOURCE)
-            marks = ", ".join("?" for _ in others)
-            cur = conn.execute(
-                f"UPDATE jobs SET listing_closed_at = ? WHERE listing_closed_at IS NULL AND missed_runs >= ? "
-                f"AND source NOT IN ({marks})",
-                (now, limit, *others),
-            )
+    cur = conn.execute(
+        "UPDATE jobs SET listing_closed_at = ?, closed_reason = 'missed_runs' "
+        "WHERE listing_closed_at IS NULL AND source != 'indeed' AND missed_runs >= ?",
+        (now, MISSED_RUNS_TO_CLOSE),
+    )
+    return cur.rowcount
+
+
+def close_indeed(conn: sqlite3.Connection, links: dedupe.Links, *, now: str) -> int:
+    """Work out every Indeed job's listing state from scratch. Closed when:
+    - too_old:    posted (else first seen) INDEED_MAX_AGE ago or longer; or
+    - ats_closed: it is linked (dedupe cluster) to ATS copies, all of them are closed, and one closed
+                  after this Indeed job was first seen. That last part keeps a genuinely new Indeed
+                  posting of an old, closed job (a repost) from being closed on arrival.
+    "Linked" means the same dedupe cluster (duplicates and reposts of one canonical record), so in a
+    rare cluster with several ATS reposts, any of them counts. An ats_closed job reopens if an ATS
+    copy in its cluster is open again. If dedupe stops linking
+    it (e.g. a repost window ran out), it stays closed rather than turning up as new. Returns how
+    many Indeed jobs changed."""
+    now_dt = dedupe.parse_timestamp(now) or datetime.now(UTC)
+    cutoff = now_dt - INDEED_MAX_AGE
+    rows = {
+        r["id"]: r
+        for r in conn.execute("SELECT id, source, posted_at, first_seen_at, listing_closed_at, closed_reason FROM jobs")
+    }
+    canon_of = {**links.duplicate_of, **links.repost_of}
+    clusters: dict[int, list[int]] = {}
+    for member, canon in canon_of.items():
+        clusters.setdefault(canon, [canon]).append(member)
+
+    changes: list[tuple[str | None, str | None, int]] = []
+    for job_id, r in rows.items():
+        if r["source"] != "indeed":
+            continue
+        canon = canon_of.get(job_id, job_id)
+        ats_copies = [rows[i] for i in clusters.get(canon, ()) if i != job_id and rows[i]["source"] != "indeed"]
+        open_copy = any(c["listing_closed_at"] is None for c in ats_copies)
+        first_seen = dedupe.parse_timestamp(r["first_seen_at"])
+        closed_since_seen = any(
+            (closed := dedupe.parse_timestamp(c["listing_closed_at"])) is not None and first_seen is not None and closed >= first_seen
+            for c in ats_copies
+        )
+        posted = dedupe.parse_timestamp(r["posted_at"])
+        # A posted date can't be later than when we first saw the job (a bad or future date would
+        # otherwise keep it open for good).
+        born = min(posted, first_seen) if posted and first_seen else posted or first_seen
+        if born is not None and born <= cutoff:
+            reason = "too_old"
+        elif ats_copies and not open_copy and closed_since_seen:
+            reason = "ats_closed"
+        elif r["closed_reason"] == "ats_closed" and not open_copy:
+            reason = "ats_closed"  # sticky: no open copy to say otherwise
         else:
-            cur = conn.execute(
-                "UPDATE jobs SET listing_closed_at = ? WHERE listing_closed_at IS NULL AND missed_runs >= ? "
-                "AND source = ?",
-                (now, limit, source),
-            )
-        closed += cur.rowcount
-    return closed
+            reason = None
+        if reason is None and r["listing_closed_at"] is not None:
+            changes.append((None, None, job_id))
+        elif reason is not None and (r["listing_closed_at"] is None or r["closed_reason"] != reason):
+            changes.append((r["listing_closed_at"] or now, reason, job_id))
+    conn.executemany("UPDATE jobs SET listing_closed_at = ?, closed_reason = ? WHERE id = ?", changes)
+    return len(changes)
 
 
 def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
     rows = conn.execute(
         """
-        SELECT j.id, j.source, j.ats, j.external_id, j.company, j.title, j.locations, j.remote, j.apply_url,
+        SELECT j.id, j.source, j.ats, j.external_id, j.company, j.title, j.locations, j.remote,
+               COALESCE(sl.target, j.apply_url) AS apply_url,
                j.status, j.status_changed_at, j.first_seen_at, j.listing_closed_at, j.excluded_reason,
                c.slug AS company_slug,
                (SELECT MIN(h.changed_at) FROM status_history h WHERE h.job_id = j.id AND h.status != 'new') AS acted_at
         FROM jobs j LEFT JOIN companies c ON c.id = j.company_id
+        LEFT JOIN short_links sl ON sl.url = j.apply_url
         """
     )
     return [
@@ -588,6 +832,7 @@ def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
             status_changed_at=r["status_changed_at"],
             first_seen_at=r["first_seen_at"],
             listing_open=r["listing_closed_at"] is None,
+            listing_closed_at=r["listing_closed_at"],
             company_slug=r["company_slug"] if r["ats"] else None,
             passes_filters=r["excluded_reason"] is None,
             acted_at=r["acted_at"],
