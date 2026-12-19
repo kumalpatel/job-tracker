@@ -789,8 +789,11 @@ def close_indeed(conn: sqlite3.Connection, links: dedupe.Links, *, now: str) -> 
         # A posted date can't be later than when we first saw the job (a bad or future date would
         # otherwise keep it open for good).
         born = min(posted, first_seen) if posted and first_seen else posted or first_seen
+        closes_at = None
         if born is not None and born <= cutoff:
             reason = "too_old"
+            # The day it turned INDEED_MAX_AGE old, not the run that noticed (runs may be skipped).
+            closes_at = (born + INDEED_MAX_AGE).isoformat(timespec="seconds")
         elif ats_copies and not open_copy and closed_since_seen:
             reason = "ats_closed"
         elif r["closed_reason"] == "ats_closed" and not open_copy:
@@ -800,7 +803,7 @@ def close_indeed(conn: sqlite3.Connection, links: dedupe.Links, *, now: str) -> 
         if reason is None and r["listing_closed_at"] is not None:
             changes.append((None, None, job_id))
         elif reason is not None and (r["listing_closed_at"] is None or r["closed_reason"] != reason):
-            changes.append((r["listing_closed_at"] or now, reason, job_id))
+            changes.append((r["listing_closed_at"] or closes_at or now, reason, job_id))
     conn.executemany("UPDATE jobs SET listing_closed_at = ?, closed_reason = ? WHERE id = ?", changes)
     return len(changes)
 
@@ -810,7 +813,7 @@ def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
         """
         SELECT j.id, j.source, j.ats, j.external_id, j.company, j.title, j.locations, j.remote,
                COALESCE(sl.target, j.apply_url) AS apply_url,
-               j.status, j.status_changed_at, j.first_seen_at, j.listing_closed_at, j.excluded_reason,
+               j.status, j.status_changed_at, j.first_seen_at, j.posted_at, j.listing_closed_at, j.excluded_reason,
                c.slug AS company_slug,
                (SELECT MIN(h.changed_at) FROM status_history h WHERE h.job_id = j.id AND h.status != 'new') AS acted_at
         FROM jobs j LEFT JOIN companies c ON c.id = j.company_id
@@ -833,6 +836,7 @@ def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
             first_seen_at=r["first_seen_at"],
             listing_open=r["listing_closed_at"] is None,
             listing_closed_at=r["listing_closed_at"],
+            posted_at=r["posted_at"],
             company_slug=r["company_slug"] if r["ats"] else None,
             passes_filters=r["excluded_reason"] is None,
             acted_at=r["acted_at"],

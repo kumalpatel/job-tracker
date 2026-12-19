@@ -285,7 +285,7 @@ def _resolve_short_links(
     found: dict[str, tuple[int, str | None]] = {}
     for url in todo[:MAX_SHORT_LINKS_PER_RUN]:
         try:
-            found[url] = resolver.redirect_target(url)  # type: ignore[index]
+            found[url] = _follow_short_link(resolver, url)
         except FetchError as exc:
             log.info("  short link %s not looked up (%s)", url, exc)
             if isinstance(exc, (RobotsDisallowed, HostDown)):
@@ -296,6 +296,20 @@ def _resolve_short_links(
     summary.short_links_looked_up += len(found)
     summary.short_links_to_boards += to_boards
     return found
+
+
+SHORT_LINK_HOPS = 3
+"""A short link can point at another one first (http://grnh.se/x -> https://grnh.se/x)."""
+
+
+def _follow_short_link(resolver: RedirectResolver, url: str) -> tuple[int, str | None]:
+    """(status, target) after following short-link hops; the target is never itself a short link."""
+    status, target = resolver.redirect_target(url)
+    for _ in range(SHORT_LINK_HOPS - 1):
+        if not is_short_link(target):
+            break
+        status, target = resolver.redirect_target(target)  # type: ignore[arg-type]
+    return (status, None) if is_short_link(target) else (status, target)
 
 
 def remember_short_link(status: int, target: str | None) -> bool:

@@ -375,3 +375,23 @@ def test_v1_wal_database_goes_straight_to_v3(tmp_path):
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()
     db.connect(path).close()  # a second connect is a no-op
+
+
+def test_vacuum_failure_after_the_rebuild_is_only_logged(tmp_path, caplog):
+    path = tmp_path / "v2.db"
+    _v2_db(path)
+
+    class NoVacuum(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.strip().upper() == "VACUUM":
+                raise sqlite3.OperationalError("database or disk is full")
+            return super().execute(sql, *args)
+
+    conn = sqlite3.connect(path, factory=NoVacuum)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    with caplog.at_level("WARNING"):
+        db.migrate(conn)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert "VACUUM failed" in caplog.text
+    conn.close()

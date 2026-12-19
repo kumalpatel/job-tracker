@@ -205,7 +205,9 @@ class Record:
     first_seen_at: str
     listing_open: bool = True
     listing_closed_at: str | None = None
-    """When the listing closed (None while open). A copy first seen before then is the same posting."""
+    """When the listing closed (None while open). A copy posted or first seen before then is the
+    same posting."""
+    posted_at: str | None = None
     company_slug: str | None = None
     """The board slug of the company row an ATS job came from."""
     passes_filters: bool = True
@@ -290,11 +292,14 @@ def _within_window(canon: Record, other: Record) -> bool:
 
 
 def _seen_while_open(canon: Record, other: Record) -> bool:
-    """`other` was first seen while `canon`'s listing was still open (or it still is)."""
+    """`other` existed while `canon`'s listing was still open (or it still is): it was posted or
+    first seen by then. Its own posted date counts because we may find a copy late (a board
+    harvested months after you applied through Indeed)."""
     if canon.listing_open:
         return True
-    closed_at, seen_at = parse_timestamp(canon.listing_closed_at), parse_timestamp(other.first_seen_at)
-    return closed_at is not None and seen_at is not None and seen_at <= closed_at
+    closed_at = parse_timestamp(canon.listing_closed_at)
+    times = [t for t in (parse_timestamp(other.first_seen_at), parse_timestamp(other.posted_at)) if t is not None]
+    return closed_at is not None and bool(times) and min(times) <= closed_at
 
 
 def _rank(p: _Prepared) -> tuple:
@@ -326,7 +331,9 @@ def link_records(records: Iterable[Record]) -> Links:
         # A repost is a new posting of a job you acted on: same source, or found from another source
         # only after the acted copy's listing closed. A copy found while the acted listing was open is
         # the same posting, and stays hidden even after that listing closes (e.g. an Indeed copy you
-        # applied through ages out while the ATS copy is still up).
+        # applied through ages out while the ATS copy is still up). A copy that turns up only after
+        # the close, even an exact apply-link match, is shown as a repost with its label (Kumal's
+        # confirmed rule, SPEC.md Pipeline).
         if c.acted and (r.acted or r.source == c.source or not _seen_while_open(c, r)):
             repost_of[r.id] = c.id
         elif not r.acted:  # an acted record is never hidden as a duplicate

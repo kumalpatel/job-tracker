@@ -227,7 +227,8 @@ def test_indeed_job_closes_once_its_posting_is_30_days_old(conn):
     assert _row(conn, "indeed", "k1")["listing_closed_at"] is None
     _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at=posted)])  # 30 days, seen again
     row = _row(conn, "indeed", "k1")
-    assert (row["listing_closed_at"], row["closed_reason"]) == (clock(), "too_old")
+    # Dated the day it turned 30 days old, not the run that noticed.
+    assert (row["listing_closed_at"], row["closed_reason"]) == ("2026-12-03T00:00:00+00:00", "too_old")
     _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at=posted)])
     assert _row(conn, "indeed", "k1")["listing_closed_at"] is not None  # seeing it again doesn't reopen it
 
@@ -336,6 +337,36 @@ def test_applied_indeed_copy_aging_out_keeps_the_ats_copy_hidden(conn):
     assert (board["duplicate_of"], board["repost_of"]) == (indeed["id"], None)
     state = conn.execute("SELECT feed_state FROM job_feed_state WHERE id = ?", (board["id"],)).fetchone()[0]
     assert state == "duplicate"
+
+
+def test_board_copy_found_late_but_posted_before_the_indeed_copy_closed_stays_hidden(conn):
+    """You applied through an Indeed copy (no board link). It ages out; months later the company's
+    board turns up with the same posting, posted back when the Indeed copy was open. Same posting:
+    hidden, however late we find it, and not new."""
+    clock = Clock()
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1")])
+    with conn:
+        conn.execute("UPDATE jobs SET status = 'applied'")
+        conn.execute("INSERT INTO status_history (job_id, status, changed_at) SELECT id, 'applied', ? FROM jobs", (clock(),))
+    _runs(conn, clock, 100, [], indeed_jobs=[job("indeed", "k9", title="Data Analyst")])
+    assert _row(conn, "indeed", "k1")["closed_reason"] == "too_old"
+    _runs(conn, clock, 1, [job("greenhouse", 1, posted_at="2026-11-25T00:00:00+00:00")], indeed_jobs=[])
+    board = _row(conn, "greenhouse", 1)
+    assert (board["duplicate_of"], board["repost_of"]) == (_row(conn, "indeed", "k1")["id"], None)
+
+
+def test_board_copy_posted_after_the_indeed_copy_closed_is_a_repost(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1")])
+    with conn:
+        conn.execute("UPDATE jobs SET status = 'applied'")
+        conn.execute("INSERT INTO status_history (job_id, status, changed_at) SELECT id, 'applied', ? FROM jobs", (clock(),))
+    _runs(conn, clock, 40, [], indeed_jobs=[job("indeed", "k9", title="Data Analyst")])
+    _runs(conn, clock, 1, [job("greenhouse", 1, posted_at="2027-01-08T00:00:00+00:00")], indeed_jobs=[])
+    board = _row(conn, "greenhouse", 1)
+    assert board["repost_of"] == _row(conn, "indeed", "k1")["id"]
+    state = conn.execute("SELECT feed_state FROM job_feed_state WHERE id = ?", (board["id"],)).fetchone()[0]
+    assert state == "repost"
 
 
 def test_future_posted_date_still_ages_out_from_first_seen(conn):
@@ -624,3 +655,21 @@ def test_cli_dry_run_reuses_short_links_a_real_run_stored(tmp_path):
     assert cli._stored_short_links(path) == {"https://grnh.se/abc1us": "https://boards.greenhouse.io/newco/jobs/5"}
     assert cli._stored_short_links(tmp_path / "missing.db") == {}
     assert not (tmp_path / "missing.db").exists()
+
+
+def test_short_link_pointing_at_another_short_link_is_followed(conn):
+    fetcher = ShortLinkFetcher({
+        "http://grnh.se/abc1us": (301, "https://grnh.se/abc1us"),
+        "https://grnh.se/abc1us": (301, "https://boards.greenhouse.io/acme/jobs/1"),
+    })
+    _runs_with(conn, Clock(), fetcher, [job("indeed", "k1", apply_url="http://grnh.se/abc1us")])
+    assert conn.execute("SELECT target FROM short_links").fetchone()[0] == "https://boards.greenhouse.io/acme/jobs/1"
+
+
+def test_short_link_loop_is_not_remembered(conn):
+    fetcher = ShortLinkFetcher({
+        "https://grnh.se/a": (301, "https://grnh.se/b"),
+        "https://grnh.se/b": (301, "https://grnh.se/a"),
+    })
+    _runs_with(conn, Clock(), fetcher, [job("indeed", "k1", apply_url="https://grnh.se/a")])
+    assert conn.execute("SELECT COUNT(*) FROM short_links").fetchone()[0] == 0
