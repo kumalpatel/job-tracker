@@ -5,8 +5,8 @@ import { AlertTriangle, Bookmark, Check, ExternalLink, History, X } from "lucide
 import Link from "next/link"
 
 import { Button } from "@/components/ui/button"
-import { formatDate, safeUrl, salaryText } from "@/lib/format"
-import { dateOf, type From, type ListFilter } from "@/lib/lifecycle"
+import { safeUrl, salaryText } from "@/lib/format"
+import { dateOf, isLockedRepost, repostLabel, type From, type ListFilter } from "@/lib/lifecycle"
 import { jobHref } from "@/lib/routes"
 import type { Family, Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -47,7 +47,7 @@ export function RepostChip({ job }: { job: Pick<Job, "repostOf"> }) {
   return (
     <span className={cn(chip, "gap-1 bg-warning/15 text-warning")}>
       <History className="size-3.5" aria-hidden />
-      Already applied {formatDate(job.repostOf.appliedOn)}
+      {repostLabel(job.repostOf)}
     </span>
   )
 }
@@ -95,7 +95,7 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2 pl-13 sm:pl-0">
-        {!job.repostOf && (
+        {!isLockedRepost(job) && (
           <Button
             variant="outline"
             size="sm"

@@ -4,23 +4,22 @@
  * Settings: What to look for (filters + score cutoff), Untouched jobs (aging), Where jobs come
  * from, Your resume. Each shows a live "Right now: …" count where it changes the lists.
  *
- * The cutoff and aging rule change the lists live (they're in the lifecycle store). The other
- * controls are local to this page until settings are saved to the database.
+ * The cutoff and aging rule change the lists live and are saved to the database. Experience,
+ * places, remote and the source switches are shown read-only: the daily run doesn't read them yet.
  */
-import { Check, FileText, MapPin, Plus, RefreshCw, Upload, X } from "lucide-react"
+import { Check, FileText, Info, MapPin, RefreshCw, Upload } from "lucide-react"
 import { useId, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { PageHeader } from "@/components/app/page-parts"
-import { focusRing, press, shell, TIER_STYLE } from "@/components/app/styles"
+import { shell, TIER_STYLE } from "@/components/app/styles"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { formatDate } from "@/lib/format"
-import { tierOf } from "@/lib/lifecycle"
-import type { Family, Filters, Resume, SourceInfo } from "@/lib/types"
+import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
+import type { Filters, Resume, SourceInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 export function SettingsPage({ filters, sources, resume }: { filters: Filters; sources: SourceInfo[]; resume: Resume }) {
@@ -96,7 +95,7 @@ function Untouched() {
   )
 }
 
-const MAX_DAYS = 60
+const MAX_DAYS = MAX_AGING_DAYS
 
 function DaysField({ label, value, min, max, onChange, hint }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void; hint: string }) {
   const id = useId()
@@ -144,86 +143,52 @@ function DaysField({ label, value, min, max, onChange, hint }: { label: string; 
   )
 }
 
-const ROLE_FAMILIES: { id: Family; label: string; hint: string }[] = [
-  { id: "software", label: "Software engineering", hint: "Frontend, backend, full-stack, platform" },
-  { id: "data", label: "Data", hint: "Analyst, analytics engineer, data engineer, BI" },
-]
-
 function FiltersForm({ initial }: { initial: Filters }) {
   const { cutoff, setCutoff } = useLifecycle()
-  const [families, setFamilies] = useState<Family[]>(initial.families)
-  const [levels, setLevels] = useState<string[]>(initial.levels)
-  const [places, setPlaces] = useState(initial.places)
-  const [remote, setRemote] = useState(initial.includeRemote)
   const t = TIER_STYLE[tierOf(cutoff)]
 
   return (
     <div className="flex flex-col gap-6">
-      <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 text-sm font-bold">Kinds of role</legend>
-        {ROLE_FAMILIES.map((f) => (
-          <label key={f.id} className="flex cursor-pointer items-start gap-3 rounded-xl border bg-card px-4 py-3 transition-colors hover:bg-muted/60">
-            <Checkbox
-              checked={families.includes(f.id)}
-              onCheckedChange={(v) => setFamilies((x) => (v ? [...x, f.id] : x.filter((y) => y !== f.id)))}
-              className="mt-0.5"
-            />
-            <span>
-              <span className="block text-sm font-semibold">{f.label}</span>
-              <span className="block text-sm text-muted-foreground">{f.hint}</span>
-            </span>
-          </label>
-        ))}
-      </fieldset>
+      <NotUsedYet>Not used yet: the daily run doesn&apos;t read experience, places or remote.</NotUsedYet>
 
-      <fieldset>
+      <fieldset disabled>
         <legend className="mb-2 text-sm font-bold">Experience asked for</legend>
-        <div className="flex flex-wrap gap-2">
+        <ul className="flex flex-wrap gap-2">
           {initial.levelOptions.map((l) => {
-            const pressed = levels.includes(l)
+            const on = initial.levels.includes(l)
             return (
-              <button
+              <li
                 key={l}
-                type="button"
-                aria-pressed={pressed}
-                onClick={() => setLevels((x) => (pressed ? x.filter((y) => y !== l) : [...x, l]))}
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm font-medium transition-all",
-                  focusRing,
-                  press,
-                  pressed ? "border-brand bg-brand/10 text-brand" : "bg-card text-muted-foreground hover:text-foreground",
+                  "inline-flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-sm font-medium",
+                  on ? "text-foreground" : "text-muted-foreground",
                 )}
               >
-                {pressed && <Check className="size-3.5" aria-hidden />}
+                {on && <Check className="size-3.5" aria-hidden />}
                 {l}
-              </button>
+                <span className="sr-only">{on ? " (included)" : " (not included)"}</span>
+              </li>
             )
           })}
-        </div>
+        </ul>
       </fieldset>
 
-      <fieldset>
+      <fieldset disabled>
         <legend className="mb-2 text-sm font-bold">Where</legend>
-        <div className="flex flex-wrap items-center gap-2">
-          {places.map((p) => (
-            <span key={p} className="inline-flex h-8 items-center gap-1.5 rounded-full border bg-card pr-1 pl-3 text-sm">
+        <ul className="flex flex-wrap items-center gap-2">
+          {initial.places.map((p) => (
+            <li key={p} className="inline-flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-sm">
               <MapPin className="size-3.5 text-muted-foreground" aria-hidden />
               {p}
-              <Button variant="ghost" size="icon-xs" aria-label={`Remove ${p}`} onClick={() => setPlaces((x) => x.filter((y) => y !== p))} className={cn("rounded-full", press)}>
-                <X aria-hidden />
-              </Button>
-            </span>
+            </li>
           ))}
-          <Button variant="ghost" size="sm" className={cn("rounded-full", press)}>
-            <Plus aria-hidden /> Add a place
-          </Button>
-        </div>
+        </ul>
         <label className="mt-3 flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3">
           <span>
             <span className="block text-sm font-semibold">Include remote jobs (US)</span>
             <span className="block text-sm text-muted-foreground">{initial.remoteNote}</span>
           </span>
-          <Switch checked={remote} onCheckedChange={setRemote} className="data-checked:bg-brand" />
+          <Switch checked={initial.includeRemote} disabled className="data-checked:bg-brand" />
         </label>
       </fieldset>
 
@@ -247,10 +212,12 @@ function FiltersForm({ initial }: { initial: Filters }) {
 
 function SourcesList({ initial }: { initial: SourceInfo[] }) {
   const { lastRun, relativeDay } = useLifecycle()
-  const [on, setOn] = useState<Record<string, boolean>>(() => Object.fromEntries(initial.map((s) => [s.name, s.enabled])))
+  const on = Object.fromEntries(initial.map((s) => [s.name, s.enabled]))
   const total = initial.filter((s) => on[s.name]).reduce((n, s) => n + s.found, 0)
+  const noteId = useId()
   return (
     <div className="flex flex-col gap-4">
+      <NotUsedYet>Not used yet: turning a source off doesn&apos;t change the run.</NotUsedYet>
       <p className="text-sm text-muted-foreground">
         Last checked {relativeDay(lastRun.date)} at {lastRun.time}: <span className="font-semibold text-foreground">{total} postings</span> found across the sources that are on.
       </p>
@@ -274,39 +241,56 @@ function SourcesList({ initial }: { initial: SourceInfo[] }) {
                   )}
                 </p>
               </div>
-              <Switch
-                checked={enabled}
-                onCheckedChange={(v) => setOn((o) => ({ ...o, [s.name]: v }))}
-                aria-label={`Check ${s.name} every morning`}
-                className="data-checked:bg-brand"
-              />
+              <Switch checked={enabled} disabled aria-label={`Check ${s.name} every morning`} className="data-checked:bg-brand" />
             </li>
           )
         })}
       </ul>
-      <Button variant="outline" className={cn("self-start", press)}>
-        <RefreshCw aria-hidden /> Check all sources now
-      </Button>
+      <div className="flex flex-col items-start gap-1">
+        <Button variant="outline" disabled aria-describedby={noteId}>
+          <RefreshCw aria-hidden /> Check all sources now
+        </Button>
+        <p id={noteId} className="text-sm text-muted-foreground">
+          Coming later: checking from here arrives with Refresh.
+        </p>
+      </div>
     </div>
   )
 }
 
+/** A quiet line saying the controls below are shown but don't do anything yet. */
+function NotUsedYet({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="flex items-start gap-2 rounded-xl bg-muted px-3 py-2 text-sm text-muted-foreground">
+      <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <span>{children}</span>
+    </p>
+  )
+}
+
 function ResumePanel({ resume }: { resume: Resume }) {
+  const noteId = useId()
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-4 rounded-2xl border bg-card p-4">
-        <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-brand/10 text-brand">
-          <FileText className="size-6" aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="font-semibold">{resume.fileName}</p>
-          <p className="text-sm text-muted-foreground">
-            Uploaded {formatDate(resume.uploadedOn)} · {resume.pages} {resume.pages === 1 ? "page" : "pages"} · used to score every job
-          </p>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center gap-4 rounded-2xl border bg-card p-4">
+          <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-brand/10 text-brand">
+            <FileText className="size-6" aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold">{resume.fileName}</p>
+            <p className="text-sm text-muted-foreground">
+              Updated {formatDate(resume.uploadedOn)}
+              {resume.pages ? ` · ${resume.pages} ${resume.pages === 1 ? "page" : "pages"}` : ""} · used to score every job
+            </p>
+          </div>
+          <Button variant="outline" disabled aria-describedby={noteId}>
+            <Upload aria-hidden /> Replace
+          </Button>
         </div>
-        <Button variant="outline" className={press}>
-          <Upload aria-hidden /> Replace
-        </Button>
+        <p id={noteId} className="text-sm text-muted-foreground">
+          Coming later: for now the resume is rebuilt from your LaTeX resume with <code className="font-mono whitespace-nowrap">run_feed.py --sync-resume</code>.
+        </p>
       </div>
       <div>
         <p className="text-sm font-bold">Skills we found ({resume.skills.length})</p>

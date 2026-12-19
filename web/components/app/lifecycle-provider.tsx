@@ -2,7 +2,7 @@
 
 /**
  * The lifecycle store, mounted once in the app layout so every page shares it. It starts from what
- * lib/data.ts returned and keeps your actions for this session.
+ * lib/data.ts read from the database and keeps your actions.
  *
  * Every action returns an Action that says what happened AND where the job went ("Saved · moved
  * to To apply"). The latest one is the toast, and each moved job is flagged in `recent` for a few
@@ -11,12 +11,15 @@
  * Also here: the "Did you apply?" check-in (markOpened → checkIn → answerCheckIn), and the aging
  * rule and score cutoff, editable live from Settings.
  *
- * SQLITE STEP: actions change only this session's state today (a reload resets them; opened
- * postings are kept in localStorage). When the database lands, `commit()` below is the one place
- * that also sends the change to a server action.
+ * Saving: a change shows at once, then goes to the database through `writes` (the server actions in
+ * lib/actions.ts, passed in by the app layout). If a write fails, the job goes back to where it was
+ * and the toast says so. Without `writes` (the /styleguide sandbox, tests) nothing is saved.
+ * When the server sends fresh data (after a write, or a new daily run), jobs with no write still
+ * on its way take the server's version.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
+import type { WriteResult } from "@/lib/actions"
 import { relativeDay as relativeDayOf } from "@/lib/format"
 import {
   ageBucket,
@@ -27,6 +30,7 @@ import {
   clampAging,
   clampCutoff,
   countsOf,
+  isLockedRepost,
   PLACE,
   saveBlocked,
   searchJobs,
@@ -40,7 +44,7 @@ import type { AgingRule, Job, RunInfo, Status } from "@/lib/types"
 
 type JobState = Pick<Job, "status" | "history" | "closedReason">
 
-export type ActionKind = "save" | "skip" | "markApplied" | "checkIn" | "move" | "undo" | "opened" | "notYet" | "blocked"
+export type ActionKind = "save" | "skip" | "markApplied" | "checkIn" | "move" | "undo" | "opened" | "notYet" | "blocked" | "failed"
 
 export type Action = {
   /** Unique per action; use as a React key so a new action restarts the toast. */
@@ -55,7 +59,7 @@ export type Action = {
   where: string
   /** Which job: "Data Analyst at Arroyo Health". */
   detail: string
-  /** False for undo confirmations, "opened", "not yet" and blocked actions. */
+  /** False for undo confirmations, "opened", "not yet", blocked and failed actions. */
   undoable: boolean
 }
 
@@ -66,8 +70,20 @@ export type Opened = {
   answer: "notYet" | null
 }
 
-/** `openedBefore` is set only when the action removed the job's opened-posting entry, so Undo can put it back. */
-type Snapshot = { action: Action; before: JobState; openedBefore: Opened | undefined; undone: boolean }
+/** The server actions the store saves through (lib/actions.ts). */
+export type LifecycleWrites = {
+  saveStatus: (input: { jobId: string; from: Status; to: Status; actionId: string; reason?: string }) => Promise<WriteResult>
+  undoActions: (input: { jobId: string; actionIds: string[]; expect: Status; restoreTo: Status; opened?: Opened }) => Promise<WriteResult>
+  saveOpened: (input: { jobId: string }) => Promise<WriteResult>
+  saveNotYet: (input: { jobId: string }) => Promise<WriteResult>
+  saveSettings: (input: { aging?: AgingRule; cutoff?: number }) => Promise<WriteResult>
+}
+
+/**
+ * `key` ties the action to the history row the database wrote for it, so Undo can remove it.
+ * `openedBefore` is set only when the action removed the job's opened-posting entry, so Undo can put it back.
+ */
+type Snapshot = { action: Action; key: string; before: JobState; openedBefore: Opened | undefined; undone: boolean }
 
 export type Lifecycle = {
   today: string
@@ -116,7 +132,28 @@ export type Lifecycle = {
 const Ctx = createContext<Lifecycle | null>(null)
 
 const RECENT_MS = 5000
-const OPENED_KEY = "job-tracker:opened"
+/** Settings are saved once the slider or day field has been still this long. */
+const SETTINGS_DEBOUNCE_MS = 500
+
+const stateOf = (j: Job): JobState => ({ status: j.status, history: j.history, closedReason: j.closedReason })
+
+/** Opened postings worth keeping: a job we know, still New or To apply, and not a locked repost. */
+function validOpened(opened: Record<string, Opened>, jobs: Map<string, Job>, state: Record<string, JobState>) {
+  return Object.fromEntries(
+    Object.entries(opened).filter(([id]) => {
+      const j = jobs.get(id)
+      return !!j && !isLockedRepost({ status: state[id]?.status ?? j.status, repostOf: j.repostOf }) && awaitsAnswer(state[id]?.status)
+    }),
+  )
+}
+
+/** The most recently opened posting you haven't answered about, to ask on arrival. */
+function firstUnanswered(opened: Record<string, Opened>): string | null {
+  const unanswered = Object.entries(opened)
+    .filter(([, o]) => o.answer === null)
+    .sort(([, a], [, b]) => b.date.localeCompare(a.date))
+  return unanswered[0]?.[0] ?? null
+}
 
 export function LifecycleProvider({
   children,
@@ -125,7 +162,8 @@ export function LifecycleProvider({
   lastRun,
   aging: initialAging,
   cutoff: initialCutoff,
-  persist = true,
+  opened: initialOpened,
+  writes,
 }: {
   children: React.ReactNode
   jobs: Job[]
@@ -133,19 +171,22 @@ export function LifecycleProvider({
   lastRun: RunInfo
   aging: AgingRule
   cutoff: number
-  /** Keep opened postings in localStorage. Off for sandboxes like /styleguide. */
-  persist?: boolean
+  /** Postings opened before this visit, from the database. */
+  opened?: Record<string, Opened>
+  /** Where changes are saved. Leave out for sandboxes like /styleguide: nothing is saved. */
+  writes?: LifecycleWrites
 }) {
   const base = useMemo(() => new Map(initialJobs.map((j) => [j.id, j])), [initialJobs])
-  const [state, setState] = useState<Record<string, JobState>>(() =>
-    Object.fromEntries(initialJobs.map((j) => [j.id, { status: j.status, history: j.history, closedReason: j.closedReason }])),
-  )
+  const [state, setState] = useState<Record<string, JobState>>(() => Object.fromEntries(initialJobs.map((j) => [j.id, stateOf(j)])))
   const [log, setLog] = useState<Snapshot[]>([])
   const [toast, setToast] = useState<Action | null>(null)
   const [recent, setRecent] = useState<Record<string, Action>>({})
-  const [openedMap, setOpenedMap] = useState<Record<string, Opened>>({})
+  const [openedMap, setOpenedMap] = useState<Record<string, Opened>>(() => validOpened(initialOpened ?? {}, base, state))
   /** The job to ask about, and whether to move focus to the question (only on returning to the tab). */
-  const [checkInState, setCheckInState] = useState<{ id: string; focus: boolean } | null>(null)
+  const [checkInState, setCheckInState] = useState<{ id: string; focus: boolean } | null>(() => {
+    const id = firstUnanswered(openedMap)
+    return id ? { id, focus: false } : null
+  })
   const checkInId = checkInState?.id ?? null
   const setCheckInId = useCallback((id: string | null, focus = false) => setCheckInState(id ? { id, focus } : null), [])
   const [aging, setAgingState] = useState<AgingRule>(initialAging)
@@ -159,49 +200,55 @@ export function LifecycleProvider({
   const stateRef = useRef(state)
   const logRef = useRef(log)
   const openedRef = useRef(openedMap)
+  const settingsRef = useRef({ aging: initialAging, cutoff: initialCutoff })
+  /** Writes still on their way, per job id ("settings" for Settings). Fresh server data skips these. */
+  const pending = useRef(new Map<string, number>())
+  const settingsTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** Actions whose write failed: the database never had them, so undoing them needs no write. */
+  const failedKeys = useRef(new Set<string>())
 
   useEffect(() => {
     const t = timers.current
-    return () => t.forEach(clearTimeout)
+    const s = settingsTimer
+    return () => {
+      t.forEach(clearTimeout)
+      if (s.current) clearTimeout(s.current)
+    }
   }, [])
 
   const writeOpened = useCallback((next: Record<string, Opened>) => {
     openedRef.current = next
     setOpenedMap(next)
-    if (!persist) return
-    try {
-      localStorage.setItem(OPENED_KEY, JSON.stringify(next))
-    } catch {
-      // Private mode or storage full: the check-in still works for this visit.
-    }
-  }, [persist])
+  }, [])
 
-  // Next visit: restore opened postings and ask about the most recent unanswered one.
+  /** Puts a new state and log in place. Saving to the database happens in the caller. */
+  const commit = useCallback((nextState: Record<string, JobState>, nextLog: Snapshot[]) => {
+    stateRef.current = nextState
+    logRef.current = nextLog
+    setState(nextState)
+    setLog(nextLog)
+  }, [])
+
+  // Fresh data from the server (after a write, or a new daily run): it's the truth, except for jobs
+  // with a write still on its way, which keep what you just did.
+  const firstJobs = useRef(initialJobs)
   useEffect(() => {
-    if (!persist) return
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(localStorage.getItem(OPENED_KEY) ?? "{}")
-    } catch {
-      return
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
-    const isOpened = (o: unknown): o is Opened =>
-      !!o && typeof o === "object" && typeof (o as Opened).date === "string" && ((o as Opened).answer === null || (o as Opened).answer === "notYet")
-    const valid = Object.fromEntries(
-      Object.entries(parsed).filter(
-        (entry): entry is [string, Opened] =>
-          base.has(entry[0]) && !base.get(entry[0])?.repostOf && isOpened(entry[1]) && awaitsAnswer(stateRef.current[entry[0]]?.status),
-      ),
-    )
-    openedRef.current = valid
-    // Reading localStorage has to wait until after hydration.
-    setOpenedMap(valid)
-    const unanswered = Object.entries(valid)
-      .filter(([, o]) => o.answer === null)
-      .sort(([, a], [, b]) => b.date.localeCompare(a.date))
-    if (unanswered.length) setCheckInId(unanswered[0][0])
-  }, [base, setCheckInId, persist])
+    if (firstJobs.current === initialJobs) return
+    firstJobs.current = initialJobs
+    const local = stateRef.current
+    commit(Object.fromEntries(initialJobs.map((j) => [j.id, pending.current.get(j.id) ? (local[j.id] ?? stateOf(j)) : stateOf(j)])), logRef.current)
+  }, [initialJobs, commit])
+  // Compared by value: every refresh sends new objects, and an unchanged rule mustn't undo a local change.
+  const firstSettings = useRef(JSON.stringify({ aging: initialAging, cutoff: initialCutoff }))
+  useEffect(() => {
+    const now = JSON.stringify({ aging: initialAging, cutoff: initialCutoff })
+    if (firstSettings.current === now) return
+    firstSettings.current = now
+    if (pending.current.get("settings")) return
+    settingsRef.current = { aging: initialAging, cutoff: initialCutoff }
+    setAgingState(initialAging)
+    setCutoffState(initialCutoff)
+  }, [initialAging, initialCutoff])
 
   // Coming back from the company's site: ask about the posting just opened.
   useEffect(() => {
@@ -249,7 +296,7 @@ export function LifecycleProvider({
     [base],
   )
 
-  /** An action that changes nothing (blocked, opened, not yet): just a message. */
+  /** An action that changes nothing (blocked, opened, not yet, failed): just a message. */
   const note = useCallback(
     (id: string, kind: ActionKind, headline: string, where: string): Action => {
       const status = stateRef.current[id]?.status ?? "new"
@@ -260,13 +307,35 @@ export function LifecycleProvider({
     [detailOf],
   )
 
-  /** Puts a new state and log in place. SQLITE STEP: also send the change to the database here. */
-  const commit = useCallback((nextState: Record<string, JobState>, nextLog: Snapshot[]) => {
-    stateRef.current = nextState
-    logRef.current = nextLog
-    setState(nextState)
-    setLog(nextLog)
+  /** Sends one write; counts it as pending for `scope` until it's back. Calls `onFail` with the reason. */
+  const send = useCallback((scope: string, run: () => Promise<WriteResult>, onFail: (error: string) => void) => {
+    pending.current.set(scope, (pending.current.get(scope) ?? 0) + 1)
+    run()
+      .catch((): WriteResult => ({ ok: false, error: "the app couldn't reach the server" }))
+      .then((r) => {
+        const left = (pending.current.get(scope) ?? 1) - 1
+        if (left > 0) pending.current.set(scope, left)
+        else pending.current.delete(scope)
+        if (!r.ok) onFail(r.error)
+      })
   }, [])
+
+  /** A status write failed: put the job back to before that action (and drop what came after it). */
+  const revertAction = useCallback(
+    (key: string, error: string) => {
+      failedKeys.current.add(key)
+      const entries = logRef.current
+      const idx = entries.findIndex((e) => e.key === key)
+      // Already undone, or reverted along with an earlier failed action on the same job.
+      if (idx < 0 || entries[idx].undone) return
+      const { action, before, openedBefore } = entries[idx]
+      const nextLog = entries.map((e, i) => (i >= idx && e.action.jobId === action.jobId && !e.undone ? { ...e, undone: true } : e))
+      if (openedBefore) writeOpened({ ...openedRef.current, [action.jobId]: openedBefore })
+      commit({ ...stateRef.current, [action.jobId]: before }, nextLog)
+      note(action.jobId, "failed", "Couldn't save", `${error} · it's back in ${PLACE[before.status]}`)
+    },
+    [commit, note, writeOpened],
+  )
 
   const apply = useCallback(
     (id: string, to: Status, kind: ActionKind, reason?: string): Action => {
@@ -276,11 +345,8 @@ export function LifecycleProvider({
       if (from === to) return note(id, "blocked", `Already ${STATUS_LABEL[to]}`, `it's in ${PLACE[to]}`)
       const { headline, where } = wording(to, from)
       const a: Action = { id: nextId.current++, kind, jobId: id, from, to, headline, where, detail: detailOf(id), undoable: true }
-      const after: JobState = {
-        status: to,
-        history: [...before.history, { status: to, date: today }],
-        closedReason: to === "closed" ? (reason ?? "Closed by you") : undefined,
-      }
+      const closedReason = to === "closed" ? (reason ?? "Closed by you") : undefined
+      const after: JobState = { status: to, history: [...before.history, { status: to, date: today }], closedReason }
       const existing = openedRef.current[id]
       // Applied, skipped or closed: nothing left to ask about.
       const openedBefore = existing && !awaitsAnswer(to) ? existing : undefined
@@ -290,20 +356,25 @@ export function LifecycleProvider({
         writeOpened(next)
         if (awaiting.current === id) awaiting.current = null
       }
-      commit({ ...stateRef.current, [id]: after }, [...logRef.current, { action: a, before, openedBefore, undone: false }])
+      const key = crypto.randomUUID()
+      commit({ ...stateRef.current, [id]: after }, [...logRef.current, { action: a, key, before, openedBefore, undone: false }])
       setCheckInState((c) => (c?.id === id ? null : c))
       setToast(a)
       flagRecent(a)
+      if (writes) send(id, () => writes.saveStatus({ jobId: id, from, to, actionId: key, reason: closedReason }), (error) => revertAction(key, error))
       return a
     },
-    [note, detailOf, flagRecent, writeOpened, commit, today],
+    [note, detailOf, flagRecent, writeOpened, commit, today, writes, send, revertAction],
   )
 
-  const current = useCallback((id: string) => {
-    const j = base.get(id)
-    const s = stateRef.current[id]
-    return j && s ? { ...j, ...s } : undefined
-  }, [base])
+  const current = useCallback(
+    (id: string) => {
+      const j = base.get(id)
+      const s = stateRef.current[id]
+      return j && s ? { ...j, ...s } : undefined
+    },
+    [base],
+  )
 
   const save = useCallback(
     (id: string) => {
@@ -334,8 +405,12 @@ export function LifecycleProvider({
       if (idx < 0) return null
       const target = entries[idx]
       const { jobId } = target.action
+      const now = stateRef.current[jobId]
+      // The job left the app (e.g. a new daily run closed its listing): nothing to put back.
+      if (!now) return null
       // Undoing an action also undoes anything done to the same job after it.
       const later = (e: Snapshot, i: number) => i >= idx && e.action.jobId === jobId && !e.undone
+      const undoneKeys = entries.filter(later).map((e) => e.key)
       const openedBefore = entries.find((e, i) => later(e, i) && e.openedBefore)?.openedBefore
       const nextLog = entries.map((e, i) => (later(e, i) ? { ...e, undone: true } : e))
       if (openedBefore) writeOpened({ ...openedRef.current, [jobId]: openedBefore })
@@ -344,7 +419,7 @@ export function LifecycleProvider({
         id: nextId.current++,
         kind: "undo",
         jobId,
-        from: stateRef.current[jobId].status,
+        from: now.status,
         to: restored.status,
         headline: "Undone",
         where: `back in ${PLACE[restored.status]}`,
@@ -354,22 +429,46 @@ export function LifecycleProvider({
       commit({ ...stateRef.current, [jobId]: restored }, nextLog)
       setToast(a)
       flagRecent(a)
+      if (writes)
+        send(
+          jobId,
+          () => writes.undoActions({ jobId, actionIds: undoneKeys, expect: now.status, restoreTo: restored.status, opened: openedBefore }),
+          (error) => {
+            // The database never had those actions (their own writes failed): what's shown is right.
+            if (undoneKeys.every((k) => failedKeys.current.has(k))) return
+            // Put the undone actions back, if nothing else has happened to the job since.
+            if (stateRef.current[jobId] !== restored) return
+            const keys = new Set(undoneKeys)
+            if (openedBefore) {
+              const next = { ...openedRef.current }
+              delete next[jobId]
+              writeOpened(next)
+            }
+            commit(
+              { ...stateRef.current, [jobId]: now },
+              logRef.current.map((e) => (keys.has(e.key) ? { ...e, undone: false } : e)),
+            )
+            note(jobId, "failed", "Couldn't undo", `${error} · it's still in ${PLACE[now.status]}`)
+          },
+        )
       return a
     },
-    [detailOf, flagRecent, writeOpened, commit],
+    [detailOf, flagRecent, writeOpened, commit, writes, send, note],
   )
 
   const markOpened = useCallback(
     (id: string) => {
       const s = stateRef.current[id]
-      if (s && awaitsAnswer(s.status) && !base.get(id)?.repostOf) {
+      const j = base.get(id)
+      if (s && j && awaitsAnswer(s.status) && !isLockedRepost({ status: s.status, repostOf: j.repostOf })) {
         writeOpened({ ...openedRef.current, [id]: { date: today, answer: null } })
         awaiting.current = id
+        if (writes) send(id, () => writes.saveOpened({ jobId: id }), (error) => note(id, "failed", "Couldn't save", `${error} · we won't ask about it after a reload`))
         return note(id, "opened", "Opened the posting", "when you come back, we'll ask if you applied")
       }
       return note(id, "opened", "Opened the posting", `it's in ${PLACE[s?.status ?? "new"]}`)
     },
-    [base, note, writeOpened, today],
+    [base, note, writeOpened, today, writes, send],
   )
 
   const answerCheckIn = useCallback(
@@ -378,21 +477,68 @@ export function LifecycleProvider({
       if (applied) return markApplied(id, "checkIn")
       const o = openedRef.current[id]
       if (o) writeOpened({ ...openedRef.current, [id]: { ...o, answer: "notYet" } })
+      if (writes) send(id, () => writes.saveNotYet({ jobId: id }), (error) => note(id, "failed", "Couldn't save", `${error} · we may ask again after a reload`))
       const status = stateRef.current[id]?.status ?? "new"
       return note(id, "notYet", "Not applied yet", `still in ${PLACE[status]}, marked “Opened, not marked applied”`)
     },
-    [markApplied, note, writeOpened, setCheckInId],
+    [markApplied, note, writeOpened, setCheckInId, writes, send],
   )
 
-  const setAging = useCallback((rule: Partial<AgingRule>) => setAgingState((r) => clampAging(rule, r)), [])
-  const setCutoff = useCallback((score: number) => setCutoffState(clampCutoff(score)), [])
+  /** Sends the settings now, if a change is waiting. */
+  const flushSettings = useCallback(() => {
+    if (!writes || !settingsTimer.current) return
+    clearTimeout(settingsTimer.current)
+    settingsTimer.current = null
+    const left = (pending.current.get("settings") ?? 1) - 1
+    if (left > 0) pending.current.set("settings", left)
+    else pending.current.delete("settings")
+    send("settings", () => writes.saveSettings(settingsRef.current), (error) =>
+      setToast({ id: nextId.current++, kind: "failed", jobId: "", from: "new", to: "new", headline: "Couldn't save settings", where: error, detail: "Your change shows until you reload", undoable: false }),
+    )
+  }, [writes, send])
+
+  /** Saves the aging rule and cutoff once they've been still for a moment (a slider fires many times). */
+  const queueSettings = useCallback(() => {
+    if (!writes) return
+    if (settingsTimer.current) clearTimeout(settingsTimer.current)
+    else pending.current.set("settings", (pending.current.get("settings") ?? 0) + 1)
+    settingsTimer.current = setTimeout(flushSettings, SETTINGS_DEBOUNCE_MS)
+  }, [writes, flushSettings])
+
+  // Leaving or reloading the page right after a change: send it now rather than lose it.
+  useEffect(() => {
+    window.addEventListener("pagehide", flushSettings)
+    return () => window.removeEventListener("pagehide", flushSettings)
+  }, [flushSettings])
+
+  const setAging = useCallback(
+    (rule: Partial<AgingRule>) => {
+      const next = clampAging(rule, settingsRef.current.aging)
+      settingsRef.current = { ...settingsRef.current, aging: next }
+      setAgingState(next)
+      queueSettings()
+    },
+    [queueSettings],
+  )
+  const setCutoff = useCallback(
+    (score: number) => {
+      const next = clampCutoff(score)
+      settingsRef.current = { ...settingsRef.current, cutoff: next }
+      setCutoffState(next)
+      queueSettings()
+    },
+    [queueSettings],
+  )
   const dismissToast = useCallback(() => setToast(null), [])
   const requestCheckIn = useCallback((id: string) => setCheckInId(id, true), [setCheckInId])
   const dismissCheckIn = useCallback(() => setCheckInId(null), [setCheckInId])
 
   const value = useMemo<Lifecycle>(() => {
     // A job's "next step" belongs to the status it was written for; drop it once the job moves.
-    const jobs: Job[] = initialJobs.map((j) => ({ ...j, ...state[j.id], next: state[j.id].status === j.status ? j.next : undefined }))
+    const jobs: Job[] = initialJobs.map((j) => {
+      const s = state[j.id] ?? stateOf(j)
+      return { ...j, ...s, next: s.status === j.status ? j.next : undefined }
+    })
     const byId = new Map(jobs.map((j) => [j.id, j]))
     const recency = new Map(log.flatMap((e, i) => (e.undone ? [] : [[e.action.jobId, i] as const])))
     const lists = buildLists(jobs, { aging, cutoff, today, opened: openedMap, recency })

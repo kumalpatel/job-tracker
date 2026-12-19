@@ -143,7 +143,7 @@ export function StepBar({
           </Button>
           <span className="px-1 text-center text-sm text-muted-foreground tabular-nums" aria-live="polite">
             <span className="font-bold text-foreground">{stepper.index + 1}</span> of {stepper.total}
-            <span className="hidden lg:inline"> in {list.label}</span>
+            <span className="block text-xs lg:inline lg:text-sm"> in {list.label}</span>
             {nowIn && (
               <span className="block text-xs sm:inline sm:text-sm">
                 {" "}

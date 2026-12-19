@@ -1,0 +1,210 @@
+"use server"
+
+/**
+ * Every write the dashboard makes, as server actions. components/app/lifecycle-provider.tsx calls
+ * these after it has already shown the change; a failed write comes back as { ok: false } and the
+ * provider puts the job back.
+ *
+ * Inputs come from the browser, so each one is checked here. Every write bumps the write counter
+ * (so cached reads see it) and expires JOBS_TAG, so the next render reads fresh data.
+ */
+import type { DatabaseSync } from "node:sqlite"
+
+import { updateTag } from "next/cache"
+
+import { JOBS_TAG } from "./data"
+import { bumpWriteCounter, inTransaction, localDay, utcNow } from "./db"
+import { awaitsAnswer, clampAging, clampCutoff, isJobId, isStatus } from "./lifecycle"
+import type { AgingRule, Status } from "./types"
+
+export type WriteResult = { ok: true } | { ok: false; error: string }
+
+const isActionId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v)
+const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
+
+/** Runs a write; any error becomes { ok: false } with words the toast can show. */
+function write(fn: () => WriteResult): WriteResult {
+  let result: WriteResult
+  try {
+    result = fn()
+  } catch (e) {
+    console.error("[actions] write failed:", e)
+    const busy = e instanceof Error && /locked|busy/i.test(e.message)
+    return { ok: false, error: busy ? "the database is busy with a run" : "the database couldn't be written" }
+  }
+  if (result.ok) updateTag(JOBS_TAG)
+  return result
+}
+
+/** Thrown inside a transaction to roll it back and report `error`. */
+class Refused extends Error {}
+
+function refusing(fn: () => void): WriteResult {
+  try {
+    fn()
+    return { ok: true }
+  } catch (e) {
+    if (e instanceof Refused) return { ok: false, error: e.message }
+    throw e
+  }
+}
+
+const currentStatus = (conn: DatabaseSync, jobId: string): Status => {
+  const row = conn.prepare("SELECT status FROM jobs WHERE id = ?").get(Number(jobId)) as { status: string } | undefined
+  if (!row) throw new Refused("this job isn't in the database")
+  return row.status as Status
+}
+
+/**
+ * Moves a job from one status to another and records it in its history, tagged with the action's
+ * id so Undo can take it back. Refused if the job isn't in `from` any more (changed in another tab).
+ * Leaving New / To apply also forgets the opened posting: there's nothing left to ask about.
+ */
+export async function saveStatus(input: { jobId: string; from: Status; to: Status; actionId: string; reason?: string }): Promise<WriteResult> {
+  const { jobId, from, to, actionId } = input ?? {}
+  const reason = typeof input?.reason === "string" ? input.reason.trim().slice(0, 200) : ""
+  if (!isJobId(jobId) || !isStatus(from) || !isStatus(to) || !isActionId(actionId) || from === to) return { ok: false, error: "the change wasn't valid" }
+  return write(() =>
+    refusing(() =>
+      inTransaction((conn) => {
+        if (currentStatus(conn, jobId) !== from) throw new Refused("it was changed somewhere else; reload to see it")
+        // A repost of a job you applied to or saved can only be skipped (SPEC: never apply twice).
+        if (to !== "skipped" && lockedRepost(conn, jobId)) throw new Refused("it's a repost of a job you already acted on")
+        const now = utcNow()
+        conn.prepare("UPDATE jobs SET status = ?, status_changed_at = ? WHERE id = ?").run(to, now, Number(jobId))
+        conn
+          .prepare("INSERT INTO status_history (job_id, status, changed_at, note, action_id) VALUES (?, ?, ?, ?, ?)")
+          .run(Number(jobId), to, now, to === "closed" ? reason || "Closed by you" : null, actionId)
+        if (!awaitsAnswer(to)) conn.prepare("DELETE FROM posting_opens WHERE job_id = ?").run(Number(jobId))
+        bumpWriteCounter(conn)
+      }),
+    ),
+  )
+}
+
+/**
+ * Undo: removes the history rows those actions wrote (Kumal agreed, Dec 2026) and puts the job back
+ * in the status its remaining history ends with. `expect` is what the page shows now and `restoreTo`
+ * where Undo puts it; if the database disagrees, nothing changes. `opened` puts back an opened
+ * posting the undone action had cleared.
+ */
+export async function undoActions(input: {
+  jobId: string
+  actionIds: string[]
+  expect: Status
+  restoreTo: Status
+  opened?: { date: string; answer: "notYet" | null }
+}): Promise<WriteResult> {
+  const { jobId, actionIds, expect, restoreTo, opened } = input ?? {}
+  if (
+    !isJobId(jobId) ||
+    !Array.isArray(actionIds) ||
+    !actionIds.length ||
+    actionIds.length > 100 ||
+    !actionIds.every(isActionId) ||
+    !isStatus(expect) ||
+    !isStatus(restoreTo) ||
+    (opened !== undefined && (!isDay(opened?.date) || (opened.answer !== null && opened.answer !== "notYet")))
+  )
+    return { ok: false, error: "the undo wasn't valid" }
+  return write(() =>
+    refusing(() =>
+      inTransaction((conn) => {
+        const status0 = currentStatus(conn, jobId)
+        const del = conn.prepare("DELETE FROM status_history WHERE job_id = ? AND action_id = ?")
+        // Already where Undo puts it, with none of those actions saved (their writes failed): nothing to do.
+        const saved = conn.prepare("SELECT COUNT(*) AS n FROM status_history WHERE job_id = ? AND action_id IN (SELECT value FROM json_each(?))")
+        if (status0 === restoreTo && !(saved.get(Number(jobId), JSON.stringify(actionIds)) as { n: number }).n) return
+        if (status0 !== expect) throw new Refused("it was changed somewhere else; reload to see it")
+        let removed = 0
+        for (const a of actionIds) removed += Number(del.run(Number(jobId), a).changes)
+        if (!removed) throw new Refused("there was nothing to undo")
+        const last = conn
+          .prepare("SELECT status, changed_at FROM status_history WHERE job_id = ? ORDER BY changed_at DESC, id DESC LIMIT 1")
+          .get(Number(jobId)) as { status: string; changed_at: string } | undefined
+        const status = (last?.status ?? "new") as Status
+        if (status !== restoreTo) throw new Refused("its history doesn't match; reload to see it")
+        conn.prepare("UPDATE jobs SET status = ?, status_changed_at = ? WHERE id = ?").run(status, last?.changed_at ?? utcNow(), Number(jobId))
+        if (opened && awaitsAnswer(status)) upsertOpened(conn, jobId, opened.date, opened.answer)
+        bumpWriteCounter(conn)
+      }),
+    ),
+  )
+}
+
+/**
+ * A new repost of a job you applied to (now or before) or still have saved: the same rule as the
+ * page's isLockedRepost, read from the database.
+ */
+function lockedRepost(conn: DatabaseSync, jobId: string): boolean {
+  const row = conn
+    .prepare(
+      `SELECT t.status AS target,
+              EXISTS (SELECT 1 FROM status_history h WHERE h.job_id = t.id AND h.status IN ('applied', 'interviewing', 'offer')) AS applied
+       FROM jobs j JOIN jobs t ON t.id = j.repost_of WHERE j.id = ? AND j.status = 'new'`,
+    )
+    .get(Number(jobId)) as { target: string; applied: number } | undefined
+  return !!row && row.target !== "new" && (!!row.applied || row.target === "saved")
+}
+
+function upsertOpened(conn: DatabaseSync, jobId: string, date: string, answer: "notYet" | null) {
+  conn
+    .prepare(
+      "INSERT INTO posting_opens (job_id, opened_on, answer, updated_at) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(job_id) DO UPDATE SET opened_on = excluded.opened_on, answer = excluded.answer, updated_at = excluded.updated_at",
+    )
+    .run(Number(jobId), date, answer === "notYet" ? "not_yet" : null, utcNow())
+}
+
+/** "Open posting" was clicked: remember it (dated today) so "Did you apply?" can ask, even after a reload. */
+export async function saveOpened(input: { jobId: string }): Promise<WriteResult> {
+  const jobId = input?.jobId
+  if (!isJobId(jobId)) return { ok: false, error: "the job wasn't valid" }
+  return write(() =>
+    refusing(() =>
+      inTransaction((conn) => {
+        if (!awaitsAnswer(currentStatus(conn, jobId))) throw new Refused("it's already past To apply")
+        upsertOpened(conn, jobId, localDay(new Date()), null)
+        bumpWriteCounter(conn)
+      }),
+    ),
+  )
+}
+
+/** "Not yet" on "Did you apply?": the reminder chip stays until you apply or skip. */
+export async function saveNotYet(input: { jobId: string }): Promise<WriteResult> {
+  const jobId = input?.jobId
+  if (!isJobId(jobId)) return { ok: false, error: "the job wasn't valid" }
+  return write(() =>
+    refusing(() =>
+      inTransaction((conn) => {
+        if (!awaitsAnswer(currentStatus(conn, jobId))) throw new Refused("it's already past To apply")
+        const row = conn.prepare("SELECT opened_on FROM posting_opens WHERE job_id = ?").get(Number(jobId)) as { opened_on: string } | undefined
+        upsertOpened(conn, jobId, row?.opened_on ?? localDay(new Date()), "notYet")
+        bumpWriteCounter(conn)
+      }),
+    ),
+  )
+}
+
+/** The aging rule and score cutoff from Settings, kept sane the same way the page does. */
+export async function saveSettings(input: { aging?: AgingRule; cutoff?: number }): Promise<WriteResult> {
+  const { aging, cutoff } = input ?? {}
+  const num = (v: unknown) => typeof v === "number" && Number.isFinite(v)
+  if (aging !== undefined && (!num(aging?.olderAfterDays) || !num(aging?.hideAfterDays))) return { ok: false, error: "the days weren't valid" }
+  if (cutoff !== undefined && !num(cutoff)) return { ok: false, error: "the cutoff wasn't valid" }
+  if (aging === undefined && cutoff === undefined) return { ok: true }
+  return write(() =>
+    refusing(() =>
+      inTransaction((conn) => {
+        const put = conn.prepare(
+          "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        const now = utcNow()
+        if (aging) put.run("aging", JSON.stringify(clampAging(aging, aging)), now)
+        if (cutoff !== undefined) put.run("cutoff", JSON.stringify(clampCutoff(cutoff)), now)
+        bumpWriteCounter(conn)
+      }),
+    ),
+  )
+}
