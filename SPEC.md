@@ -55,6 +55,7 @@ collect → normalize → dedupe → filter → score → store → mark new
   - small boosts for remote / Phoenix-metro, posted in last 3 days, salary disclosed,
   - penalty for years-of-experience mismatch.
   - Store the top 3 "why it matched" reasons and any red flags for display.
+  - **Confirmed rules (Dec 2026):** jobs are scored within their role family: the family percentile is blended 50/50 with the absolute fit (fit = 0.6 similarity + 0.4 skill overlap), worth up to 85 points. Skills from projects and experience count, not only the Skills section. Boosts: +5 Phoenix metro or remote US, +5 posted in the last 3 days, +3 salary listed, +2 entry-level wording. Penalties: −15 asks for 5+ years, −5 asks for 3–4 years, −10 security clearance. Red flags without points: "May be contract", "Missing skills: …", "Job type not stated". Score 0–100 after clamping.
 
 ## Storage & runtime
 - Runs on my computer for now (no hosting cost). Built as one Python entry point (`run_feed.py`) so it can move to the cloud later without rewrites.
@@ -108,6 +109,7 @@ Goal: looks like a professional product designer made it — clean, neat, consis
 - Accent colour: chosen from 3 candidates shown on `/styleguide`; stored as a single token so it's easy to change.
 - Project folder: `~/Projects/job-tracker` (separate from the old `~/Projects/job-hunt`).
 - Workday support: phase 2, after v1 is solid.
+- Score location boost: read strictly, Tucson and Prescott pass the filters but are not Phoenix metro, so they get no +5 (to confirm with Kumal).
 
 ## Working rules for Claude Code
 - Before each phase, read this spec, propose a short plan, and wait for my "go".
