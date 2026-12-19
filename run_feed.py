@@ -7,6 +7,9 @@ Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → st
     uv run python run_feed.py --sources indeed     # only some sources (comma-separated)
     uv run python run_feed.py --score-only         # re-score the stored jobs; collect nothing
     uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
+    uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume (asks first), re-score
+
+Every other run warns in one line when the LaTeX resume changed since data/resume.md was built.
 
 Ends with a table per source: found / after dedupe / after filters / new.
 """
@@ -21,7 +24,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from job_tracker import db, resume, score
+from job_tracker import db, resume, resume_sync, score
 from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
@@ -50,6 +53,16 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--resume", default=str(resume.DEFAULT_RESUME_PATH), help="resume to score against (default: data/resume.md)")
     p.add_argument("--score-only", action="store_true", help="score the stored jobs; collect nothing")
     p.add_argument("--report", action="store_true", help="after scoring, print the top 10 per family and top 20 overall")
+    p.add_argument(
+        "--sync-resume",
+        action="store_true",
+        help="rebuild the resume from the LaTeX source, show the diff, ask, then re-score; collect nothing",
+    )
+    p.add_argument(
+        "--resume-source",
+        default=str(resume_sync.DEFAULT_SOURCE),
+        help="LaTeX resume folder with main.tex (default: ~/Projects/resume); only read, never changed",
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     return p.parse_args(argv)
 
@@ -80,10 +93,14 @@ def main(
     fetcher_factory: Callable[[], PoliteFetcher] = PoliteFetcher,
     indeed_fn: IndeedFn | None = indeed.collect_all,
     embedder_factory: Callable[[], score.Embedder] | None = None,
+    confirm: Callable[[str], bool] | None = None,
 ) -> int:
     args = parse_args(argv)
     if args.dry_run and (args.score_only or args.report):
         print("--dry-run writes nothing, so it can't score or report; leave it out", file=sys.stderr)
+        return 2
+    if args.sync_resume and (args.dry_run or args.score_only):
+        print("--sync-resume can't be combined with --dry-run or --score-only (it re-scores by itself)", file=sys.stderr)
         return 2
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -94,6 +111,11 @@ def main(
         logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request is noise
     log = logging.getLogger("run_feed")
     make_embedder = embedder_factory or score.default_embedder
+
+    if args.sync_resume:
+        return _sync_resume(args, make_embedder, confirm or _ask, log)
+    if warning := resume_sync.staleness(args.resume_source, args.resume):
+        log.warning("%s", warning)
 
     if args.score_only:
         try:
@@ -192,6 +214,61 @@ def _score(conn: sqlite3.Connection, args: argparse.Namespace, make_embedder, lo
         log.exception("scoring failed; the jobs are stored, but their scores are from the last run that scored")
         return 1
     return 0
+
+
+def _ask(question: str) -> bool:
+    """y/N on the terminal. Refuses (False) when there's no terminal to answer from."""
+    if not sys.stdin.isatty():
+        print("can't ask: not running in a terminal, so nothing is overwritten", file=sys.stderr)
+        return False
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+
+
+def _sync_resume(
+    args: argparse.Namespace, make_embedder: Callable[[], score.Embedder], confirm: Callable[[str], bool], log: logging.Logger) -> int:
+    """Rebuild the resume from LaTeX, show the diff, ask, write (keeping a .bak), re-score.
+    0 if it's synced (or already was) and scored, 1 if it couldn't or wasn't confirmed."""
+    target = Path(args.resume)
+    try:
+        new = resume_sync.build(resume_sync.read_source(args.resume_source))
+    except resume_sync.ResumeSyncError as exc:
+        log.error("resume sync: %s; %s is unchanged", exc, target)
+        return 1
+    try:
+        current = target.read_text(encoding="utf-8") if target.exists() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        log.error("resume sync: can't read %s: %s", target, exc)
+        return 1
+    if new == current:
+        target.touch()  # it matches, so the LaTeX no longer counts as newer
+        print(f"{target} is already up to date with {args.resume_source}; nothing to re-score")
+        return 0
+    print("\n".join(resume_sync.diff(current, new, f"{target} (current)", f"{args.resume_source} (rebuilt)")))
+    if not confirm(f"Overwrite {target}?"):
+        print(f"left {target} as it is")
+        return 1
+    try:
+        backup = resume_sync.write(target, new)
+    except OSError as exc:
+        log.error("resume sync: can't write %s: %s", target, exc)
+        return 1
+    log.info("resume sync: wrote %s%s", target, f" (old copy in {backup})" if backup else "")
+    try:
+        conn = db.connect(args.db)
+    except (OSError, sqlite3.Error, RuntimeError) as exc:
+        log.error("can't open the database %s to re-score: %s", args.db, exc)
+        return 1
+    try:
+        code = _score(conn, args, make_embedder, log)
+        if code == 0 and args.report:
+            print("\n".join(score.format_report(conn)))
+        return code
+    finally:
+        conn.close()
 
 
 def _stored_short_links(path) -> dict[str, str | None]:
