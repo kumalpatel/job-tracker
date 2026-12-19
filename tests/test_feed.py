@@ -144,7 +144,7 @@ def fixture_fetcher():
 
 def test_cli_stores_jobs_from_saved_samples(tmp_path, companies_file):
     path = tmp_path / "cli.db"
-    code = cli.main(["--db", str(path), "--companies", str(companies_file)], fetcher_factory=fixture_fetcher)
+    code = cli.main(["--db", str(path), "--companies", str(companies_file)], fetcher_factory=fixture_fetcher, indeed_fn=None)
     assert code == 0  # partial is not a failure
     conn = db.connect(path)
     jobs = conn.execute("SELECT source, company, title, status, locations FROM jobs ORDER BY id").fetchall()
@@ -163,7 +163,7 @@ def test_cli_stores_jobs_from_saved_samples(tmp_path, companies_file):
 
 def test_cli_dry_run_writes_nothing(tmp_path, companies_file):
     path = tmp_path / "dry.db"
-    code = cli.main(["--db", str(path), "--companies", str(companies_file), "--dry-run"], fetcher_factory=fixture_fetcher)
+    code = cli.main(["--db", str(path), "--companies", str(companies_file), "--dry-run"], fetcher_factory=fixture_fetcher, indeed_fn=None)
     assert code == 0
     assert not path.exists()
 
@@ -171,7 +171,7 @@ def test_cli_dry_run_writes_nothing(tmp_path, companies_file):
 def test_cli_bad_companies_file(tmp_path):
     bad = tmp_path / "bad.yaml"
     bad.write_text("companies:\n  - { name: X, ats: workday, slug: x }\n")
-    assert cli.main(["--db", str(tmp_path / "x.db"), "--companies", str(bad)], fetcher_factory=FakeFetcher) == 2
+    assert cli.main(["--db", str(tmp_path / "x.db"), "--companies", str(bad)], fetcher_factory=FakeFetcher, indeed_fn=None) == 2
     assert not (tmp_path / "x.db").exists()
 
 
@@ -218,12 +218,12 @@ def test_cli_unusable_db_path_is_a_clean_error(tmp_path, companies_file, make_ba
     else:
         path = tmp_path / "adir"
         path.mkdir()
-    assert cli.main(["--db", str(path), "--companies", str(companies_file)], fetcher_factory=fixture_fetcher) == 2
+    assert cli.main(["--db", str(path), "--companies", str(companies_file)], fetcher_factory=fixture_fetcher, indeed_fn=None) == 2
 
 
 def test_cli_sigterm_handler_is_restored(tmp_path, companies_file):
     import signal
 
     before = signal.getsignal(signal.SIGTERM)
-    cli.main(["--db", str(tmp_path / "s.db"), "--companies", str(companies_file)], fetcher_factory=fixture_fetcher)
+    cli.main(["--db", str(tmp_path / "s.db"), "--companies", str(companies_file)], fetcher_factory=fixture_fetcher, indeed_fn=None)
     assert signal.getsignal(signal.SIGTERM) is before
