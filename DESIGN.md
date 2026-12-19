@@ -26,18 +26,19 @@ Why: it was calm without hiding anything. The home has a handful of blocks, and 
 
 ### New matches: Role filter
 - Every job has exactly one role family. The filter narrows the list; it never changes the order. The score does the ranking.
-- **Control:** a single-select shadcn Select in the page header aside. The trigger reads "All roles" by default, or the chosen family ("AI & ML"), with an outlined chevron. Compact size, same height as the other header controls. At 390px it sits on its own line under the heading.
+- **Control:** a single-select shadcn Select in the page header aside, labelled "Role" for screen readers. The trigger reads "All roles" by default, or the chosen family ("AI & ML"), with an outlined chevron. Compact size, same height as the other header controls. At 390px it sits on its own line under the heading.
 - **Options,** in this order, each with its count of new matches on the right in muted text: All roles · Software · Web · Mobile · AI & ML · Data · DevOps & cloud · QA & testing · Security · IT & systems · Solutions & support · Product & platform. A family is hidden only when it has nothing in New matches or the side column, so you can still filter Older or Skipped by it; the count shows new matches and may be 0. The selected one shows a check.
 - **URL:** `?family=<key>` (`software`, `web`, `mobile`, `ai_ml`, `data`, `devops_cloud`, `qa`, `security`, `it_systems`, `solutions_support`, `product_platform`). All roles has no `family` value. Choosing an option replaces the URL, it doesn't add a history step.
 - **Side column too:** the filter also narrows Older, Below your cutoff and Skipped, and their counts. Stepping from one of them keeps the family (`?from=older&family=data`). The option counts stay counts of new matches.
 - **Unknown `?family=` value:** treated as All roles, and dropped from the URL.
-- **Known family with no jobs** (e.g. an old link): the trigger still shows that family, and the list says "No new AI & ML matches right now." with a "Show all roles" link.
+- **Known family with no jobs** (e.g. an old link): the trigger still shows that family, and the list says "No new AI & ML matches right now." with a "Show all roles" link (it replaces the URL too).
+- **Words with a family chosen:** the header sentence says "12 jobs in AI & ML found today…", the main block "AI & ML roles, best match first", and each side-column note ends "AI & ML roles only." The hidden-jobs line still counts all roles and says so.
 - **Settings stays out of it.** Families aren't something you can turn on or off, so "What to look for" doesn't list them.
 
 ### Job page: working through a list
 - The list you came from is in the URL (`from=new|older|below|skipped|to-apply|applications|closed`). The list's order is frozen when you arrive, so after Save or Skip, "next" is still the job that came after this one.
 - The Role filter carries into stepping (`&family=ai_ml`): you only step through what you were viewing, the counter says so ("3 of 12 in New matches · AI & ML"), and Back returns to the filtered list.
-- The step bar shows "← Back to New matches", then Previous · "**3** of 53 in New matches" · Next.
+- The step bar shows "← Back to New matches", then Previous · "**3** of 53 in New matches" · Next. Below 1024px the list's name ("in New matches · AI & ML") sits on a second, smaller line under "3 of 53", so the filter is always named.
 - Keys: ← / → or K / J step through the list. On a new job, **Save & next** (S) and **Skip & next** (X). Stepping through To apply, a saved job gets **Mark as applied & next** (A), with the same counter and end-of-list page. The keys are shown on the buttons, never in a legend. Shortcuts never fire while you're typing, in a menu, or in a dialog.
 - At the end of the list: a calm "That's all 53" page with a tally and links: Back to the list, Go through the ones left, Go to To apply.
 
@@ -45,11 +46,18 @@ Why: it was calm without hiding anything. The home has a handful of blocks, and 
 New → **To apply** → Applied → Interviewing → Offer, or Closed / Skipped. "To apply" is the one word for saved jobs. Section names say exactly what's in them.
 
 - **Every action says what happened and where the job went**, with Undo (button and ⌘Z), e.g. "Saved · moved to To apply [Open To apply] [Undo]". There's no link after an Undo, because the job is back where you are.
+- **Every action is saved** to the database and survives a reload. If a save fails, the job goes back where it was and the toast says so with a warning icon: "Couldn't save · the database is busy with a run · it's back in New matches". No Undo or link on it.
 - **Mark as applied** is the filled accent button and is always visible on a saved job.
 - **"Did you apply?" check-in:** Open posting remembers the click. When you come back, a card asks "Did you apply to <role> at <company>?" with Yes, applied / Not yet / Ask later. Yes moves the job to Applications, dated today. A job you opened but never answered about keeps an "Opened Dec 18, not marked applied" chip.
 - **Aging:** an untouched new job stays in New matches ("found today or in the past 2 days"). After 3 days it moves to Older ("Found 5 days ago · moved to Older"). After 14 days it's hidden; search still finds it. Both numbers are editable in Settings, and the headings follow them.
 - **Score cutoff:** one rule. Untouched jobs scoring below 60 are kept out of the lists. Change it in Settings; New matches shows the count and a "Change cutoff" link.
 - **Flags** show their actual text, e.g. "Asks for 5+ years of professional experience". "No salary listed" is written in the meta line instead.
+- **Reposts** carry a warning chip with what you did and when: "Already applied Nov 20", "Already saved Dec 2" or "Dismissed Dec 3". An applied or saved one can only be skipped (its job page links to the earlier record). A dismissed one can be saved again.
+- **About the job** shows the posting's own description as plain paragraphs. "What you'd do" and "What they want" appear only when there's something to list.
+- **Settings, read-only parts:** experience, places, remote and the source switches are shown but can't be changed yet, each group under a muted "Not used yet: …" line with an outlined info icon. Only the aging days and the score cutoff are editable (and saved). "Check all sources now" and the resume's "Replace" are disabled, each with a muted "Coming later: …" line under it, until Refresh and resume upload are built.
+- **Pay** is always shown as a yearly range; hourly, daily, weekly or monthly pay is converted (hourly × 2080 hours, daily × 260 days). Decided Dec 2026.
+- **Long descriptions** are shown in full, with no "Show more" toggle. Decided Dec 2026.
+- **Unknown job links** return a real 404 and show the plain "We couldn't find that page" view, outside the app shell.
 
 ## Palette, tokens, taste
 - **One fixed palette** (the tokens in `web/app/globals.css`; shown on `/styleguide`), no switcher. One accent (violet), used for primary buttons, the active nav item, links, the Today marker and page headings in dark mode. Page headings use the normal text colour in light mode.
