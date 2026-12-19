@@ -1,10 +1,13 @@
 """Entry point for one feed run.
 
 Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → store → mark new.
-Built so far: collect → normalize → store. Dedupe, filter and score come in later phases.
+Built so far: everything except score (a later phase).
 
-    uv run python run_feed.py              # collect from every active company, store, log the run
-    uv run python run_feed.py --dry-run    # collect only; nothing written
+    uv run python run_feed.py                      # every active board + Indeed; store; log the run
+    uv run python run_feed.py --dry-run            # collect and count; nothing written
+    uv run python run_feed.py --sources indeed     # only some sources (comma-separated)
+
+Ends with a table per source: found / after dedupe / after filters / new.
 """
 
 from __future__ import annotations
@@ -17,9 +20,18 @@ import sys
 from collections.abc import Callable, Sequence
 
 from job_tracker import db
+from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
-from job_tracker.feed import dry_run, run_feed
+from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
 from job_tracker.fetch import PoliteFetcher
+
+
+def _sources(value: str) -> list[str]:
+    names = [v.strip().lower() for v in value.split(",") if v.strip()]
+    unknown = [n for n in names if n not in ALL_SOURCES]
+    if unknown or not names:
+        raise argparse.ArgumentTypeError(f"pick from {', '.join(ALL_SOURCES)} (got {value!r})")
+    return names
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -27,6 +39,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--db", default=str(db.DEFAULT_DB_PATH), help="SQLite file (default: data/job_tracker.db)")
     p.add_argument("--companies", default=str(DEFAULT_COMPANIES_PATH), help="seed list (default: data/companies.yaml)")
     p.add_argument("--dry-run", action="store_true", help="collect and print counts; write nothing")
+    p.add_argument(
+        "--sources",
+        type=_sources,
+        default=list(ALL_SOURCES),
+        help=f"comma-separated subset of {','.join(ALL_SOURCES)} (default: all)",
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     return p.parse_args(argv)
 
@@ -35,8 +53,27 @@ def _raise_system_exit(signum, frame):
     raise SystemExit(128 + signum)
 
 
+def format_stages(summary: RunSummary) -> list[str]:
+    """The per-source table: found / after dedupe / after filters / new."""
+    header = f"{'source':<11}{'found':>7}{'after dedupe':>14}{'after filters':>15}{'new':>6}"
+    lines = [header, "-" * len(header)]
+    totals = [0, 0, 0, 0]
+    for s in summary.stages:
+        row = (s.found, s.after_dedupe, s.after_filters, s.new)
+        totals = [a + b for a, b in zip(totals, row)]
+        lines.append(f"{s.source:<11}{row[0]:>7}{row[1]:>14}{row[2]:>15}{row[3]:>6}")
+    if not summary.stages:
+        lines.append("(no jobs collected)")
+    lines.append("-" * len(header))
+    lines.append(f"{'total':<11}{totals[0]:>7}{totals[1]:>14}{totals[2]:>15}{totals[3]:>6}")
+    return lines
+
+
 def main(
-    argv: Sequence[str] | None = None, *, fetcher_factory: Callable[[], PoliteFetcher] = PoliteFetcher
+    argv: Sequence[str] | None = None,
+    *,
+    fetcher_factory: Callable[[], PoliteFetcher] = PoliteFetcher,
+    indeed_fn: IndeedFn | None = indeed.collect_all,
 ) -> int:
     args = parse_args(argv)
     logging.basicConfig(
@@ -68,7 +105,7 @@ def main(
     try:
         with fetcher_factory() as fetcher:
             if conn is None:
-                summary = dry_run(seeds, fetcher)
+                summary = dry_run(seeds, fetcher, indeed_fn=indeed_fn, sources=args.sources)
             else:
                 added = db.sync_seed_companies(conn, seeds)
                 if added:
@@ -81,14 +118,14 @@ def main(
                         slug,
                         args.companies,
                     )
-                summary = run_feed(conn, fetcher)
+                summary = run_feed(conn, fetcher, indeed_fn=indeed_fn, sources=args.sources)
     finally:
         signal.signal(signal.SIGTERM, previous)
         if conn is not None:
             conn.close()
 
     log.info(
-        "run %s %s: %d companies, %d jobs (%d new), %d errors",
+        "run %s %s: %d companies, %d jobs (%d first seen), %d errors",
         summary.run_id if summary.run_id is not None else "(dry run)",
         summary.status,
         summary.companies_checked,
@@ -98,6 +135,11 @@ def main(
     )
     for e in summary.errors:
         log.info("  error: %s", e)
+    if summary.boards_added:
+        verb = "would try" if summary.run_id is None else "added"
+        log.info("discovery %s %d boards: %s", verb, len(summary.boards_added), ", ".join(summary.boards_added))
+    for line in format_stages(summary):
+        log.info("%s", line)
     return 1 if summary.status == "failed" else 0
 
 

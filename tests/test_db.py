@@ -226,6 +226,6 @@ def test_failed_migration_leaves_version_unchanged(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         db.connect(path)
     raw = sqlite3.connect(path)
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) - 1
     assert raw.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'extra'").fetchone()[0] == 0
     raw.close()
