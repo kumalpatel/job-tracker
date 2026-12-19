@@ -12,6 +12,10 @@ Recognised links (anything else is ignored):
 - apply.workable.com/{slug}/j/{shortcode}
 
 EU-hosted boards (boards.eu.greenhouse.io, jobs.eu.lever.co) use different APIs and are skipped.
+
+Greenhouse short links (grnh.se/{code}) name no board; feed.py asks where each one redirects
+(once; db.short_links remembers) and reads the target like any other link. Most go to a
+Greenhouse board; some go to the company's own careers page, which names no board.
 """
 
 from __future__ import annotations
@@ -79,6 +83,21 @@ def parse_board_url(url: str | None) -> BoardRef | None:
         return BoardRef("workable", slug, job_id) if slug else None
 
     return None
+
+
+SHORT_LINK_HOSTS = frozenset({"grnh.se", "www.grnh.se"})
+
+
+def is_short_link(url: str | None) -> bool:
+    """grnh.se/{code}: one path segment, nothing else."""
+    if not url:
+        return False
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
+    segs = [s for s in parts.path.split("/") if s]
+    return parts.scheme in ("http", "https") and (parts.hostname or "").lower() in SHORT_LINK_HOSTS and len(segs) == 1
 
 
 def boards_in(jobs: Iterable[NormalizedJob]) -> dict[tuple[str, str], str]:

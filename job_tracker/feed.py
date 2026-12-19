@@ -4,10 +4,13 @@ in a later phase.)
 Order within a run:
 1. Every active company board (Greenhouse, Lever, Ashby, Workable).
 2. Indeed (if an `indeed_fn` is given and "indeed" is in `sources`).
-3. Harvest: boards named in Indeed apply links that we don't know yet. Each one is collected right
+3. Short links: Greenhouse short apply links (grnh.se) on Indeed jobs are looked up once each (at
+   most MAX_SHORT_LINKS_PER_RUN new ones per run; db.short_links remembers the answer), so harvest
+   and dedupe can read the board they point at.
+4. Harvest: boards named in Indeed apply links that we don't know yet. Each one is collected right
    away; if that works the company is added (added_via 'harvest'), so its ATS copies are in the
    database before dedupe runs and win over the Indeed copies in this same run.
-4. `db.process_run`: staleness, dedupe links, filters, per-source stage counts.
+5. `db.process_run`: board staleness, filters, dedupe links, Indeed closures, per-source stage counts.
 
 One failing board or search is logged and the run carries on. The run row is closed even if the
 run is interrupted (Ctrl-C, or SIGTERM: run_feed.py turns it into SystemExit). A run killed outright
@@ -21,15 +24,15 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal
 
 from . import db, dedupe, filters
 from .collectors import collect
 from .collectors.indeed import IndeedResult
-from .discovery import boards_in
-from .fetch import BoardNotFound, Fetcher, FetchError, RobotsDisallowed
+from .discovery import boards_in, is_short_link, parse_board_url
+from .fetch import BoardNotFound, Fetcher, FetchError, HostDown, RedirectResolver, RobotsDisallowed
 from .models import ATS_NAMES, UNKNOWN_COMPANY, CollectorError, NormalizedJob
 
 log = logging.getLogger(__name__)
@@ -41,6 +44,8 @@ RunStatus = Literal["running", "ok", "partial", "failed"]
 ALL_SOURCES: tuple[str, ...] = (*ATS_NAMES, "indeed")
 MAX_HARVEST_PER_RUN = 25
 """At most this many new boards are tried per run, so one big Indeed day can't double the run time."""
+MAX_SHORT_LINKS_PER_RUN = 50
+"""At most this many short links are looked up per run (about one second each). The rest wait."""
 
 
 @dataclass
@@ -54,6 +59,9 @@ class RunSummary:
     stages: list[db.StageCounts] = field(default_factory=list)
     boards_added: list[str] = field(default_factory=list)
     """"ats/slug" for each company harvested this run (in a dry run: each that would be tried)."""
+    short_links_looked_up: int = 0
+    short_links_to_boards: int = 0
+    """Short links looked up this run, and how many of those pointed at a board we can read."""
     checks: int = 0
     failed_checks: int = 0
     """Boards plus Indeed: how many were checked and how many of those failed."""
@@ -104,7 +112,13 @@ def run_feed(
 
         if _wants_indeed(indeed_fn, sources):
             result = _run_indeed(conn, summary, indeed_fn, now)
-            _harvest(conn, summary, result.jobs, fetcher, collect_fn, sources, now)
+            known = db.short_link_targets(conn, (j.apply_url for j in result.jobs if is_short_link(j.apply_url)))
+            looked_up = _resolve_short_links(summary, result.jobs, fetcher, known)
+            for url, (status, target) in looked_up.items():
+                if remember_short_link(status, target):
+                    db.save_short_link(conn, url, target, http_status=status, now=now())
+            jobs = _with_resolved_links(result.jobs, {**known, **{u: t for u, (_, t) in looked_up.items()}})
+            _harvest(conn, summary, jobs, fetcher, collect_fn, sources, now)
 
         summary.stages = db.process_run(conn, run_id, now=now())
     except BaseException as exc:  # includes KeyboardInterrupt: still close the run row
@@ -257,6 +271,44 @@ def _run_indeed(conn: sqlite3.Connection, summary: RunSummary, indeed_fn: Indeed
     return result
 
 
+def _resolve_short_links(
+    summary: RunSummary, jobs: Iterable[NormalizedJob], fetcher: Fetcher, known: dict[str, str | None]
+) -> dict[str, tuple[int, str | None]]:
+    """Look up short links not in `known`: {url: (http status, target)}. A link whose lookup failed
+    (network, robots, 5xx) is left out, so it is tried again next run. Never raises."""
+    if not callable(getattr(fetcher, "redirect_target", None)):
+        return {}
+    resolver: RedirectResolver = fetcher  # type: ignore[assignment]
+    todo = list(dict.fromkeys(j.apply_url for j in jobs if is_short_link(j.apply_url) and j.apply_url not in known))
+    if len(todo) > MAX_SHORT_LINKS_PER_RUN:
+        log.info("short links: %d new; looking up %d now, the rest next run", len(todo), MAX_SHORT_LINKS_PER_RUN)
+    found: dict[str, tuple[int, str | None]] = {}
+    for url in todo[:MAX_SHORT_LINKS_PER_RUN]:
+        try:
+            found[url] = resolver.redirect_target(url)  # type: ignore[index]
+        except FetchError as exc:
+            log.info("  short link %s not looked up (%s)", url, exc)
+            if isinstance(exc, (RobotsDisallowed, HostDown)):
+                break  # the host is off limits or down for this run; don't try the rest
+        except Exception:  # one odd link must never stop the run
+            log.exception("short link %s crashed", url)
+    to_boards = sum(1 for _, t in found.values() if parse_board_url(t) is not None)
+    summary.short_links_looked_up += len(found)
+    summary.short_links_to_boards += to_boards
+    return found
+
+
+def remember_short_link(status: int, target: str | None) -> bool:
+    """Keep the answer for good only when it is one: a redirect, or the link is gone (404 / 410).
+    Anything else (a 403 bot check, an odd 200 page) is tried again next run."""
+    return target is not None or status in (404, 410)
+
+
+def _with_resolved_links(jobs: Iterable[NormalizedJob], targets: dict[str, str | None]) -> list[NormalizedJob]:
+    """The jobs with each short apply link replaced by where it points (when that's known)."""
+    return [replace(j, apply_url=targets[j.apply_url]) if targets.get(j.apply_url or "") else j for j in jobs]
+
+
 def _harvest(
     conn: sqlite3.Connection,
     summary: RunSummary,
@@ -303,10 +355,13 @@ def dry_run(
     collect_fn: CollectFn = collect,
     indeed_fn: IndeedFn | None = None,
     sources: Collection[str] = ALL_SOURCES,
+    known_short_links: dict[str, str | None] | None = None,
 ) -> RunSummary:
     """Collect without touching the database, and work out stage counts from this run's jobs alone
-    (no history, so nothing is linked to past records). Boards found in Indeed links are listed in
-    `boards_added` but not fetched."""
+    (no history, so nothing is linked to past records). Short links already in
+    `known_short_links` (read from the DB by the caller) are reused; others are looked up (up to
+    MAX_SHORT_LINKS_PER_RUN, not stored). Boards found in Indeed links are listed in `boards_added`
+    but not fetched."""
     _check_sources(sources)
     summary = RunSummary(run_id=None, status="ok")
     collected: list[tuple[NormalizedJob, str | None]] = []
@@ -336,10 +391,14 @@ def dry_run(
         if not result.jobs and (result.errors or result.searches_run == 0):
             summary.failed_checks += 1
         summary.jobs_found += len(result.jobs)
-        collected.extend((j, None) for j in result.jobs)
+        # Short links are looked up here too (nothing is stored), so the preview matches a real run.
+        known_links = known_short_links or {}
+        looked_up = _resolve_short_links(summary, result.jobs, fetcher, known_links)
+        indeed_jobs = _with_resolved_links(result.jobs, {**known_links, **{u: t for u, (_, t) in looked_up.items()}})
+        collected.extend((j, None) for j in indeed_jobs)
         known = {(c["ats"], c["slug"].lower()) for c in companies}
         summary.boards_added = [
-            f"{ats}/{slug}" for (ats, slug) in boards_in(result.jobs) if (ats, slug.lower()) not in known and ats in sources
+            f"{ats}/{slug}" for (ats, slug) in boards_in(indeed_jobs) if (ats, slug.lower()) not in known and ats in sources
         ]
     summary.stages = stage_counts_in_memory(collected)
     summary.status = summary.finish_status()

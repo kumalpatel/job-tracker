@@ -127,7 +127,7 @@ def test_filters_are_stored_and_nothing_is_deleted(conn):
     assert rows["3"]["excluded_reason"] is None and rows["3"]["role_family"] == "data"
     assert rows["4"]["excluded_reason"].startswith("not in Phoenix metro")
     assert rows["5"]["excluded_reason"] == "not full-time (contract)"
-    assert rows["6"]["excluded_reason"] == "not a software or data role"
+    assert rows["6"]["excluded_reason"] == "not a tech role we track"
     assert rows["7"]["excluded_reason"] is None
     assert json.loads(rows["7"]["flags"]) == ["You have 6+ years of experience with Go"]
     [stage] = summary.stages
@@ -212,20 +212,150 @@ def test_closed_job_seen_again_reopens(conn):
     assert row["listing_closed_at"] is None and row["missed_runs"] == 0
 
 
-def test_indeed_job_closes_after_five_missed_runs(conn):
+def test_indeed_job_never_closes_by_missed_runs(conn):
     clock = Clock()
     _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1")])
-    _runs(conn, clock, 4, [], indeed_jobs=[job("indeed", "k2")])
+    _runs(conn, clock, 20, [], indeed_jobs=[job("indeed", "k2")])  # 20 days, all searches fine
+    row = _row(conn, "indeed", "k1")
+    assert row["listing_closed_at"] is None and row["missed_runs"] == 0
+
+
+def test_indeed_job_closes_once_its_posting_is_30_days_old(conn):
+    clock = Clock()  # starts 2026-12-01
+    posted = "2026-11-03T00:00:00+00:00"
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at=posted)])  # 29 days old
+    assert _row(conn, "indeed", "k1")["listing_closed_at"] is None
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at=posted)])  # 30 days, seen again
+    row = _row(conn, "indeed", "k1")
+    assert (row["listing_closed_at"], row["closed_reason"]) == (clock(), "too_old")
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at=posted)])
+    assert _row(conn, "indeed", "k1")["listing_closed_at"] is not None  # seeing it again doesn't reopen it
+
+
+def test_indeed_age_falls_back_to_first_seen(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1")])
+    _runs(conn, clock, 29, [], indeed_jobs=[job("indeed", "k2")])
     assert _row(conn, "indeed", "k1")["listing_closed_at"] is None
     _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k2")])
-    assert _row(conn, "indeed", "k1")["listing_closed_at"] is not None
+    assert _row(conn, "indeed", "k1")["closed_reason"] == "too_old"
 
 
-def test_indeed_returning_nothing_at_all_counts_as_not_checked(conn):
+def _indeed_copy(n=1):
+    return job("indeed", f"k{n}", apply_url=f"https://boards.greenhouse.io/acme/jobs/{n}")
+
+
+def test_indeed_copy_closes_with_its_ats_copy_and_reopens_with_it(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [job("greenhouse", 1)], indeed_jobs=[_indeed_copy()])
+    _runs(conn, clock, 3, [], indeed_jobs=[_indeed_copy()])  # gone from the board, still on Indeed
+    board, indeed = _row(conn, "greenhouse", 1), _row(conn, "indeed", "k1")
+    assert board["closed_reason"] == "missed_runs"
+    assert (indeed["listing_closed_at"], indeed["closed_reason"]) == (board["listing_closed_at"], "ats_closed")
+    assert indeed["duplicate_of"] == board["id"]
+    _runs(conn, clock, 1, [job("greenhouse", 1)], indeed_jobs=[_indeed_copy()])
+    board, indeed = _row(conn, "greenhouse", 1), _row(conn, "indeed", "k1")
+    assert board["listing_closed_at"] is None and indeed["listing_closed_at"] is None
+    assert indeed["duplicate_of"] == board["id"]
+
+
+def test_indeed_copy_closes_with_its_ats_copy_by_title_match_too(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [job("greenhouse", 1)], indeed_jobs=[job("indeed", "k1")])  # same company, title, place
+    assert _row(conn, "indeed", "k1")["duplicate_of"] == _row(conn, "greenhouse", 1)["id"]
+    _runs(conn, clock, 3, [], indeed_jobs=[job("indeed", "k1")])
+    assert _row(conn, "indeed", "k1")["closed_reason"] == "ats_closed"
+
+
+def test_indeed_posting_found_after_the_ats_copy_closed_stays_open(conn):
+    """A new Indeed posting of a job whose board listing already closed is a repost, not a copy of
+    the closed listing; it isn't closed on arrival."""
+    clock = Clock()
+    _runs(conn, clock, 1, [job("greenhouse", 1)])
+    with conn:
+        conn.execute("UPDATE jobs SET status = 'applied'")
+    _runs(conn, clock, 3, [])
+    assert _row(conn, "greenhouse", 1)["listing_closed_at"] is not None
+    _runs(conn, clock, 1, [], indeed_jobs=[_indeed_copy()])
+    indeed = _row(conn, "indeed", "k1")
+    assert indeed["listing_closed_at"] is None
+    assert indeed["repost_of"] == _row(conn, "greenhouse", 1)["id"]
+
+
+def test_ats_closed_indeed_job_stays_closed_when_the_link_goes_away(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [job("greenhouse", 1)], indeed_jobs=[_indeed_copy()])
+    _runs(conn, clock, 3, [], indeed_jobs=[_indeed_copy()])
+    assert _row(conn, "indeed", "k1")["closed_reason"] == "ats_closed"
+    with conn:  # the board copy changes title, so dedupe stops linking the two by title
+        conn.execute("UPDATE jobs SET title = 'Office Manager' WHERE source = 'greenhouse'")
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1")])  # its apply link no longer names the board job
+    row = _row(conn, "indeed", "k1")
+    assert row["duplicate_of"] is None
+    assert (row["closed_reason"], row["listing_closed_at"] is not None) == ("ats_closed", True)
+
+
+def test_ats_closed_job_that_gets_old_keeps_its_close_date(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [job("greenhouse", 1)], indeed_jobs=[_indeed_copy()])
+    _runs(conn, clock, 3, [], indeed_jobs=[_indeed_copy()])
+    closed_at = _row(conn, "indeed", "k1")["listing_closed_at"]
+    _runs(conn, clock, 30, [], indeed_jobs=[_indeed_copy()])
+    row = _row(conn, "indeed", "k1")
+    assert (row["closed_reason"], row["listing_closed_at"]) == ("too_old", closed_at)
+
+
+def test_newer_posted_date_reopens_a_too_old_indeed_job(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at="2026-10-01T00:00:00+00:00")])
+    assert _row(conn, "indeed", "k1")["closed_reason"] == "too_old"
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at="2026-12-01T00:00:00+00:00")])  # reposted
+    row = _row(conn, "indeed", "k1")
+    assert row["listing_closed_at"] is None and row["closed_reason"] is None
+
+
+def test_unparsable_posted_date_falls_back_to_first_seen(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at="not a date")])
+    assert _row(conn, "indeed", "k1")["listing_closed_at"] is None
+
+
+def test_applied_indeed_copy_aging_out_keeps_the_ats_copy_hidden(conn):
+    """You applied through the Indeed copy; it ages out at 30 days while the board copy is still
+    up. The board copy is the same posting, not a repost, so it stays a hidden duplicate."""
+    clock = Clock()
+    _runs(conn, clock, 1, [], indeed_jobs=[_indeed_copy()])
+    with conn:
+        conn.execute("UPDATE jobs SET status = 'applied'")
+        conn.execute("INSERT INTO status_history (job_id, status, changed_at) SELECT id, 'applied', ? FROM jobs", (clock(),))
+    _runs(conn, clock, 1, [job("greenhouse", 1)], indeed_jobs=[_indeed_copy()])
+    assert _row(conn, "greenhouse", 1)["duplicate_of"] == _row(conn, "indeed", "k1")["id"]
+    _runs(conn, clock, 30, [job("greenhouse", 1)], indeed_jobs=[_indeed_copy()])
+    indeed, board = _row(conn, "indeed", "k1"), _row(conn, "greenhouse", 1)
+    assert indeed["closed_reason"] == "too_old" and board["listing_closed_at"] is None
+    assert (board["duplicate_of"], board["repost_of"]) == (indeed["id"], None)
+    state = conn.execute("SELECT feed_state FROM job_feed_state WHERE id = ?", (board["id"],)).fetchone()[0]
+    assert state == "duplicate"
+
+
+def test_future_posted_date_still_ages_out_from_first_seen(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1", posted_at="2027-06-01T00:00:00+00:00")])
+    _runs(conn, clock, 30, [], indeed_jobs=[job("indeed", "k2")])
+    assert _row(conn, "indeed", "k1")["closed_reason"] == "too_old"
+
+
+def test_indeed_job_with_no_ats_copy_is_not_closed_by_the_ats_rule(conn):
+    clock = Clock()
+    _runs(conn, clock, 1, [job("greenhouse", 1, title="Data Analyst")], indeed_jobs=[job("indeed", "k1")])
+    _runs(conn, clock, 3, [], indeed_jobs=[job("indeed", "k1")])
+    assert _row(conn, "indeed", "k1")["listing_closed_at"] is None
+
+
+def test_indeed_returning_nothing_at_all_is_a_failed_check(conn):
     clock = Clock()
     _runs(conn, clock, 1, [], indeed_jobs=[job("indeed", "k1")])
     _runs(conn, clock, 6, [], indeed_jobs=[])  # blocked Indeed often looks like empty results
-    assert _row(conn, "indeed", "k1")["missed_runs"] == 0
     src = conn.execute("SELECT ok, error FROM run_sources WHERE source = 'indeed' ORDER BY id DESC").fetchone()
     assert src["ok"] == 0 and "0 jobs" in src["error"]
 
@@ -370,3 +500,127 @@ def test_cli_sources_option(tmp_path, companies_file):
     assert cli.parse_args(["--sources", "indeed,lever"]).sources == ["indeed", "lever"]
     with pytest.raises(SystemExit):
         cli.parse_args(["--sources", "linkedin"])
+
+
+# ---------------- Short links (grnh.se) ----------------
+
+
+class ShortLinkFetcher(FakeFetcher):
+    def __init__(self, redirects):
+        super().__init__()
+        self.redirects = redirects
+        self.looked_up: list[str] = []
+
+    def redirect_target(self, url):
+        self.looked_up.append(url)
+        value = self.redirects[url]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def test_short_link_is_followed_to_its_board_harvested_and_matched_exactly(conn):
+    lever_like = job("greenhouse", "77", company="Globex", title="Data Analyst")
+    indeed_job = job("indeed", "k1", company="Globex", title="Data Analyst", apply_url="https://grnh.se/abc1us")
+    fetcher = ShortLinkFetcher({"https://grnh.se/abc1us": (301, "https://job-boards.greenhouse.io/globex/jobs/77?gh_src=abc1us")})
+    summary = run_feed(
+        conn, fetcher, collect_fn=boards({("greenhouse", "globex"): [lever_like]}), indeed_fn=indeed_of([indeed_job])
+    )
+    assert summary.boards_added == ["greenhouse/globex"]
+    assert (summary.short_links_looked_up, summary.short_links_to_boards) == (1, 1)
+    stored = conn.execute("SELECT * FROM short_links").fetchone()
+    assert (stored["url"], stored["http_status"]) == ("https://grnh.se/abc1us", 301)
+    indeed_row = _row(conn, "indeed", "k1")
+    assert indeed_row["apply_url"] == "https://grnh.se/abc1us"  # the stored link is untouched
+    assert indeed_row["duplicate_of"] == _row(conn, "greenhouse", "77")["id"]
+
+
+def test_short_link_is_looked_up_once_and_remembered(conn):
+    clock = Clock()
+    indeed_job = job("indeed", "k1", apply_url="https://grnh.se/abc1us")
+    fetcher = ShortLinkFetcher({"https://grnh.se/abc1us": (301, "https://boards.greenhouse.io/acme/jobs/1")})
+    for _ in range(3):
+        clock.advance(days=1)
+        run_feed(conn, fetcher, collect_fn=boards({("greenhouse", "acme"): [job("greenhouse", 1)]}),
+                 indeed_fn=indeed_of([indeed_job]), now=clock)
+    assert fetcher.looked_up == ["https://grnh.se/abc1us"]
+    # Later runs still match it to the board copy through the remembered target.
+    assert _row(conn, "indeed", "k1")["duplicate_of"] == _row(conn, "greenhouse", 1)["id"]
+
+
+def test_failed_short_link_lookup_is_retried_next_run(conn):
+    clock = Clock()
+    indeed_job = job("indeed", "k1", apply_url="https://grnh.se/abc1us")
+    fetcher = ShortLinkFetcher({"https://grnh.se/abc1us": FetchError("network error", url="u")})
+    _runs_with(conn, clock, fetcher, [indeed_job])
+    assert conn.execute("SELECT COUNT(*) FROM short_links").fetchone()[0] == 0
+    fetcher.redirects["https://grnh.se/abc1us"] = (301, "https://acme.example/careers?gh_jid=1")
+    _runs_with(conn, clock, fetcher, [indeed_job])
+    assert fetcher.looked_up == ["https://grnh.se/abc1us"] * 2
+    # A company careers page names no board: remembered, nothing harvested.
+    assert conn.execute("SELECT target FROM short_links").fetchone()[0] == "https://acme.example/careers?gh_jid=1"
+    assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 1
+
+
+def test_short_links_are_capped_per_run(conn, monkeypatch):
+    import job_tracker.feed as feed
+
+    monkeypatch.setattr(feed, "MAX_SHORT_LINKS_PER_RUN", 2)
+    urls = [f"https://grnh.se/l{i}us" for i in range(5)]
+    jobs = [job("indeed", f"k{i}", apply_url=u) for i, u in enumerate(urls)]
+    fetcher = ShortLinkFetcher({u: (404, None) for u in urls})
+    clock = Clock()
+    _runs_with(conn, clock, fetcher, jobs)
+    assert len(fetcher.looked_up) == 2
+    _runs_with(conn, clock, fetcher, jobs)
+    assert len(fetcher.looked_up) == 4 and len(set(fetcher.looked_up)) == 4
+
+
+def test_short_link_host_off_limits_stops_the_lookups_for_the_run(conn):
+    from job_tracker.fetch import RobotsDisallowed
+
+    urls = [f"https://grnh.se/l{i}us" for i in range(3)]
+    fetcher = ShortLinkFetcher({u: RobotsDisallowed("no", url=u) for u in urls})
+    _runs_with(conn, Clock(), fetcher, [job("indeed", f"k{i}", apply_url=u) for i, u in enumerate(urls)])
+    assert len(fetcher.looked_up) == 1
+
+
+def test_a_fetcher_without_redirect_support_skips_short_links(conn):
+    summary = run_feed(conn, FakeFetcher(), collect_fn=boards({}),
+                       indeed_fn=indeed_of([job("indeed", "k1", apply_url="https://grnh.se/abc1us")]))
+    assert summary.short_links_looked_up == 0 and summary.status == "ok"
+
+
+def test_dry_run_looks_up_short_links_without_storing(conn):
+    fetcher = ShortLinkFetcher({"https://grnh.se/abc1us": (301, "https://boards.greenhouse.io/newco/jobs/5")})
+    summary = dry_run([], fetcher, collect_fn=boards({}),
+                      indeed_fn=indeed_of([job("indeed", "k1", company="NewCo", apply_url="https://grnh.se/abc1us")]))
+    assert summary.boards_added == ["greenhouse/newco"]
+    assert summary.short_links_looked_up == 1
+
+
+def _runs_with(conn, clock, fetcher, indeed_jobs):
+    clock.advance(days=1)
+    return run_feed(conn, fetcher, collect_fn=boards({}), indeed_fn=indeed_of(indeed_jobs), now=clock)
+
+
+def test_blocked_short_link_answer_is_not_remembered(conn):
+    clock = Clock()
+    indeed_job = job("indeed", "k1", apply_url="https://grnh.se/abc1us")
+    fetcher = ShortLinkFetcher({"https://grnh.se/abc1us": (403, None)})
+    _runs_with(conn, clock, fetcher, [indeed_job])
+    assert conn.execute("SELECT COUNT(*) FROM short_links").fetchone()[0] == 0
+    fetcher.redirects["https://grnh.se/abc1us"] = (404, None)
+    _runs_with(conn, clock, fetcher, [indeed_job])
+    _runs_with(conn, clock, fetcher, [indeed_job])
+    assert len(fetcher.looked_up) == 2  # the 404 is kept, so the third run doesn't ask again
+
+
+def test_cli_dry_run_reuses_short_links_a_real_run_stored(tmp_path):
+    path = tmp_path / "cli.db"
+    conn = db.connect(path)
+    db.save_short_link(conn, "https://grnh.se/abc1us", "https://boards.greenhouse.io/newco/jobs/5", http_status=301)
+    conn.close()
+    assert cli._stored_short_links(path) == {"https://grnh.se/abc1us": "https://boards.greenhouse.io/newco/jobs/5"}
+    assert cli._stored_short_links(tmp_path / "missing.db") == {}
+    assert not (tmp_path / "missing.db").exists()
