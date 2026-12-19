@@ -1,0 +1,443 @@
+"use client"
+
+/**
+ * The lifecycle store, mounted once in the app layout so every page shares it. It starts from what
+ * lib/data.ts returned and keeps your actions for this session.
+ *
+ * Every action returns an Action that says what happened AND where the job went ("Saved · moved
+ * to To apply"). The latest one is the toast, and each moved job is flagged in `recent` for a few
+ * seconds so its new home can highlight it.
+ *
+ * Also here: the "Did you apply?" check-in (markOpened → checkIn → answerCheckIn), and the aging
+ * rule and score cutoff, editable live from Settings.
+ *
+ * SQLITE STEP: actions change only this session's state today (a reload resets them; opened
+ * postings are kept in localStorage). When the database lands, `commit()` below is the one place
+ * that also sends the change to a server action.
+ */
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
+
+import { relativeDay as relativeDayOf } from "@/lib/format"
+import {
+  ageBucket,
+  ageNote as ageNoteOf,
+  applyBlocked,
+  awaitsAnswer,
+  buildLists,
+  clampAging,
+  clampCutoff,
+  countsOf,
+  PLACE,
+  saveBlocked,
+  searchJobs,
+  STATUS_LABEL,
+  wording,
+  type AgeBucket,
+  type Counts,
+  type Lists,
+} from "@/lib/lifecycle"
+import type { AgingRule, Job, RunInfo, Status } from "@/lib/types"
+
+type JobState = Pick<Job, "status" | "history" | "closedReason">
+
+export type ActionKind = "save" | "skip" | "markApplied" | "checkIn" | "move" | "undo" | "opened" | "notYet" | "blocked"
+
+export type Action = {
+  /** Unique per action; use as a React key so a new action restarts the toast. */
+  id: number
+  kind: ActionKind
+  jobId: string
+  from: Status
+  to: Status
+  /** What happened: "Saved", "Skipped", "Marked as applied", "Undone". */
+  headline: string
+  /** Where it went: "moved to To apply", "hidden from New matches", "back in New matches". */
+  where: string
+  /** Which job: "Data Analyst at Arroyo Health". */
+  detail: string
+  /** False for undo confirmations, "opened", "not yet" and blocked actions. */
+  undoable: boolean
+}
+
+export type Opened = {
+  /** ISO date the posting was opened. */
+  date: string
+  /** null until answered; "notYet" after "Not yet" (the reminder stays until applied or skipped). */
+  answer: "notYet" | null
+}
+
+/** `openedBefore` is set only when the action removed the job's opened-posting entry, so Undo can put it back. */
+type Snapshot = { action: Action; before: JobState; openedBefore: Opened | undefined; undone: boolean }
+
+export type Lifecycle = {
+  today: string
+  lastRun: RunInfo
+  jobs: Job[]
+  get: (id: string | null | undefined) => Job | undefined
+  lists: Lists
+  counts: Counts
+
+  save: (id: string) => Action
+  skip: (id: string) => Action
+  markApplied: (id: string) => Action
+  /** Any move along the lifecycle, including back (e.g. Applied → To apply). */
+  moveTo: (id: string, to: Status, opts?: { reason?: string }) => Action
+  /** Undo one action (default: the latest undoable one). Returns the "Undone" action, or null. */
+  undo: (actionId?: number) => Action | null
+  toast: Action | null
+  dismissToast: () => void
+  /** Jobs that moved in the last few seconds, by job id. */
+  recent: Record<string, Action>
+
+  /** Call when the user opens a posting. The check-in appears when they come back. */
+  markOpened: (id: string) => Action
+  opened: (id: string) => Opened | undefined
+  /** The job to ask "Did you apply?" about right now, or null. */
+  checkIn: Job | null
+  /** True when the question should take focus (you just came back from the posting, or asked for it). */
+  checkInFocus: boolean
+  /** Yes → Applied, dated today (undoable). No → stays where it is; the reminder stays. */
+  answerCheckIn: (id: string, applied: boolean) => Action
+  requestCheckIn: (id: string) => void
+  dismissCheckIn: () => void
+
+  aging: AgingRule
+  setAging: (rule: Partial<AgingRule>) => void
+  cutoff: number
+  setCutoff: (score: number) => void
+  bucketOf: (j: Pick<Job, "foundOn">) => AgeBucket
+  /** "Found 5 days ago · moved to Older". */
+  ageNote: (j: Pick<Job, "foundOn">) => string
+  /** "today", "yesterday", "3 days ago", "Oct 6". */
+  relativeDay: (iso: string) => string
+  search: (query: string) => Job[]
+}
+
+const Ctx = createContext<Lifecycle | null>(null)
+
+const RECENT_MS = 5000
+const OPENED_KEY = "job-tracker:opened"
+
+export function LifecycleProvider({
+  children,
+  jobs: initialJobs,
+  today,
+  lastRun,
+  aging: initialAging,
+  cutoff: initialCutoff,
+  persist = true,
+}: {
+  children: React.ReactNode
+  jobs: Job[]
+  today: string
+  lastRun: RunInfo
+  aging: AgingRule
+  cutoff: number
+  /** Keep opened postings in localStorage. Off for sandboxes like /styleguide. */
+  persist?: boolean
+}) {
+  const base = useMemo(() => new Map(initialJobs.map((j) => [j.id, j])), [initialJobs])
+  const [state, setState] = useState<Record<string, JobState>>(() =>
+    Object.fromEntries(initialJobs.map((j) => [j.id, { status: j.status, history: j.history, closedReason: j.closedReason }])),
+  )
+  const [log, setLog] = useState<Snapshot[]>([])
+  const [toast, setToast] = useState<Action | null>(null)
+  const [recent, setRecent] = useState<Record<string, Action>>({})
+  const [openedMap, setOpenedMap] = useState<Record<string, Opened>>({})
+  /** The job to ask about, and whether to move focus to the question (only on returning to the tab). */
+  const [checkInState, setCheckInState] = useState<{ id: string; focus: boolean } | null>(null)
+  const checkInId = checkInState?.id ?? null
+  const setCheckInId = useCallback((id: string | null, focus = false) => setCheckInState(id ? { id, focus } : null), [])
+  const [aging, setAgingState] = useState<AgingRule>(initialAging)
+  const [cutoff, setCutoffState] = useState(initialCutoff)
+
+  const nextId = useRef(1)
+  const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  /** The posting the user just left to look at; asked about when the window regains focus. */
+  const awaiting = useRef<string | null>(null)
+  // Mirrors of state, so the action callbacks can return their result synchronously.
+  const stateRef = useRef(state)
+  const logRef = useRef(log)
+  const openedRef = useRef(openedMap)
+
+  useEffect(() => {
+    const t = timers.current
+    return () => t.forEach(clearTimeout)
+  }, [])
+
+  const writeOpened = useCallback((next: Record<string, Opened>) => {
+    openedRef.current = next
+    setOpenedMap(next)
+    if (!persist) return
+    try {
+      localStorage.setItem(OPENED_KEY, JSON.stringify(next))
+    } catch {
+      // Private mode or storage full: the check-in still works for this visit.
+    }
+  }, [persist])
+
+  // Next visit: restore opened postings and ask about the most recent unanswered one.
+  useEffect(() => {
+    if (!persist) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(localStorage.getItem(OPENED_KEY) ?? "{}")
+    } catch {
+      return
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
+    const isOpened = (o: unknown): o is Opened =>
+      !!o && typeof o === "object" && typeof (o as Opened).date === "string" && ((o as Opened).answer === null || (o as Opened).answer === "notYet")
+    const valid = Object.fromEntries(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, Opened] =>
+          base.has(entry[0]) && !base.get(entry[0])?.repostOf && isOpened(entry[1]) && awaitsAnswer(stateRef.current[entry[0]]?.status),
+      ),
+    )
+    openedRef.current = valid
+    // Reading localStorage has to wait until after hydration.
+    setOpenedMap(valid)
+    const unanswered = Object.entries(valid)
+      .filter(([, o]) => o.answer === null)
+      .sort(([, a], [, b]) => b.date.localeCompare(a.date))
+    if (unanswered.length) setCheckInId(unanswered[0][0])
+  }, [base, setCheckInId, persist])
+
+  // Coming back from the company's site: ask about the posting just opened.
+  useEffect(() => {
+    const onReturn = () => {
+      if (document.visibilityState !== "visible" || !awaiting.current) return
+      const id = awaiting.current
+      awaiting.current = null
+      if (awaitsAnswer(stateRef.current[id]?.status)) {
+        // The "we'll ask when you come back" toast has done its job; don't show both at once.
+        setToast((t) => (t?.kind === "opened" ? null : t))
+        setCheckInId(id, true)
+      }
+    }
+    window.addEventListener("focus", onReturn)
+    document.addEventListener("visibilitychange", onReturn)
+    return () => {
+      window.removeEventListener("focus", onReturn)
+      document.removeEventListener("visibilitychange", onReturn)
+    }
+  }, [setCheckInId])
+
+  const flagRecent = useCallback((a: Action) => {
+    setRecent((r) => ({ ...r, [a.jobId]: a }))
+    const old = timers.current.get(a.jobId)
+    if (old) clearTimeout(old)
+    timers.current.set(
+      a.jobId,
+      setTimeout(() => {
+        setRecent((r) => {
+          if (r[a.jobId]?.id !== a.id) return r
+          const next = { ...r }
+          delete next[a.jobId]
+          return next
+        })
+        timers.current.delete(a.jobId)
+      }, RECENT_MS),
+    )
+  }, [])
+
+  const detailOf = useCallback(
+    (id: string) => {
+      const j = base.get(id)
+      return j ? `${j.title} at ${j.company}` : id
+    },
+    [base],
+  )
+
+  /** An action that changes nothing (blocked, opened, not yet): just a message. */
+  const note = useCallback(
+    (id: string, kind: ActionKind, headline: string, where: string): Action => {
+      const status = stateRef.current[id]?.status ?? "new"
+      const a: Action = { id: nextId.current++, kind, jobId: id, from: status, to: status, headline, where, detail: detailOf(id), undoable: false }
+      setToast(a)
+      return a
+    },
+    [detailOf],
+  )
+
+  /** Puts a new state and log in place. SQLITE STEP: also send the change to the database here. */
+  const commit = useCallback((nextState: Record<string, JobState>, nextLog: Snapshot[]) => {
+    stateRef.current = nextState
+    logRef.current = nextLog
+    setState(nextState)
+    setLog(nextLog)
+  }, [])
+
+  const apply = useCallback(
+    (id: string, to: Status, kind: ActionKind, reason?: string): Action => {
+      const before = stateRef.current[id]
+      if (!before) return note(id, "blocked", "Not found", "this job isn't in the list")
+      const from = before.status
+      if (from === to) return note(id, "blocked", `Already ${STATUS_LABEL[to]}`, `it's in ${PLACE[to]}`)
+      const { headline, where } = wording(to, from)
+      const a: Action = { id: nextId.current++, kind, jobId: id, from, to, headline, where, detail: detailOf(id), undoable: true }
+      const after: JobState = {
+        status: to,
+        history: [...before.history, { status: to, date: today }],
+        closedReason: to === "closed" ? (reason ?? "Closed by you") : undefined,
+      }
+      const existing = openedRef.current[id]
+      // Applied, skipped or closed: nothing left to ask about.
+      const openedBefore = existing && !awaitsAnswer(to) ? existing : undefined
+      if (openedBefore) {
+        const next = { ...openedRef.current }
+        delete next[id]
+        writeOpened(next)
+        if (awaiting.current === id) awaiting.current = null
+      }
+      commit({ ...stateRef.current, [id]: after }, [...logRef.current, { action: a, before, openedBefore, undone: false }])
+      setCheckInState((c) => (c?.id === id ? null : c))
+      setToast(a)
+      flagRecent(a)
+      return a
+    },
+    [note, detailOf, flagRecent, writeOpened, commit, today],
+  )
+
+  const current = useCallback((id: string) => {
+    const j = base.get(id)
+    const s = stateRef.current[id]
+    return j && s ? { ...j, ...s } : undefined
+  }, [base])
+
+  const save = useCallback(
+    (id: string) => {
+      const j = current(id)
+      const blocked = j && saveBlocked(j)
+      return blocked ? note(id, "blocked", blocked.headline, blocked.where) : apply(id, "saved", "save")
+    },
+    [apply, current, note],
+  )
+
+  const skip = useCallback((id: string) => apply(id, "skipped", "skip"), [apply])
+
+  const markApplied = useCallback(
+    (id: string, kind: ActionKind = "markApplied") => {
+      const j = current(id)
+      const blocked = j && applyBlocked(j)
+      return blocked ? note(id, "blocked", blocked.headline, blocked.where) : apply(id, "applied", kind)
+    },
+    [apply, current, note],
+  )
+
+  const moveTo = useCallback((id: string, to: Status, opts?: { reason?: string }) => apply(id, to, "move", opts?.reason), [apply])
+
+  const undo = useCallback(
+    (actionId?: number): Action | null => {
+      const entries = logRef.current
+      const idx = actionId === undefined ? entries.findLastIndex((e) => !e.undone) : entries.findIndex((e) => e.action.id === actionId && !e.undone)
+      if (idx < 0) return null
+      const target = entries[idx]
+      const { jobId } = target.action
+      // Undoing an action also undoes anything done to the same job after it.
+      const later = (e: Snapshot, i: number) => i >= idx && e.action.jobId === jobId && !e.undone
+      const openedBefore = entries.find((e, i) => later(e, i) && e.openedBefore)?.openedBefore
+      const nextLog = entries.map((e, i) => (later(e, i) ? { ...e, undone: true } : e))
+      if (openedBefore) writeOpened({ ...openedRef.current, [jobId]: openedBefore })
+      const restored = target.before
+      const a: Action = {
+        id: nextId.current++,
+        kind: "undo",
+        jobId,
+        from: stateRef.current[jobId].status,
+        to: restored.status,
+        headline: "Undone",
+        where: `back in ${PLACE[restored.status]}`,
+        detail: detailOf(jobId),
+        undoable: false,
+      }
+      commit({ ...stateRef.current, [jobId]: restored }, nextLog)
+      setToast(a)
+      flagRecent(a)
+      return a
+    },
+    [detailOf, flagRecent, writeOpened, commit],
+  )
+
+  const markOpened = useCallback(
+    (id: string) => {
+      const s = stateRef.current[id]
+      if (s && awaitsAnswer(s.status) && !base.get(id)?.repostOf) {
+        writeOpened({ ...openedRef.current, [id]: { date: today, answer: null } })
+        awaiting.current = id
+        return note(id, "opened", "Opened the posting", "when you come back, we'll ask if you applied")
+      }
+      return note(id, "opened", "Opened the posting", `it's in ${PLACE[s?.status ?? "new"]}`)
+    },
+    [base, note, writeOpened, today],
+  )
+
+  const answerCheckIn = useCallback(
+    (id: string, applied: boolean) => {
+      setCheckInId(null)
+      if (applied) return markApplied(id, "checkIn")
+      const o = openedRef.current[id]
+      if (o) writeOpened({ ...openedRef.current, [id]: { ...o, answer: "notYet" } })
+      const status = stateRef.current[id]?.status ?? "new"
+      return note(id, "notYet", "Not applied yet", `still in ${PLACE[status]}, marked “Opened, not marked applied”`)
+    },
+    [markApplied, note, writeOpened, setCheckInId],
+  )
+
+  const setAging = useCallback((rule: Partial<AgingRule>) => setAgingState((r) => clampAging(rule, r)), [])
+  const setCutoff = useCallback((score: number) => setCutoffState(clampCutoff(score)), [])
+  const dismissToast = useCallback(() => setToast(null), [])
+  const requestCheckIn = useCallback((id: string) => setCheckInId(id, true), [setCheckInId])
+  const dismissCheckIn = useCallback(() => setCheckInId(null), [setCheckInId])
+
+  const value = useMemo<Lifecycle>(() => {
+    // A job's "next step" belongs to the status it was written for; drop it once the job moves.
+    const jobs: Job[] = initialJobs.map((j) => ({ ...j, ...state[j.id], next: state[j.id].status === j.status ? j.next : undefined }))
+    const byId = new Map(jobs.map((j) => [j.id, j]))
+    const recency = new Map(log.flatMap((e, i) => (e.undone ? [] : [[e.action.jobId, i] as const])))
+    const lists = buildLists(jobs, { aging, cutoff, today, opened: openedMap, recency })
+    const checkIn = checkInId ? byId.get(checkInId) : undefined
+    return {
+      today,
+      lastRun,
+      jobs,
+      get: (id) => (id ? byId.get(id) : undefined),
+      lists,
+      counts: countsOf(jobs, lists),
+      save,
+      skip,
+      markApplied: (id) => markApplied(id),
+      moveTo,
+      undo,
+      toast,
+      dismissToast,
+      recent,
+      markOpened,
+      opened: (id) => openedMap[id],
+      checkIn: checkIn && awaitsAnswer(checkIn.status) ? checkIn : null,
+      checkInFocus: !!checkInState?.focus,
+      answerCheckIn,
+      requestCheckIn,
+      dismissCheckIn,
+      aging,
+      setAging,
+      cutoff,
+      setCutoff,
+      bucketOf: (j) => ageBucket(j.foundOn, aging, today),
+      ageNote: (j) => ageNoteOf(j.foundOn, aging, today),
+      relativeDay: (iso) => relativeDayOf(iso, today),
+      search: (query) => searchJobs(jobs, query),
+    }
+  }, [
+    initialJobs, state, log, aging, cutoff, today, lastRun, openedMap, checkInId, checkInState, save, skip, markApplied, moveTo, undo, toast,
+    dismissToast, recent, markOpened, answerCheckIn, requestCheckIn, dismissCheckIn, setAging, setCutoff,
+  ])
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+}
+
+export function useLifecycle(): Lifecycle {
+  const v = useContext(Ctx)
+  if (!v) throw new Error("useLifecycle must be used inside <LifecycleProvider> (mounted in app/(app)/layout.tsx)")
+  return v
+}

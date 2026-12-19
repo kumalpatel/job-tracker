@@ -1,0 +1,112 @@
+/** Page and section frames: the big heading, the rounded block, "Show all" links and empty states. */
+import { ArrowRight } from "lucide-react"
+import Link from "next/link"
+
+import { cn } from "@/lib/utils"
+
+import { focusRing, typeScale } from "./styles"
+
+/** Big, bold page heading. Normal text colour in light mode, the accent in dark mode. */
+export function PageHeader({
+  title,
+  children,
+  aside,
+  eyebrow,
+  className,
+}: {
+  title: string
+  children?: React.ReactNode
+  aside?: React.ReactNode
+  eyebrow?: React.ReactNode
+  /** Pass "pb-0" when the page already spaces its sections with a gap. */
+  className?: string
+}) {
+  return (
+    <header className={cn("flex flex-wrap items-end justify-between gap-4 pb-6 md:pb-8", className)}>
+      <div className="min-w-0">
+        {eyebrow && <p className="mb-1 text-sm text-muted-foreground">{eyebrow}</p>}
+        <h1 tabIndex={-1} className={cn(typeScale.pageHeading, "outline-none")}>
+          {title}
+        </h1>
+        {children && <div className={cn("mt-2 max-w-3xl", typeScale.lead)}>{children}</div>}
+      </div>
+      {aside}
+    </header>
+  )
+}
+
+/** A rounded card with a heading row: title, a plain-words note, and one "see all" link. */
+export function Block({
+  id,
+  title,
+  note,
+  more,
+  children,
+  className,
+}: {
+  id: string
+  title: string
+  note?: React.ReactNode
+  more?: { label: string; href: string }
+  children: React.ReactNode
+  className?: string
+}) {
+  return (
+    <section aria-labelledby={id} className={cn("flex min-w-0 flex-col rounded-3xl border bg-card", className)}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-5 pt-5 pb-3 md:px-6">
+        <div className="min-w-0">
+          <h2 id={id} tabIndex={-1} className={cn(typeScale.blockTitle, "outline-none")}>
+            {title}
+          </h2>
+          {note && <p className="text-sm text-muted-foreground">{note}</p>}
+        </div>
+        {more && <MoreLink {...more} />}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+export function MoreLink({ label, href, className }: { label: string; href: string; className?: string }) {
+  return (
+    <Link
+      href={href}
+      className={cn("group inline-flex shrink-0 items-center gap-1 rounded-md text-sm font-semibold text-brand hover:underline", focusRing, className)}
+    >
+      {label}
+      <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none" aria-hidden />
+    </Link>
+  )
+}
+
+export function Empty({ icon: Icon, title, children }: { icon: React.ElementType; title: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+      <span className="grid size-11 place-items-center rounded-2xl bg-muted text-muted-foreground">
+        <Icon className="size-5" aria-hidden />
+      </span>
+      <p className="font-bold">{title}</p>
+      {children && <div className="max-w-sm text-sm text-muted-foreground">{children}</div>}
+    </div>
+  )
+}
+
+/**
+ * After a row leaves its list (Save, Skip, Mark as applied), its button is gone and focus would
+ * drop to the page. Call with the row that's leaving: focus moves to the row that takes its place,
+ * or to the section heading, or to the page heading.
+ */
+export function keepFocusAfter(row: Element | null | undefined) {
+  const list = row?.parentElement
+  if (!row || !list) return
+  const index = Array.from(list.children).indexOf(row)
+  const section = row.closest("section")
+  requestAnimationFrame(() => {
+    const active = document.activeElement
+    if (active && active !== document.body && document.contains(active)) return
+    const rows = Array.from(list.isConnected ? list.children : [])
+    const next = rows[Math.min(index, rows.length - 1)]?.querySelector<HTMLElement>("a[href], button:not([disabled])")
+    const fallback = section?.isConnected ? section.querySelector<HTMLElement>("h2") : null
+    ;(next ?? fallback ?? document.querySelector<HTMLElement>("main h1"))?.focus({ preventScroll: false })
+  })
+}

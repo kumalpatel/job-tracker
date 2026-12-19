@@ -1,0 +1,150 @@
+"use client"
+
+/**
+ * Top bar (1024px and up), bottom tab bar (below 1024px), the "Did you apply?" check-in and the
+ * action toast. Same on every page.
+ */
+import { Bookmark, ChartNoAxesGantt, House, Search, Settings, Sparkles, type LucideIcon } from "lucide-react"
+import Link from "next/link"
+import { usePathname } from "next/navigation"
+import { Suspense } from "react"
+
+import { ThemeToggle } from "@/components/theme-toggle"
+import { Button } from "@/components/ui/button"
+import { Kbd } from "@/components/ui/kbd"
+import { homeOf, isCurrentPage, ROUTES } from "@/lib/routes"
+import { cn } from "@/lib/utils"
+
+import { ActionToast } from "./action-toast"
+import { CheckInPrompt } from "./check-in"
+import { useLifecycle } from "./lifecycle-provider"
+import { SearchProvider, useSearch } from "./search"
+import { StepMemoryProvider } from "./step-memory"
+import { focusRing, press, shell } from "./styles"
+
+export const NAV: { href: string; label: string; short: string; icon: LucideIcon }[] = [
+  { href: ROUTES.home, label: "Home", short: "Home", icon: House },
+  { href: ROUTES.newMatches, label: "New matches", short: "New", icon: Sparkles },
+  { href: ROUTES.toApply, label: "To apply", short: "To apply", icon: Bookmark },
+  { href: ROUTES.applications, label: "Applications", short: "Applications", icon: ChartNoAxesGantt },
+  { href: ROUTES.settings, label: "Settings", short: "Settings", icon: Settings },
+]
+
+export function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <StepMemoryProvider>
+      <SearchProvider>
+        <TopBar />
+        <div className={cn(shell, "empty:hidden")}>
+          <CheckInPrompt className="mt-4" />
+        </div>
+        <div className="flex flex-1 flex-col pb-24 lg:pb-0">{children}</div>
+        {/* Each piece that reads the URL sits in its own Suspense boundary, so the rest prerenders. */}
+        <Suspense fallback={<BottomTabs pathname={null} />}>
+          <WithPathname>{(p) => <BottomTabs pathname={p} />}</WithPathname>
+        </Suspense>
+        <Suspense>
+          <WithPathname>{(p) => <Toast pathname={p} />}</WithPathname>
+        </Suspense>
+      </SearchProvider>
+    </StepMemoryProvider>
+  )
+}
+
+function WithPathname({ children }: { children: (pathname: string) => React.ReactNode }) {
+  return children(usePathname())
+}
+
+function Toast({ pathname }: { pathname: string }) {
+  return (
+    <ActionToast
+      // Above the phone tab bar; never over the step bar at the top of a job page.
+      className="bottom-20 lg:bottom-6"
+      link={(a) => {
+        // Only after a real move: an Undo puts the job back where you just saw it.
+        if (!a.undoable) return null
+        const to = homeOf(a.to)
+        return isCurrentPage(to.href, pathname) ? null : { label: `Open ${to.label}`, href: to.href }
+      }}
+    />
+  )
+}
+
+const isActive = (href: string, pathname: string | null) => !!pathname && (href === ROUTES.home ? pathname === href : pathname.startsWith(href))
+
+function TopBar() {
+  const { open } = useSearch()
+  const { lastRun } = useLifecycle()
+  return (
+    <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
+      <div className={cn(shell, "flex h-14 items-center gap-3")}>
+        <Link href={ROUTES.home} className={cn("rounded-md text-lg font-black tracking-tight", focusRing)}>
+          Job Tracker
+        </Link>
+        <Suspense fallback={<TopNav pathname={null} />}>
+          <WithPathname>{(p) => <TopNav pathname={p} />}</WithPathname>
+        </Suspense>
+        <div className="ml-auto flex items-center gap-1">
+          <span className="hidden text-xs text-muted-foreground xl:inline">Last checked {lastRun.time}</span>
+          <Button variant="outline" size="sm" onClick={open} className={cn("ml-2 gap-2 text-muted-foreground", press)} aria-keyshortcuts="Meta+K Control+K /">
+            <Search aria-hidden />
+            <span className="hidden sm:inline">Search</span>
+            <span className="sr-only sm:hidden">Search all jobs</span>
+            <Kbd className="hidden lg:inline-flex">⌘K</Kbd>
+          </Button>
+          <ThemeToggle />
+        </div>
+      </div>
+    </header>
+  )
+}
+
+function TopNav({ pathname }: { pathname: string | null }) {
+  return (
+    <nav aria-label="Main" className="ml-4 hidden items-center gap-1 lg:flex">
+      {NAV.map((n) => (
+        <TopLink key={n.href} {...n} active={isActive(n.href, pathname)} />
+      ))}
+    </nav>
+  )
+}
+
+/** A top-bar nav item. The active one is filled, in the accent colour. */
+export function TopLink({ href, label, icon: Icon, active }: { href: string; label: string; icon: LucideIcon; active: boolean }) {
+  return (
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors hover:bg-muted",
+        focusRing,
+        press,
+        active ? "bg-brand/10 text-brand hover:bg-brand/10" : "text-muted-foreground hover:text-foreground",
+      )}
+    >
+      <Icon className={cn("size-4", active && "fill-brand/25")} aria-hidden />
+      {label}
+    </Link>
+  )
+}
+
+function BottomTabs({ pathname }: { pathname: string | null }) {
+  return (
+    <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t bg-background/95 px-1 pt-1 pb-2 backdrop-blur lg:hidden">
+      {NAV.map(({ href, short, icon: Icon }) => {
+        const active = isActive(href, pathname)
+        return (
+          <Link
+            key={href}
+            href={href}
+            aria-current={active ? "page" : undefined}
+            className={cn("flex min-w-0 flex-col items-center gap-0.5 rounded-lg py-1.5 text-xs font-semibold", focusRing, press, active ? "text-brand" : "text-muted-foreground")}
+          >
+            <Icon className={cn("size-5", active && "fill-brand/25")} aria-hidden />
+            <span className="w-full truncate text-center">{short}</span>
+          </Link>
+        )
+      })}
+    </nav>
+  )
+}
