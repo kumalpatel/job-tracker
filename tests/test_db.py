@@ -260,7 +260,7 @@ def test_v3_keeps_every_job_and_its_history(tmp_path):
     path = tmp_path / "v2.db"
     _v2_db(path)
     conn = db.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     rows = {r["id"]: r for r in conn.execute("SELECT * FROM jobs")}
     assert set(rows) == {1, 2, 3}
     assert (rows[1]["status"], rows[1]["role_family"], rows[3]["duplicate_of"]) == ("applied", "software", 1)
@@ -364,7 +364,7 @@ def test_v1_wal_database_goes_straight_to_v3(tmp_path):
     )
     raw.close()
     conn = db.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert [tuple(r) for r in conn.execute("SELECT id, status, role_family FROM jobs ORDER BY id")] == [
         (1, "skipped", "data"),
@@ -392,6 +392,6 @@ def test_vacuum_failure_after_the_rebuild_is_only_logged(tmp_path, caplog):
     conn.execute("PRAGMA foreign_keys = ON")
     with caplog.at_level("WARNING"):
         db.migrate(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     assert "VACUUM failed" in caplog.text
     conn.close()
