@@ -597,3 +597,122 @@ def test_nearest_heading_decides(text, preferred):
 def test_years_real_postings(text, years):
     got = years_asked(text)
     assert (got[0] if got else None) == years
+
+
+# ---------------- the number after the words ----------------
+
+
+@pytest.mark.parametrize(
+    "text, years, preferred",
+    [
+        ("Years of Experience: 5+", 5, False),
+        ("Experience Required: 3-5 years", 3, False),
+        ("YOE: 4+", 4, False),
+        ("Total YOE - 7", 7, False),
+        ("Minimum Years of Experience: 2", 2, False),
+        ("Years of experience required: 3", 3, False),
+        ("Experience (years): 5+", 5, False),
+        ("Years Experience: 3-5", 3, False),
+        ("Years of experience: ten", 10, False),
+        ("Minimum Years of Work Experience: 7 Preferred Years of Work Experience: No additional", 7, False),
+        ("Preferred Years of Experience: 6", 6, True),
+        ("Years of experience preferred: 5+", 5, True),
+        ("Preferred qualifications:\n- Years of experience: 6+", 6, True),
+        ("Experience: 5+", 5, False),
+        ("Experience: 3–5 YOE", 3, False),
+        ("This role is for candidates with 0-2 YOE", 0, False),
+    ],
+)
+def test_years_label_first(text, years, preferred):
+    asks = years_asks(text)
+    assert [(a.years, a.preferred) for a in asks] == [(years, preferred)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Years of Experience: N/A",
+        "Experience: 2 locations",
+        "Experience: 3-5 days onsite",
+        "Experience: 50%+ travel",
+        "A relevant PhD can count for up to 2 YOE.",
+        "Years of experience: 10 years ago we started",  # "years" after: read by the main pattern, rejected there
+    ],
+)
+def test_years_label_first_not_asks(text):
+    assert years_asks(text) == []
+
+
+def test_label_and_number_first_are_not_counted_twice():
+    assert [a.years for a in years_asks("Years of Experience: 5+ years of Python")] == [5]
+
+
+def test_asks_come_in_text_order():
+    text = "YOE: 2+. Then 5+ years of experience preferred."
+    assert [(a.years, a.preferred) for a in years_asks(text)] == [(2, False), (5, True)]
+
+
+@pytest.mark.parametrize(
+    "text, years",
+    [
+        ("YOE: 3-5 years", 3),
+        ("YOE: 5+ years", 5),
+        ("YOE - 4 years", 4),
+        ("Total YOE: 3-5 years", 3),
+        ("Exp: 5+", 5),
+        ("YOE 5+", 5),
+        ("Experience = 5+", 5),
+        ("Experience: 5+ Employment Type: Contract / Full-Time", 5),
+        ("Experience: 3-5\nLocation: Remote", 3),
+        ("Yrs of exp: 5", 5),
+        ("User experience: 4+ designs shipped", None),
+        ("Experience: 3+ customers", None),
+        ("Experience: 2-3 teams", None),
+        ("Guest Experience: 5+ locations", None),
+        ("Patient Experience: 2+ hospitals", None),
+        ("Customer Experience: 3-5", None),
+        ("experience: 4+ stars rating", None),
+    ],
+)
+def test_years_label_first_round_two(text, years):
+    got = years_asked(text)
+    assert (got[0] if got else None) == years
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Years of experience - 2 locations",
+        "Years of experience:\n3 offices nationwide",
+        "Experience: 3-5 direct reports",
+        "Experience: 2+ references required",
+        "Experience: 1-2 pages writing sample",
+        "Years of experience: 3-5 days onsite",
+        "Our engineers average 8 YOE.",
+        "Team of 12 engineers with 8 YOE on average",
+        "In lieu of a degree, years of experience: 4",
+    ],
+)
+def test_years_label_first_not_asks_round_two(text):
+    assert years_asks(text) == []
+
+
+@pytest.mark.parametrize(
+    "text, preferred",
+    [
+        ("Preferred qualifications:\n- Total years of experience: 6+", True),
+        ("Preferred qualifications:\n- Minimum years of experience: 6+", True),
+        ("Requirements:\n- Total years of experience: 6+", False),
+        ("Preferred qualifications:\n- Years of experience required: 6", False),
+    ],
+)
+def test_label_total_and_minimum_follow_the_heading(text, preferred):
+    assert [(a.years, a.preferred) for a in years_asks(text)] == [(6, preferred)]
+
+
+def test_label_inside_a_longer_posting():
+    text = (
+        "About the role\nYou will build APIs.\n\nRequirements:\n- Python and SQL\n- Years of Experience: 3+\n\n"
+        "Nice to have:\n- Docker\n- Total YOE: 6+\n\nBenefits\n- 401k match after 1 year of employment"
+    )
+    assert [(a.years, a.preferred) for a in years_asks(text)] == [(3, False), (6, True)]
