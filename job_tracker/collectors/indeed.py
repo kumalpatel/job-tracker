@@ -4,8 +4,8 @@ One run = every search term × every place. Results from different searches that
 job key are folded into one job.
 
 - JobSpy talks to Indeed's own API, so it does not go through `PoliteFetcher` (no robots.txt
-  check). Kept polite by volume instead: one search at a time with a pause between them (30 terms ×
-  2 places = 60 searches, about 4–5 minutes).
+  check). Kept polite by volume instead: one search at a time with a pause between them (29 terms ×
+  2 places = 58 searches, about 4–5 minutes).
 - JobSpy reports a failed search in `df.attrs["errors"]` instead of raising; that becomes an error.
 - `job_url_direct` is the employer's own apply link when Indeed has one. It goes in `apply_url`,
   where discovery reads it.
@@ -40,7 +40,9 @@ SEARCH_TERMS: dict[str, tuple[str, ...]] = {
     "security": ("security analyst", "security engineer", "soc analyst"),
     "it_systems": ("it specialist", "it analyst", "help desk technician", "systems administrator", "network engineer"),
     "solutions_support": ("solutions engineer", "technical support engineer"),
-    "product_platform": ("product engineer", "platform engineer"),
+    # "product engineer" is not searched: around Phoenix it mostly finds manufacturing and chip jobs.
+    # The family still catches software product engineer titles found by other searches and boards.
+    "product_platform": ("platform engineer",),
 }
 """Search terms per role family (models.ROLE_FAMILIES). Searches only find candidates: the filters
 decide the family from each job's title."""
