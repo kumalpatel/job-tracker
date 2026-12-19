@@ -19,7 +19,7 @@ export function NotFoundView({ what = "page" }: { what?: "page" | "job" }) {
         </Link>
       }
     >
-      {what === "job" ? "The link may be old, or the job was removed. Search still finds every job you have." : "The link may be old or mistyped."}
+      {what === "job" ? "The link may be old, or the job was removed. Search still finds every job you have." : "The link may be old or mistyped, or the job it pointed to was removed."}
     </StatusPage>
   )
 }
