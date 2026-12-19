@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: PageProps<"/job/[id]">): Prom
 }
 
 export default function Page({ params }: PageProps<"/job/[id]">) {
-  // The id is only known per request, so reading it sits inside Suspense.
+  // The id and the database are only read per request, so they sit inside Suspense.
   return (
     <Suspense>
       <JobById params={params} />
@@ -30,6 +30,8 @@ export default function Page({ params }: PageProps<"/job/[id]">) {
 
 async function JobById({ params }: Pick<PageProps<"/job/[id]">, "params">) {
   const id = decodeId((await params).id)
-  if (!(await getJob(id))) notFound()
-  return <JobPage id={id} />
+  // proxy.ts already answers unknown ids with a 404 before rendering; this covers the rest.
+  const job = await getJob(id)
+  if (!job) notFound()
+  return <JobPage id={id} about={job.about} />
 }
