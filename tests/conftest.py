@@ -43,3 +43,13 @@ class FakeFetcher:
 @pytest.fixture
 def fixture():
     return load_fixture
+
+
+@pytest.fixture(autouse=True)
+def _no_real_indeed(monkeypatch):
+    """Safety net: no test may reach Indeed. Tests pass a fake `scrape_fn` / `indeed_fn` instead."""
+
+    def refuse(**kwargs):
+        raise AssertionError("a test tried to call the real JobSpy")
+
+    monkeypatch.setattr("job_tracker.collectors.indeed._real_scrape", refuse)
