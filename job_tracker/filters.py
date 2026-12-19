@@ -355,10 +355,37 @@ _NUMBER_WORDS = {
 _NUM = r"(\d{1,2}|\b(?:" + "|".join(_NUMBER_WORDS) + r")\b)"
 _YEARS = re.compile(
     r"(?<![\d.,$/-])\+?\s*" + _NUM + r"(?![.,]\d)\s*(?:\(\s*\d{1,2}\s*\)\s*)?\+?\s*"
-    r"(?:(?:-|–|—|to|or)\s*\+?" + _NUM + r"\s*\+?\s*)?(?:(?:or more|or greater|plus)\s+)?(?:years?|yrs?)\b\s*\+?"
+    r"(?:(?:-|–|—|to|or)\s*\+?" + _NUM + r"\s*\+?\s*)?(?:(?:or more|or greater|plus)\s+)?(?P<unit>years?|yrs?|yoe)\b\s*\+?"
     r"(?:\s*(?:or (?:more|greater|longer)|minimum|plus)\b)?",
     re.IGNORECASE,
 )
+_LABEL_END = (
+    r"(?=[ \t]*(?:$|[\n.,;|()]|(?-i:[A-Z])|(?:preferred|required|minimum|desired|or more|plus|of experience)\b))"
+)
+"""After a label's number only the end of the line, punctuation or the next label may follow, so
+"Experience: 3+ customers", "Years of experience - 2 locations" and "3-5 days onsite" aren't read."""
+_LABEL_NUMBER = (
+    r"\+?[ \t]*(?P<n>" + _NUM + r")(?!\d)(?![.,]\d)[ \t]*\+?"
+    r"(?:[ \t]*(?:-|–|to)[ \t]*" + _NUM + r"(?!\d)(?![.,]\d)[ \t]*\+?)?" + _LABEL_END
+)
+_YEARS_LABEL = re.compile(
+    r"\b(?:(?P<pre>minimum|min\.?|required|preferred|desired|total)\s+)?"
+    r"(?:(?:years?|yrs?)\s+(?:of\s+)?(?:\w+\s+){0,2}?(?:experience|exp\b\.?)|yoe|experience\s*\(\s*(?:years?|yrs?)\s*\))"
+    r"(?:\s+(?P<post>required|preferred|needed|desired))?[ \t]*[:=–-][ \t]*" + _LABEL_NUMBER,
+    re.IGNORECASE,
+)
+"""The number after the words: "Years of Experience: 5+", "YOE: 4+", "Experience (years): 3-5",
+"Minimum Years of Work Experience: 7". When "years" follows the number too ("Years of experience:
+5+ years"), _YEARS reads it instead."""
+_EXPERIENCE_COUNT = re.compile(
+    r"(?<!customer )(?<!user )(?<!guest )(?<!patient )(?<!employee )(?<!client )(?<!member )(?<!candidate )"
+    r"(?<!student )(?<!shopping )(?<!dining )\b(?:experience|exp|yoe)[ \t]*[:=]?[ \t]*"
+    r"(?=\+?[ \t]*\w+[ \t]*(?:\+|(?:-|–|to)[ \t]*\w))" + _LABEL_NUMBER,
+    re.IGNORECASE,
+)
+"""A bare "Experience: 5+", "Exp: 3-5", "YOE 5+": only with a plus or a range (the lookahead), and
+"Customer / User / Patient ... Experience" labels aren't about years."""
+_TEAM_YEARS = re.compile(r"\b(?:average|averaging|team|our|combined|collective|together)\b", re.IGNORECASE)
 _ASK_AFTER = re.compile(
     r"^[\s,:)–-]*(?:of\b|in\b|as\b|with\b|on\b|at\b|across\b|working|experience|exp\b|background|professional|"
     r"industry|relevant|related|hands[- ]on|direct|progressive|recent|post|required|preferred|minimum|"
@@ -371,7 +398,7 @@ _ASK_AFTER = re.compile(
 """What follows "N years" when it is an ask: "of experience", "in software", "building ...", "required".
 Only work verbs count after it, so "5 years running." or "5 years ago" don't."""
 _ASK_BEFORE = re.compile(
-    r"\b(?:experience|exp|minimum|min|at least|requires?|required|preferred|must have|you have|have|having|"
+    r"\b(?:experience|exp|yoe|minimum|min|at least|requires?|required|preferred|must have|you have|have|having|"
     r"possess|bring|with|qualifications?|requirements?|ideally|plus)\b[^.;\n•]{0,25}$",
     re.IGNORECASE,
 )
@@ -434,8 +461,9 @@ def years_asks(description: str) -> list[YearsAsk]:
     """Every "N years" in the description that asks for experience, in order."""
     if not description:
         return []
-    out: list[YearsAsk] = []
-    for m in _year_matches(description):
+    out: list[tuple[int, YearsAsk]] = []
+    matches = _year_matches(description)
+    for m in matches:
         low = _num(m.group(1))
         if low > _MAX_SENSIBLE_YEARS:
             continue
@@ -448,10 +476,12 @@ def years_asks(description: str) -> list[YearsAsk]:
             or _NOT_AN_ASK.search(near)
             or _stands_in_for_a_degree(description, start, m.start(), m.end(), end)
             or re.search(r"\bdegree\s*\(\s*$", before)  # "Bachelor's degree (4 years)"
+            or (m.group("unit").lower() == "yoe" and _TEAM_YEARS.search(before[-40:] + " " + after[:20]))
         ):
             continue
         asks = (
-            _ASK_AFTER.match(after)
+            m.group("unit").lower() == "yoe"  # "3–5 YOE" is years of experience by definition
+            or _ASK_AFTER.match(after)
             or _ASK_BEFORE.search(before)
             or _DEGREE_AND.search(before)
             or re.search(r"\bexperience\b", after, re.I)
@@ -461,8 +491,60 @@ def years_asks(description: str) -> list[YearsAsk]:
         if not asks:
             continue
         sentence = _sentence_around(description, m.start(), m.end())
-        out.append(YearsAsk(low, sentence, _is_preferred(description, m.start(), m.end(), start, end)))
+        out.append((m.start(), YearsAsk(low, sentence, _is_preferred(description, m.start(), m.end(), start, end))))
+    out += _label_asks(description, [m.span() for m in matches])
+    return [ask for _, ask in sorted(out, key=lambda pa: pa[0])]
+
+
+def _label_asks(text: str, taken: list[tuple[int, int]]) -> list[tuple[int, YearsAsk]]:
+    """Asks written label first ("Years of Experience: 5+", "YOE: 4+", "Experience: 3-5"). A match
+    overlapping one already read (by _YEARS, or the other label pattern) is skipped."""
+    out = []
+    taken = list(taken)
+    for a_start, a_end in _label_words(text):  # only near "experience" / "YOE", as _year_matches does
+        after = text[a_end : a_end + 25]
+        if not any(c in after for c in ":=-–") and not re.match(r"\s*\+?\d", after):
+            continue  # every label form has a separator, or ("YOE 5+") the number, just after the word
+        lo, hi = max(0, a_start - 50), a_end + 45
+        for pattern in (_YEARS_LABEL, _EXPERIENCE_COUNT):
+            m = next((m for m in pattern.finditer(text, lo, hi) if m.start() <= a_start < m.end()), None)
+            if m is None or any(m.start() < e and s < m.end() for s, e in taken):
+                continue
+            taken.append(m.span())
+            years = _num(m.group("n"))
+            start, end = _clause(text, m.start(), m.end())
+            if years > _MAX_SENSIBLE_YEARS or _stands_in_for_a_degree(text, start, m.start(), m.end(), end):
+                continue
+            # The label's own word decides ("Preferred Years of Experience", "... required: 3"); "Total" and
+            # "Minimum" don't say, so the heading above does.
+            said = [w.lower() for w in (m.groupdict().get("pre"), m.groupdict().get("post")) if w]
+            if said and said[-1] in ("preferred", "desired"):
+                preferred = True
+            elif said and said[-1] in ("required", "needed"):
+                preferred = False
+            elif re.match(r"[ \t]*(?:\((?i:preferred|desired)|preferred|desired|a plus)\b", text[m.end() :]):
+                preferred = True  # "Years of experience: 3-5 (preferred)"
+            else:
+                # Not the text after it: on one line that is the next label ("... : 7 Preferred Years ...").
+                preferred = _is_preferred(text, m.start(), m.end(), start, m.end())
+            out.append((m.start(), YearsAsk(years, _sentence_around(text, m.start(), m.end()), preferred)))
     return out
+
+
+def _label_words(text: str) -> list[tuple[int, int]]:
+    """Where "experience" and "yoe" appear (plain str.find on the lowercased text: far faster than a
+    regex over every description)."""
+    low = text.lower()
+    spans = []
+    for word in ("experience", "yoe", "exp"):
+        i = low.find(word)
+        while i != -1:
+            j = i + len(word)
+            whole = not low[i - 1 : i].isalpha() and not low[j : j + 1].isalpha()  # not "employee", "expert"
+            if word == "experience" or whole:
+                spans.append((i, j))
+            i = low.find(word, i + 1)
+    return sorted(spans)
 
 
 def _stands_in_for_a_degree(text: str, clause_start: int, pos: int, end: int, clause_end: int) -> bool:
@@ -482,7 +564,7 @@ def _stands_in_for_a_degree(text: str, clause_start: int, pos: int, end: int, cl
     return not re.search(r"\)|\band\b(?!/)|\b(?:minimum|at least|required)\b", between, re.IGNORECASE)
 
 
-_YEAR_WORD = re.compile(r"(?:years?|yrs?)\b", re.IGNORECASE)
+_YEAR_WORD = re.compile(r"(?:years?|yrs?|yoe)\b", re.IGNORECASE)
 
 
 def _year_matches(text: str) -> list[re.Match[str]]:
