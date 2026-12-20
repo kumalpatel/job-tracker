@@ -2,7 +2,7 @@
 
 /**
  * A job's full page: step bar, title, status, progress, an action card for the current status,
- * Why it matched, Check this first, About the job.
+ * Why it matched, Check this first, Tailored resume, About the job.
  */
 import { AlertTriangle, ArrowRight, Bookmark, CalendarClock, Check, ChevronDown, History, Undo2, X } from "lucide-react"
 import Link from "next/link"
@@ -15,6 +15,7 @@ import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { NotFoundView } from "@/components/app/not-found-view"
 import { DoneState, StepBar, useKeys, useStepper, type Stepper } from "@/components/app/stepper"
 import { LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/status"
+import { NeedsAnswersChip, TailoredSection } from "@/components/app/tailored-section"
 import { kicker, press, shell, typeScale } from "@/components/app/styles"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -22,11 +23,15 @@ import { Kbd } from "@/components/ui/kbd"
 import { formatDate, salaryText } from "@/lib/format"
 import { dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLACE, placeOf, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
 import { fromLink, homeOf, jobHref, readListFilter } from "@/lib/routes"
+import type { Tailored } from "@/lib/tailor-shared"
 import type { Job, Status } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-/** `about` is the posting's description, loaded by the route for this one job (lists don't carry it). */
-export function JobPage({ id, about }: { id: string; about?: string }) {
+/**
+ * `about` is the posting's description and `tailored` its tailored resume, both loaded by the route
+ * for this one job (lists don't carry them).
+ */
+export function JobPage({ id, about, tailored }: { id: string; about?: string; tailored?: Tailored }) {
   const params = useSearchParams()
   const L = useLifecycle()
   const job = L.get(id)
@@ -57,6 +62,7 @@ export function JobPage({ id, about }: { id: string; about?: string }) {
             <TierChip score={job.score} />
             {job.status === "new" && <RepostChip job={job} />}
             <MoveChip job={job} />
+            <NeedsAnswersChip tailored={tailored} />
           </div>
           <JobTitle id={job.id} title={job.title} />
           <p className="text-lg text-muted-foreground">
@@ -112,6 +118,8 @@ export function JobPage({ id, about }: { id: string; about?: string }) {
               </div>
             </section>
           )}
+
+          <TailoredSection job={job} tailored={tailored} />
 
           <section aria-labelledby="about" className="rounded-3xl border bg-card p-5 md:p-6">
             <h2 id="about" className="text-2xl font-black tracking-tight">

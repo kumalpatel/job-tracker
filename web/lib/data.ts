@@ -21,6 +21,8 @@ import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { parseFilters, parseSources } from "./filters"
 import { safeUrl } from "./format"
 import { readSchedule } from "./schedule"
+import { readTailored } from "./tailor"
+import type { Tailored } from "./tailor-shared"
 import { clampAging, clampCutoff, isFamily, isJobId, isStatus } from "./lifecycle"
 import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Schedule, Settings, Source, SourceCheck, SourceInfo, SourceKey, Status, StatusEvent } from "./types"
 
@@ -47,6 +49,13 @@ export async function getJob(id: string): Promise<Job | null> {
   await connection()
   if (!isJobId(id)) return null
   return cachedJob(id, dataVersion())
+}
+
+/** A job's tailored resume: read per request from applications/ (files change outside the database). */
+export async function getTailored(id: string): Promise<Tailored> {
+  await connection()
+  if (!isJobId(id)) return { latest: null, sent: null, plan: { kind: "first" } }
+  return readTailored(id)
 }
 
 /** Aging rule, score cutoff and the filters every new job is checked against. */
