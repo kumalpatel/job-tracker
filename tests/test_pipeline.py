@@ -125,7 +125,8 @@ def test_filters_are_stored_and_nothing_is_deleted(conn):
     assert rows["1"]["excluded_reason"] is None and rows["1"]["role_family"] == "software"
     assert rows["2"]["excluded_reason"].startswith("level")
     assert rows["3"]["excluded_reason"] is None and rows["3"]["role_family"] == "data"
-    assert rows["4"]["excluded_reason"].startswith("not in Phoenix Metro")
+    # On-site in another state: kept as Worth moving for, not counted in the daily feed's numbers.
+    assert rows["4"]["excluded_reason"] is None and rows["4"]["move_for"] == "Denver, CO"
     assert rows["5"]["excluded_reason"] == "not full-time (contract)"
     assert rows["6"]["excluded_reason"] == "not a tech role we track"
     assert rows["7"]["excluded_reason"] is None

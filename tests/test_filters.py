@@ -1,6 +1,7 @@
 import pytest
 
 from job_tracker import filters
+from job_tracker.targeting import Targeting
 from job_tracker.filters import evaluate, location_problem, role_family, too_senior, years_asked, years_asks, years_flag
 
 
@@ -521,9 +522,11 @@ def test_remote_problem_names_the_reason():
 def test_evaluate_passes_the_description_to_the_location_rule():
     r = evaluate(
         title="Software Engineer", employment_type="full_time", locations=["Austin, TX, USA"], remote=True,
-        description="Build services in Go.",
+        description="Build services in Go.", targeting=Targeting(worth_moving=False),
     )
-    assert r.excluded_reason == "remote flag only, the posting never says remote (Austin, TX, USA)"
+    assert r.excluded_reason == (
+        "remote flag only, the posting never says remote (Austin, TX, USA) · Worth moving for is off in Settings"
+    )
 
 
 @pytest.mark.parametrize(
@@ -588,7 +591,10 @@ def test_evaluate_flags_but_does_not_exclude_five_plus_years():
     ],
 )
 def test_evaluate_reasons(title, etype, locations, reason_starts):
-    r = evaluate(title=title, employment_type=etype, locations=locations, remote=False, description="")
+    r = evaluate(
+        title=title, employment_type=etype, locations=locations, remote=False, description="",
+        targeting=Targeting(worth_moving=False),
+    )
     assert r.excluded_reason.startswith(reason_starts)
 
 

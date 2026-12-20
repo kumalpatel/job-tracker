@@ -475,7 +475,7 @@ def stage_counts_in_memory(
             description=j.description,
             targeting=targeting,
         )
-        if result.excluded_reason is None:
+        if result.excluded_reason is None and result.move_for is None:
             t[2] += 1
     order = {name: k for k, name in enumerate(ALL_SOURCES)}
     return [

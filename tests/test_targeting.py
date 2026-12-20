@@ -8,7 +8,7 @@ import run_feed as cli
 from job_tracker import db, targeting
 from job_tracker.collectors import indeed
 from job_tracker.collectors.indeed import IndeedResult
-from job_tracker.filters import az_place_groups, evaluate, required_years
+from job_tracker.filters import az_place_groups, evaluate, location_problem, required_years
 from job_tracker.targeting import DEFAULT, Targeting, parse_filters, parse_sources
 
 from .test_feed import companies_file, fixture_fetcher  # noqa: F401 (fixtures)
@@ -20,6 +20,10 @@ def put(conn, key, value):
             "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, 'x')",
             (key, value if isinstance(value, str) else json.dumps(value)),
         )
+
+
+NO_MOVE = Targeting(worth_moving=False)
+"""Worth moving for off: the location reasons as they were before the list."""
 
 
 def job(locations, *, remote=False, description="", title="Software Engineer", targeting=DEFAULT):
@@ -148,14 +152,19 @@ def test_casa_grande_and_maricopa_is_a_place_of_its_own():
 
 def test_a_shared_city_name_alone_doesnt_count_as_arizona():
     # "Remote - Glendale, CA" names another state: the city name alone doesn't make it Arizona.
-    assert job(["Remote - Surprise, TX"]).excluded_reason.startswith("remote, but only in another state")
+    assert job(["Remote - Surprise, TX"], targeting=NO_MOVE).excluded_reason.startswith("remote, but only in another state")
     assert job(["Remote - Queen Creek, AZ"]).excluded_reason is None
     # A city name that's also in another state doesn't hide that state.
-    assert job(["Remote - Buckeye Lake, OH"]).excluded_reason.startswith("remote, but only in another state")
-    assert job(["Remote - Chandler, IN"]).excluded_reason.startswith("remote, but only in another state")
-    assert job(["Remote - Peoria, IL"]).excluded_reason.startswith("remote, but only in another state")
+    assert job(["Remote - Buckeye Lake, OH"], targeting=NO_MOVE).excluded_reason.startswith("remote, but only in another state")
+    assert job(["Remote - Chandler, IN"], targeting=NO_MOVE).excluded_reason.startswith("remote, but only in another state")
+    assert job(["Remote - Peoria, IL"], targeting=NO_MOVE).excluded_reason.startswith("remote, but only in another state")
     ohio = "This is a remote role. Must reside in Ohio (the Buckeye State)."
-    assert job(["Remote - US"], remote=True, description=ohio).excluded_reason.startswith("remote, but only in another state")
+    assert job(["Remote - US"], remote=True, description=ohio, targeting=NO_MOVE).excluded_reason.startswith(
+        "remote, but only in another state"
+    )
+    # With the list on, those are Worth moving for: moving there makes you eligible.
+    assert job(["Remote - Peoria, IL"]).move_for == "Peoria, IL"
+    assert job(["Remote - US"], remote=True, description=ohio).move_for.startswith("Ohio")
 
 
 def test_an_office_in_the_new_metro_cities():
@@ -200,29 +209,29 @@ def test_a_place_turned_off_drops_jobs_only_there():
 
 
 def test_remote_off_drops_remote_only_jobs():
-    no_remote = Targeting(remote=False)
+    no_remote = Targeting(remote=False, worth_moving=False)
     assert job(["Remote - US"], targeting=no_remote).excluded_reason == "Remote (US) is off in Settings"
     assert job(["Phoenix, AZ", "Remote - US"], targeting=no_remote).excluded_reason is None
     # A job that failed the remote rule anyway keeps its own reason.
     # With remote off, the reason doesn't suggest a remote job would pass.
-    assert job(["Denver, CO"], targeting=no_remote).excluded_reason == (
+    assert location_problem(["Denver, CO"], False, targeting=no_remote) == (
         "not in Phoenix Metro, Tucson, Prescott or Casa Grande & Maricopa (Denver, CO)"
     )
-    all_off = Targeting(places=frozenset(), remote=False)
-    assert job(["Denver, CO"], targeting=all_off).excluded_reason == "every place and Remote (US) are off in Settings (Denver, CO)"
+    all_off = Targeting(places=frozenset(), remote=False, worth_moving=False)
+    assert location_problem(["Denver, CO"], False, targeting=all_off) == "every place and Remote (US) are off in Settings (Denver, CO)"
     assert job(["Remote - US"], targeting=DEFAULT).excluded_reason is None
 
 
 def test_outside_reason_names_the_places_that_are_on():
-    assert job(["Denver, CO"], targeting=DEFAULT).excluded_reason == (
+    assert location_problem(["Denver, CO"], False, targeting=DEFAULT) == (
         "not in Phoenix Metro, Tucson, Prescott or Casa Grande & Maricopa, and not remote (Denver, CO)"
     )
     two = Targeting(places=frozenset({"tucson", "phoenix_metro"}))
-    assert job(["Denver, CO"], targeting=two).excluded_reason == "not in Phoenix Metro or Tucson, and not remote (Denver, CO)"
+    assert location_problem(["Denver, CO"], False, targeting=two) == "not in Phoenix Metro or Tucson, and not remote (Denver, CO)"
     one = Targeting(places=frozenset({"prescott"}))
-    assert job(["Denver, CO"], targeting=one).excluded_reason == "not in Prescott, and not remote (Denver, CO)"
+    assert location_problem(["Denver, CO"], False, targeting=one) == "not in Prescott, and not remote (Denver, CO)"
     none = Targeting(places=frozenset())
-    assert job(["Denver, CO"], targeting=none).excluded_reason == "not remote (Denver, CO)"
+    assert location_problem(["Denver, CO"], False, targeting=none) == "not remote (Denver, CO)"
 
 
 @pytest.mark.parametrize(
