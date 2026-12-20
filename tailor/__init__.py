@@ -1,4 +1,4 @@
-"""Tailor a resume for one job (TAILORING SPEC.md §4, phase 1: resume only).
+"""Tailor a resume for one job (TAILORING_SPEC.md §4, phase 1: resume only).
 
     uv run python -m tailor --job <file|url|job-id>
 

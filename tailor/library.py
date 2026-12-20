@@ -1,4 +1,4 @@
-"""Read the resume project's library/ and base.yaml (never written: TAILORING SPEC.md §1).
+"""Read the resume project's library/ and base.yaml (never written: TAILORING_SPEC.md §1).
 
 The tailor step targets tech roles, so `rules.yaml` exclusions for `tech` (Wan Hai Lines) are
 applied here, before anything reaches a prompt: an excluded entry can't be picked, matched or used.

@@ -1,0 +1,109 @@
+# Tailored Resume + Cover Letter — Spec (v1)
+
+Status: SIGNED OFF by Kumal (Dec 20, 2026). Phase 1 (resume) first.
+
+Companion to the Job Tracker SPEC.md. This covers the master profile, the cover letter builder, a change to the existing resume builder, and the tailoring step that ties them together. Fresh start: do not reuse code, prompts or structure from older cover letter builders, jobpilot or job-hunt.
+
+## Problem
+For every job worth applying to I want a resume and a cover letter fitted to that job, without rewriting them by hand. My LaTeX resume builder makes a good PDF, but the content is written straight into the .tex file and nothing is tailored. I don't have a cover letter builder.
+
+## Success criteria
+- One command (and later one button in the feed) turns a job description into `resume.pdf` and `cover_letter.pdf` in about 2 minutes.
+- Every claim in both documents can be traced back to my master profile. Nothing is made up.
+- The resume always fits on one page. The cover letter is 250–350 words and fits on one page.
+- The two PDFs share a header, fonts and spacing, so they look like a set.
+- If the job asks for something my profile doesn't cover, I get a list of questions instead of a guess.
+- Running the resume builder with my base content gives the same PDF it gives today.
+
+## Phases (Kumal, Dec 2026)
+1. **Resume first:** the library, the resume builder reading it, the tailor step for the resume only, and the Tailor button on the job page. Ship this and use it before phase 2.
+2. **Cover letters later:** the cover letter builder, stories in the library, and the cover letter added to the tailor step and the button.
+
+Until phase 2, the tailor step skips step 4 (cover letter) and writes only the resume files; the fact check covers the resume alone.
+
+## Architecture
+
+```
+resume/library/ ─────────┐
+job description ──────────┼─> tailor (Claude Code headless) ─> resume.yaml ──────> resume-builder ──────> resume.pdf
+                          │                                  └> cover_letter.yaml ─> cover-letter ─> cover_letter.pdf
+                          └─> questions.md (when something can't be answered)
+```
+
+Builders only render: content file in, PDF out, no AI. The tailor step is the only part that writes, and it never runs inside the builders.
+
+### 1. Library — inside the resume project, `~/Projects/resume/library/`
+The library lives in the resume project, next to `sections/`, so the base resume and every tailored one draw from the same place. It is laid out like `sections/`, one file per kind of content:
+
+```
+resume/
+  library/
+    experience.yaml   every job, each with an id and all its bullets (more than fit on one page)
+    projects.yaml     every project, each with an id, its bullets, tech and links
+    skills.yaml       every skill, with how much I've actually used it
+    stories.yaml      short stories for cover letters (phase 2)
+    rules.yaml        rules for every application: Wan Hai Lines left off tech applications,
+                      work authorization, willing to relocate: yes, salary left blank
+  base.yaml           which library entries (by id) my normal resume shows, in order
+  sections/           the LaTeX that lays them out (same look as today)
+  config/ styles/ fonts/   unchanged
+```
+
+- Every job, project, bullet and skill has a short name as its id (`ai-chat-assistant`, `imp-dashboards`), never a position number, so reordering a list never changes what `base.yaml` or a tailored resume points at. The LaTeX holds no resume text: it's only the layout, and the words all come from the library.
+- Each bullet has a result where I have one (a number, an outcome, who it helped). Keywords get past the ATS; specific results are what make a person call. Bullets without a result are fine; nothing is invented to fill the gap.
+- Contact info and education stay where they are today (`config/header.tex`, `sections/education.tex`) unless moving them makes the build simpler.
+- I maintain the library. No tool overwrites it. The tailor step can suggest additions in its notes, but only I add them (or I ask Claude Code to add one I describe).
+- Adding something new: add an entry to the right library file, then put its id in `base.yaml` if my normal resume should show it.
+
+### 2. Resume builder — change to the existing project
+- The `sections/*.tex` files become Jinja2 templates (LaTeX-safe delimiters, for example `\VAR{}` and `\BLOCK{}`) that render whatever entries they're given. Escape LaTeX special characters (`& % $ # _ { } ~ ^ \`).
+- A resume is a picks file: which library ids, in what order, with any reworded bullets. `base.yaml` is my normal resume; the tailor step writes one per job.
+- Regression check: building from `base.yaml` must give the same PDF as today. Compare page count, extracted text and a visual diff.
+- CLI: `build --picks base.yaml --out resume.pdf` (and `--picks path/to/job/resume.yaml` for a tailored one).
+- The job tracker's `--sync-resume` reads this project to make `data/resume.md`. It must keep working: either it reads the built base resume's text, or it reads `library/` + `base.yaml` directly. Update it in the same step.
+- Done on a git branch I make myself. The current version stays on main until the regression check passes.
+
+### 3. Cover letter builder (phase 2) — new project `~/Projects/cover-letter/`
+- Same layout as the resume builder: LaTeX template + Jinja2 + build script, compiled with the same engine.
+- The header matches the resume exactly (name, contact line, fonts, accent rule), and I can tell it's the same set at a glance.
+- Content file fields: date, recipient (company, team or hiring manager if known, location), greeting, paragraphs[], sign-off, name.
+- CLI: `build --content cover_letter.yaml --out cover_letter.pdf`.
+- Base example content plus a sample PDF so I can review the design before any tailoring exists.
+
+### 4. Tailor — module inside job-tracker (`job-tracker/tailor/`), runnable on its own
+- Input: a job description (a pasted text file, a URL, or a job id from the feed DB) plus `~/Projects/resume/library/`.
+- Writer: Claude Code in headless mode (`claude -p ... --output-format json`) with a JSON schema for each output. It runs locally on my Claude plan, with no API key and no hosting.
+- Steps:
+  1. **Parse the job**: top requirements, nice-to-haves, keywords, seniority, and anything asked that needs a direct answer.
+  2. **Match**: map each top requirement to profile evidence (ids), or mark it as a gap.
+  3. **Resume**: choose and order the bullets that fit best, reword them toward the job's language only where it's still true, reorder skills, and keep to one page (if the compiled PDF runs over 1 page, drop the weakest bullet and rebuild).
+  4. **Cover letter** (phase 2): (a) an opening tied to this company and role, using only what the job post says about them; (b) two proof paragraphs, each linking one of their top requirements to a specific story or result; (c) a gap paragraph that names the main thing I don't know yet and frames it as what I want to learn; (d) a short close. 250–350 words.
+  5. **Fact check**: a second, separate headless call compares every claim in both outputs against the profile and fails anything unsupported. A failure means a rewrite (max 2 tries), then it stops and reports.
+  6. **Questions**: anything the job asks that the profile can't answer goes into `questions.md`, and that job is marked "needs answers". No guessing, no blanks filled in.
+- Style rules for the letter: plain and specific. Banned phrases include "I am writing to express", "passionate", "I believe I would be a great fit", "synergy", "fast-paced environment", "team player". No em-dash flourishes, and no repeating the resume line by line.
+- Output: one folder per job inside the job tracker, at `job-tracker/applications/<date>-<company>-<role>/`, holding `resume.yaml`, `resume.pdf`, `cover_letter.yaml`, `cover_letter.pdf`, `match.json` (requirement → evidence or gap) and `questions.md` if needed.
+  - The folder is linked to the job's record in the database, so the job page can open it.
+  - When I mark a job as applied, that folder is locked as "what I sent". Tailoring again after that makes a new copy and never overwrites the sent one.
+  - `applications/` is in `.gitignore`, since it holds personal data.
+
+### 5. Feed hook
+- A "Tailor" button on the job page runs the tailor step for that job, shows progress, then links the PDF (both PDFs from phase 2) and shows the match table and any questions.
+- Tailoring is on demand, not run for every job in the feed.
+
+## Out of scope (v1)
+Auto-apply or form filling, company research beyond the job post, multiple resume templates, and emailing or uploading anything.
+
+## Decision log
+- **Builders render, tailor writes.** Rejected: putting AI tailoring in each builder (two copies of the same logic that would drift apart).
+- **One master profile.** Rejected: each builder keeping its own copy of my history (the resume and letter would end up contradicting each other).
+- **Claude Code headless as the writer.** Rejected: the Claude API (pay per job) and local models (weaker writing).
+- **Separate fact-check pass.** Rejected: trusting the writer to check itself.
+- **The library lives in the resume project** (Kumal, Dec 2026), not its own folder: updating the base resume and the library happen in one place. Entries are picked by short name, not by position.
+- **Resume before cover letters** (Kumal, Dec 2026): ship the resume tailoring and use it first.
+- **Tailor lives in job-tracker but runs standalone.** Rejected: a fourth repo just for it.
+
+## Open questions
+- Exact LaTeX engine the current resume uses (it has `resume.cls` and custom fonts; Claude Code reads the repo to confirm).
+
+## Working rules for Claude Code
+Same as SPEC.md: plan first and wait for my go, flag scope creep, ask instead of guessing, and never overwrite library files or delete anything without explicit confirmation.

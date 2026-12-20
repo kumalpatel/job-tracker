@@ -81,6 +81,25 @@ uv run python run_feed.py --sync-resume           # rebuild data/resume.md from 
 
 Add `-v` / `--verbose` to any command for debug logging, including the scoring model's own lines (Hugging Face requests and warnings), which are hidden otherwise.
 
+## Tailoring a resume for one job
+
+```bash
+uv run python -m tailor --job 10765                 # a job id from the feed
+uv run python -m tailor --job https://…/jobs/123    # a posting URL (linked to the job if the URL is in the feed)
+uv run python -m tailor --job posting.txt           # a pasted description
+```
+
+Phase 1 of [TAILORING_SPEC.md](TAILORING_SPEC.md): the resume only, no cover letter yet. It takes about 2 minutes and runs Claude Code headless (`claude -p`) on your Claude plan: four calls (parse the job, match its requirements to your library, write the resume, and a separate fact check), each answering in JSON that's checked against a schema. Then it builds the PDF with the resume project's `build` command.
+
+- **Nothing is made up.** Everything comes from `~/Projects/resume/library/`, which is only read. Bullets can be reworded toward the job's language, but each keeps the id of the library bullet it came from. The fact check sees only the library and the finished claims; anything it can't back is rewritten (at most 2 times), and if it still fails nothing is written.
+- **One page, always.** If the PDF runs over, the weakest bullet goes and it builds again. Fonts and spacing never shrink, every Work Experience job keeps at least one bullet, and Additional Experience and projects stay. If it still won't fit, it stops and asks you what to cut (exit code 4).
+- **Keyword match** (0–100): how many of the job's skills, tools and title words appear in the text pulled out of the PDF, with required ones counting double. Your base resume and the tailored one are scored against the same job. The writer never sees the score: a keyword you might have becomes a question, and one your library says you've never used stays missing.
+- **Questions** go in `questions.md` and the job is marked as needing answers: things the job asks that the library can't answer, requirements it doesn't cover, claims the fact check couldn't back, and keywords you might have.
+
+Each job gets `applications/<date>-<company>-<role>/` (kept out of Git): `resume.yaml` (the picks file), `resume.pdf`, `match.json` (each requirement → evidence or gap, and what the fact check caught), `keyword_match.json` (base vs tailored) and `questions.md` when needed. The folder is linked to the job's record (the `applications` table). Tailoring the same job again replaces its folder, until you mark the job applied: from then on that folder is what you sent and is never touched, and tailoring makes a new one.
+
+Exit codes: 0 done, 1 error, 2 bad arguments, 3 the fact check still failed after 2 rewrites, 4 won't fit on one page. The LaTeX for each build is in `~/Projects/resume/build/tailor-<folder>/`.
+
 ## Adding companies
 
 The list of company job boards grows by itself: when an Indeed result's apply link points at a Greenhouse, Lever, Ashby or Workable board, that company's board is added, up to 25 new boards per check.

@@ -15,7 +15,7 @@ own unsent folder (its row in `applications` says so). Anything else already on 
 folder, another job's, or one with no row at all, like a pasted-file run's) is left alone and the
 new folder gets a -2, -3 suffix.
 
-Sent folders (TAILORING SPEC.md §4): once the job is applied (its status is applied, interviewing
+Sent folders (TAILORING_SPEC.md §4): once the job is applied (its status is applied, interviewing
 or offer now, or it was ever applied), its folders are "what I sent" and are never written again.
 
 One tailor run at a time holds `applications/.tailor.lock` from choosing the folder to linking it,
