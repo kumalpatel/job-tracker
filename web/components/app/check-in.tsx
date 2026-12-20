@@ -108,7 +108,7 @@ export function OpenedChip({ date, onClick, className }: { date: string; onClick
         e.stopPropagation()
         onClick?.()
       }}
-      className={cn(chip, "bg-warning/15 text-warning transition-colors hover:bg-warning/25", focusRing, className)}
+      className={cn(chip, "bg-warning/10 text-warning transition-colors hover:bg-warning/12", focusRing, className)}
     >
       <MousePointerClick className="size-3.5" aria-hidden />
       Opened {formatDate(date)}, not marked applied
