@@ -75,7 +75,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         choices=("on", "off", "status"),
         help="turn the daily 7:00 run (a launchd LaunchAgent) on or off, or show whether it's on; runs nothing else",
     )
-    p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    p.add_argument("-v", "--verbose", action="store_true", help="debug logging, plus the scoring model's own lines (Hub requests, warnings)")
     return p.parse_args(argv)
 
 
@@ -138,6 +138,7 @@ def main(
     )
     if not args.verbose:
         logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request is noise
+        score.quiet_model_logs()  # the model load's Hub requests, warnings and progress bar
     log = logging.getLogger("run_feed")
     make_embedder = embedder_factory or score.default_embedder
     run = lambda progress: _run(args, log, make_embedder, confirm, fetcher_factory, indeed_fn, progress)  # noqa: E731
