@@ -15,8 +15,8 @@ import { updateTag } from "next/cache"
 import { JOBS_TAG } from "./data"
 import { bumpWriteCounter, inTransaction, localDay, utcNow } from "./db"
 import { isSourceKey, parseSources, SOURCE_KEYS } from "./filters"
-import { storeFilters } from "./settings-store"
-import { awaitsAnswer, clampAging, clampCutoff, isJobId, isStatus } from "./lifecycle"
+import { storeFilters, storeLists } from "./settings-store"
+import { awaitsAnswer, isJobId, isStatus } from "./lifecycle"
 import { startRun } from "./run"
 import { readSchedule, setSchedule } from "./schedule"
 import type { AgingRule, Filters, RunState, Schedule, SourceKey, Status } from "./types"
@@ -193,24 +193,7 @@ export async function saveNotYet(input: { jobId: string }): Promise<WriteResult>
 
 /** The aging rule and score cutoff from Settings, kept sane the same way the page does. */
 export async function saveSettings(input: { aging?: AgingRule; cutoff?: number }): Promise<WriteResult> {
-  const { aging, cutoff } = input ?? {}
-  const num = (v: unknown) => typeof v === "number" && Number.isFinite(v)
-  if (aging !== undefined && (!num(aging?.olderAfterDays) || !num(aging?.hideAfterDays))) return { ok: false, error: "the days weren't valid" }
-  if (cutoff !== undefined && !num(cutoff)) return { ok: false, error: "the cutoff wasn't valid" }
-  if (aging === undefined && cutoff === undefined) return { ok: true }
-  return write(() =>
-    refusing(() =>
-      inTransaction((conn) => {
-        const put = conn.prepare(
-          "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        )
-        const now = utcNow()
-        if (aging) put.run("aging", JSON.stringify(clampAging(aging, aging)), now)
-        if (cutoff !== undefined) put.run("cutoff", JSON.stringify(clampCutoff(cutoff)), now)
-        bumpWriteCounter(conn)
-      }),
-    ),
-  )
+  return write(() => storeLists(input))
 }
 
 const putSetting = (conn: DatabaseSync, key: string, value: unknown) =>

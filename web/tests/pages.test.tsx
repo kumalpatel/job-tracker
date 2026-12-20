@@ -59,7 +59,7 @@ beforeEach(() => {
   nav.replace.mockReset()
 })
 
-function renderApp(page: React.ReactNode, pathname = "/", search = "", writes?: LifecycleWrites, list: Job[] = jobs) {
+function renderApp(page: React.ReactNode, pathname = "/", search = "", writes?: LifecycleWrites, list: Job[] = jobs, strict = false) {
   nav.pathname = pathname
   nav.search = search
   return render(
@@ -68,6 +68,7 @@ function renderApp(page: React.ReactNode, pathname = "/", search = "", writes?: 
         <Shell>{page}</Shell>
       </RunProvider>
     </LifecycleProvider>,
+    { reactStrictMode: strict },
   )
 }
 
@@ -341,6 +342,48 @@ describe("Settings", () => {
     }
   })
 
+  it("remembers a beaconed filter change, so a reload that rendered before it landed still shows and saves it", async () => {
+    const sendBeacon = vi.fn(() => true)
+    Object.defineProperty(navigator, "sendBeacon", { value: sendBeacon, configurable: true })
+    try {
+      setup()
+      fireEvent.click(screen.getByRole("button", { name: "Tucson" }))
+      act(() => void window.dispatchEvent(new Event("pagehide")))
+      cleanup()
+      // The reload rendered with the old filters (Tucson on): it takes the remembered change.
+      const t = setup()
+      expect(screen.getByRole("button", { name: "Tucson" })).toHaveAttribute("aria-pressed", "false")
+      await vi.waitFor(() => expect(t.saveFilters).toHaveBeenCalledWith({ filters: expect.objectContaining({ places: expect.objectContaining({ tucson: false }) }) }), { timeout: 3000 })
+      cleanup()
+      // Taken once: the next load doesn't apply it again.
+      const again = setup()
+      expect(screen.getByRole("button", { name: "Tucson" })).toHaveAttribute("aria-pressed", "true")
+      await new Promise((r) => setTimeout(r, 1200))
+      expect(again.saveFilters).not.toHaveBeenCalled()
+    } finally {
+      Reflect.deleteProperty(navigator, "sendBeacon")
+      sessionStorage.clear()
+    }
+  }, 10_000)
+
+  it("ignores a remembered filter change the server already has, or one that's too old", async () => {
+    try {
+      const same = { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true, casa_grande_maricopa: true }, remote: true }
+      sessionStorage.setItem("job-tracker:unsent", JSON.stringify({ filters: { value: same, at: Date.now() } }))
+      const a = setup()
+      cleanup()
+      sessionStorage.setItem("job-tracker:unsent", JSON.stringify({ filters: { value: { ...same, remote: false }, at: Date.now() - 120_000 } }))
+      const b = setup()
+      expect(screen.getByRole("switch", { name: /remote/i })).toHaveAttribute("aria-checked", "true")
+      await new Promise((r) => setTimeout(r, 1200))
+      expect(a.saveFilters).not.toHaveBeenCalled()
+      expect(b.saveFilters).not.toHaveBeenCalled()
+      expect(sessionStorage.getItem("job-tracker:unsent")).toBeNull()
+    } finally {
+      sessionStorage.clear()
+    }
+  }, 10_000)
+
   it("re-scores once per change, even when the server says one is due as the save lands", async () => {
     let next: RunState = { running: false, last: null }
     const read = vi.fn(async () => next)
@@ -418,6 +461,80 @@ describe("Settings", () => {
     fireEvent.change(hide, { target: { value: "20" } })
     fireEvent.blur(hide)
     await vi.waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ aging: { olderAfterDays: 3, hideAfterDays: 20 } })), { timeout: 2000 })
+  })
+
+  it("sends an aging or cutoff change as a beacon when the page unloads (reload, closed tab)", async () => {
+    const sendBeacon = vi.fn<(url: string, body: Blob) => boolean>(() => true)
+    Object.defineProperty(navigator, "sendBeacon", { value: sendBeacon, configurable: true })
+    try {
+      const saveSettings = vi.fn(ok)
+      renderApp(<SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings", "", lifecycleWrites(saveSettings))
+      const hide = screen.getByLabelText("Hide after")
+      fireEvent.change(hide, { target: { value: "20" } })
+      fireEvent.blur(hide)
+      act(() => void window.dispatchEvent(new Event("pagehide")))
+      expect(sendBeacon).toHaveBeenCalledTimes(1)
+      expect(sendBeacon.mock.calls[0][0]).toBe("/api/settings/lists")
+      expect(JSON.parse(await sendBeacon.mock.calls[0][1].text())).toMatchObject({ aging: { olderAfterDays: 3, hideAfterDays: 20 } })
+      await new Promise((r) => setTimeout(r, 700)) // past the pause: nothing is sent twice
+      expect(saveSettings).not.toHaveBeenCalled()
+      // Nothing waiting: a later unload sends nothing.
+      act(() => void window.dispatchEvent(new Event("pagehide")))
+      expect(sendBeacon).toHaveBeenCalledTimes(1)
+    } finally {
+      Reflect.deleteProperty(navigator, "sendBeacon")
+    }
+  })
+
+  it("remembers a beaconed aging or cutoff change for the reload, and saves it the normal way", async () => {
+    const sendBeacon = vi.fn(() => true)
+    Object.defineProperty(navigator, "sendBeacon", { value: sendBeacon, configurable: true })
+    try {
+      renderApp(<SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings", "", lifecycleWrites())
+      const hide = screen.getByLabelText("Hide after")
+      fireEvent.change(hide, { target: { value: "20" } })
+      fireEvent.blur(hide)
+      act(() => void window.dispatchEvent(new Event("pagehide")))
+      cleanup()
+      const saveSettings = vi.fn(ok)
+      renderApp(<SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings", "", lifecycleWrites(saveSettings))
+      expect(screen.getByLabelText("Hide after")).toHaveValue("20")
+      await vi.waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ aging: { olderAfterDays: 3, hideAfterDays: 20 } })), { timeout: 2000 })
+    } finally {
+      Reflect.deleteProperty(navigator, "sendBeacon")
+      sessionStorage.clear()
+    }
+  })
+
+  it("saves a remembered aging change under Strict Mode too (dev runs effects twice)", async () => {
+    sessionStorage.setItem("job-tracker:unsent", JSON.stringify({ lists: { value: { aging: { olderAfterDays: 3, hideAfterDays: 25 }, cutoff: settings.cutoff }, at: Date.now() } }))
+    const saveSettings = vi.fn(ok)
+    renderApp(<SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings", "", lifecycleWrites(saveSettings), jobs, true)
+    expect(screen.getByLabelText("Hide after")).toHaveValue("25")
+    await vi.waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ aging: { olderAfterDays: 3, hideAfterDays: 25 } })), { timeout: 2000 })
+    expect(sessionStorage.getItem("job-tracker:unsent")).toBeNull()
+  })
+
+  it("forgets a remembered change once a newer one is made, so a later reload can't bring it back", async () => {
+    sessionStorage.setItem("job-tracker:unsent", JSON.stringify({ lists: { value: { aging: settings.aging, cutoff: 40 }, at: Date.now() } }))
+    // The tab came back from the back-forward cache: nothing remounted, the entry is still there.
+    const saveSettings = vi.fn(ok)
+    renderApp(<SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings", "", lifecycleWrites(saveSettings))
+    sessionStorage.setItem("job-tracker:unsent", JSON.stringify({ lists: { value: { aging: settings.aging, cutoff: 40 }, at: Date.now() } }))
+    const hide = screen.getByLabelText("Hide after")
+    fireEvent.change(hide, { target: { value: "20" } })
+    fireEvent.blur(hide)
+    expect(sessionStorage.getItem("job-tracker:unsent")).toBeNull()
+  })
+
+  it("falls back to a normal save on unload when the browser has no beacon", async () => {
+    const saveSettings = vi.fn(ok)
+    renderApp(<SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings", "", lifecycleWrites(saveSettings))
+    const hide = screen.getByLabelText("Hide after")
+    fireEvent.change(hide, { target: { value: "20" } })
+    fireEvent.blur(hide)
+    act(() => void window.dispatchEvent(new Event("pagehide")))
+    expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ aging: { olderAfterDays: 3, hideAfterDays: 20 } }))
   })
 })
 
