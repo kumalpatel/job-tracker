@@ -26,6 +26,10 @@ locations, remote flag and description.
    the Phoenix metro in the description ("This role is hybrid", "3 days a week in the office"),
    unless the description also offers a US-remote option ("or remotely within the United States").
 5. 5+ years: not excluded. The sentence asking for it is stored as a flag.
+
+Settings can narrow rules 4 and 5 (targeting.py): turn each of the three places or remote off, and
+set the most years a job may *require* (preferred years never drop a job). The defaults are the
+rules above, so nothing changes until a setting does.
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from .models import RoleFamily
+from .targeting import DEFAULT as DEFAULT_TARGETING
+from .targeting import PLACE_LABELS, Targeting
 
 # ---------------- Role family ----------------
 
@@ -345,17 +351,24 @@ _AZ_ONLY_PLACE = re.compile(r"\b(phoenix|scottsdale|tempe|chandler|gilbert|tucso
 Peoria and Mesa also exist elsewhere, so they need "AZ" / "Arizona"."""
 
 
-def is_az_place(location: str) -> bool:
+_PLACE_GROUP = {"tucson": "tucson", "prescott": "prescott"}
+"""Which Settings place a city belongs to; every other AZ_PLACES city is the Phoenix metro."""
+
+
+def az_place_groups(location: str) -> frozenset[str]:
+    """The Settings places (targeting.PLACE_KEYS) this location is in: empty if it isn't in one."""
     t = _plain(location)
-    if _AZ_PLACE.search(t) and _AZ_STATE.search(t):
-        return True
-    # A bare metro name, with no other state or country named.
-    return bool(
-        _AZ_ONLY_PLACE.search(t)
-        and not _US_STATE_ABBR.search(location)
-        and not _US_STATE_NAMES.search(t)
-        and not _NON_US.search(t)
-    )
+    if _AZ_STATE.search(t):
+        cities = _AZ_PLACE.findall(t)
+    elif not (_US_STATE_ABBR.search(location) or _US_STATE_NAMES.search(t) or _NON_US.search(t)):
+        cities = _AZ_ONLY_PLACE.findall(t)  # a bare metro name, with no other state or country named
+    else:
+        cities = []
+    return frozenset(_PLACE_GROUP.get(c, "phoenix_metro") for c in cities)
+
+
+def is_az_place(location: str) -> bool:
+    return bool(az_place_groups(location))
 
 
 def _mentions_us(location: str) -> bool:
@@ -376,18 +389,37 @@ def _remote_only_in_another_state(location: str) -> bool:
 
 
 def location_problem(
-    locations: Iterable[str], remote: bool, description: str = "", *, title: str = ""
+    locations: Iterable[str],
+    remote: bool,
+    description: str = "",
+    *,
+    title: str = "",
+    targeting: Targeting = DEFAULT_TARGETING,
 ) -> str | None:
-    """None if the job is in the Phoenix metro / Tucson / Prescott, or remote within the US.
-    Otherwise a short reason."""
+    """None if the job is in one of the places Settings has on (Phoenix metro / Tucson / Prescott),
+    or remote within the US while remote is on. Otherwise a short reason."""
     locs = [loc for loc in locations if loc and loc.strip()]
-    if any(is_az_place(loc) for loc in locs):
+    groups = [(loc, az_place_groups(loc)) for loc in locs]
+    if any(g & targeting.places for _, g in groups):
         return None
-    return remote_problem(locs, remote, description, title=title)
+    off = next(((loc, sorted(g)[0]) for loc, g in groups if g), None)
+    problem = remote_problem(locs, remote, description, title=title, places=targeting.places)
+    if targeting.remote and problem is None:
+        return None
+    if off is not None:
+        return f"{PLACE_LABELS[off[1]]} is off in Settings ({off[0]})"
+    if problem is None:
+        return "remote is off in Settings"
+    return problem
 
 
 def remote_problem(
-    locations: Iterable[str], remote: bool, description: str = "", *, title: str = ""
+    locations: Iterable[str],
+    remote: bool,
+    description: str = "",
+    *,
+    title: str = "",
+    places: frozenset[str] = DEFAULT_TARGETING.places,
 ) -> str | None:
     """None if the job is remote within the US (the module docstring, rule 4). Otherwise a short
     reason. Shared by the location filter and the score's "Remote (US)" boost. The title counts as
@@ -409,20 +441,21 @@ def remote_problem(
         return f"remote, but only in another state ({other_state[0]})"
     if (limit := _state_limit(f"{title}\n{description}")) is not None:
         return f"remote, but only in another state ({limit})"
-    if (tie := _office_tie(description)) is not None and not said(_US_REMOTE_OPTION, description, after=None):
+    if (tie := _office_tie(description, places)) is not None and not said(_US_REMOTE_OPTION, description, after=None):
         return f"tied to an office ({tie})"
     return None
 
 
-def _office_tie(description: str) -> str | None:
-    """The first wording that ties this role to an office outside Arizona. A Phoenix-metro office is
-    fine (that's local), and so are rules for other postings ("Roles posted in New York are hybrid")."""
+def _office_tie(description: str, places: frozenset[str] = DEFAULT_TARGETING.places) -> str | None:
+    """The first wording that ties this role to an office that isn't local. An office in a place
+    that's on in Settings (the Phoenix metro, Tucson, Prescott by default) is fine, and so are rules
+    for other postings ("Roles posted in New York are hybrid")."""
     for m in _OFFICE_TIE.finditer(description or ""):
         if negated(description, m):  # "This role is not hybrid"
             continue
         sentence_start = max(description.rfind(".", 0, m.start()), description.rfind("\n", 0, m.start()), m.start() - 250) + 1
         before = description[sentence_start : m.start()]
-        if _OTHER_POSTINGS.search(before) or is_az_place(before + m.group(0) + description[m.end() : m.end() + 40]):
+        if _OTHER_POSTINGS.search(before) or az_place_groups(before + m.group(0) + description[m.end() : m.end() + 40]) & places:
             continue
         return m.group(0).strip()
     return None
@@ -905,6 +938,13 @@ def years_asked(description: str) -> tuple[int, str] | None:
     return best.years, best.sentence
 
 
+def required_years(description: str) -> int | None:
+    """The most years the description *requires* (asks marked preferred don't count; a range counts
+    by its low end; years in lieu of a degree aren't asks at all). None if it requires none."""
+    required = [a.years for a in years_asks(description) if not a.preferred]
+    return max(required) if required else None
+
+
 def years_flag(description: str) -> str | None:
     """The sentence asking for the most years, if that's FIVE_PLUS or more. A range counts by its
     low end, so "3-5 years" is not flagged and "5-7 years" is."""
@@ -936,7 +976,17 @@ class FilterResult:
     flags: tuple[str, ...] = field(default=())
 
 
-def evaluate(*, title: str, employment_type: str, locations: Iterable[str], remote: bool, description: str) -> FilterResult:
+def evaluate(
+    *,
+    title: str,
+    employment_type: str,
+    locations: Iterable[str],
+    remote: bool,
+    description: str,
+    targeting: Targeting = DEFAULT_TARGETING,
+) -> FilterResult:
+    """The filters for one job. `targeting` is what Settings says to look for; the default is what
+    the run did before Settings could change it."""
     classified = _classify(title)
     family = classified.family
     reason: str | None = None
@@ -950,8 +1000,10 @@ def evaluate(*, title: str, employment_type: str, locations: Iterable[str], remo
         reason = f"level: title says {senior!r}"
     elif (kind := not_full_time(employment_type, title)) is not None:
         reason = f"not full-time ({kind})"
+    elif (limit := targeting.max_required_years) is not None and (asked := required_years(description)) is not None and asked > limit:
+        reason = f"requires {asked}+ years (your limit in Settings is {limit})"
     else:
-        reason = location_problem(list(locations), remote, description, title=title)
+        reason = location_problem(list(locations), remote, description, title=title, targeting=targeting)
     flag = years_flag(description)
     return FilterResult(role_family=family, excluded_reason=reason, flags=(flag,) if flag else ())
 

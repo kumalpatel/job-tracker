@@ -34,11 +34,16 @@ from .collectors.indeed import IndeedResult
 from .discovery import boards_in, is_short_link, parse_board_url
 from .fetch import BoardNotFound, Fetcher, FetchError, HostDown, RedirectResolver, RobotsDisallowed
 from .models import ATS_NAMES, UNKNOWN_COMPANY, CollectorError, NormalizedJob
+from .targeting import DEFAULT as DEFAULT_TARGETING
+from .targeting import Targeting
 
 log = logging.getLogger(__name__)
 
 CollectFn = Callable[[str, str, Fetcher, str | None], list[NormalizedJob]]
-IndeedFn = Callable[[], IndeedResult]
+IndeedFn = Callable[..., IndeedResult]
+"""`collectors.indeed.collect_all`, or a fake in tests. Called with no arguments, or with
+`searches=` (run_feed.py passes the searches Settings still wants), so it must accept that keyword
+whenever Settings turns the Phoenix metro or remote off."""
 ProgressFn = Callable[[str, "int | None", "int | None"], None]
 """(stage, done, total): told where a run is, for the dashboard's Refresh button (see runlock)."""
 RunStatus = Literal["running", "ok", "partial", "failed"]
@@ -381,6 +386,7 @@ def dry_run(
     indeed_fn: IndeedFn | None = None,
     sources: Collection[str] = ALL_SOURCES,
     known_short_links: dict[str, str | None] | None = None,
+    targeting: Targeting = DEFAULT_TARGETING,
 ) -> RunSummary:
     """Collect without touching the database, and work out stage counts from this run's jobs alone
     (no history, so nothing is linked to past records). Short links already in
@@ -425,12 +431,14 @@ def dry_run(
         summary.boards_added = [
             f"{ats}/{slug}" for (ats, slug) in boards_in(indeed_jobs) if (ats, slug.lower()) not in known and ats in sources
         ]
-    summary.stages = stage_counts_in_memory(collected)
+    summary.stages = stage_counts_in_memory(collected, targeting)
     summary.status = summary.finish_status()
     return summary
 
 
-def stage_counts_in_memory(collected: list[tuple[NormalizedJob, str | None]]) -> list[db.StageCounts]:
+def stage_counts_in_memory(
+    collected: list[tuple[NormalizedJob, str | None]], targeting: Targeting = DEFAULT_TARGETING
+) -> list[db.StageCounts]:
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
     records = [
         dedupe.Record(
@@ -459,7 +467,12 @@ def stage_counts_in_memory(collected: list[tuple[NormalizedJob, str | None]]) ->
             continue
         t[1] += 1
         result = filters.evaluate(
-            title=j.title, employment_type=j.employment_type, locations=j.locations, remote=j.remote, description=j.description
+            title=j.title,
+            employment_type=j.employment_type,
+            locations=j.locations,
+            remote=j.remote,
+            description=j.description,
+            targeting=targeting,
         )
         if result.excluded_reason is None:
             t[2] += 1

@@ -4,7 +4,7 @@ Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → st
 
     uv run python run_feed.py                      # every active board + Indeed; store; score; log the run
     uv run python run_feed.py --dry-run            # collect and count; nothing written, nothing scored
-    uv run python run_feed.py --sources indeed     # only some sources (comma-separated)
+    uv run python run_feed.py --sources indeed     # only some sources (comma-separated), whatever Settings says
     uv run python run_feed.py --score-only         # re-apply the filters, re-score the stored jobs; collect nothing
     uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
     uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume (asks first), re-filter, re-score
@@ -14,12 +14,16 @@ Only one command that writes runs at a time: a second one stops at once with exi
 
 Every other run warns in one line when the LaTeX resume changed since data/resume.md was built.
 
+Without --sources, a run checks the sources that are on in Settings (all of them by default), and
+the filters follow what Settings says to look for (job_tracker/targeting.py).
+
 Ends with a table per source: found / after dedupe / after filters / new.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import signal
 import sqlite3
@@ -27,7 +31,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from job_tracker import db, resume, resume_sync, runlock, schedule, score
+from job_tracker import db, resume, resume_sync, runlock, schedule, score, targeting
 from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
@@ -50,8 +54,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--sources",
         type=_sources,
-        default=list(ALL_SOURCES),
-        help=f"comma-separated subset of {','.join(ALL_SOURCES)} (default: all)",
+        default=None,
+        help=f"comma-separated subset of {','.join(ALL_SOURCES)} (default: the ones on in Settings)",
     )
     p.add_argument("--resume", default=str(resume.DEFAULT_RESUME_PATH), help="resume to score against (default: data/resume.md)")
     p.add_argument("--score-only", action="store_true", help="re-apply the filters and score the stored jobs; collect nothing")
@@ -210,6 +214,12 @@ def _run(
             log.error("can't open the database %s: %s", args.db, exc)
             return 2
 
+    if conn is not None:
+        wanted, on = targeting.load(conn), targeting.enabled_sources(conn)
+    else:
+        wanted, on = _stored_settings(args.db)
+    sources, indeed_fn = _what_to_check(args.sources, on, wanted, indeed_fn, log)
+
     # launchd, cron wrappers and the UI stop a run with SIGTERM; turn it into SystemExit so the run
     # row is closed as 'interrupted' instead of being left 'running'.
     previous = signal.signal(signal.SIGTERM, _raise_system_exit)
@@ -217,7 +227,12 @@ def _run(
         with fetcher_factory() as fetcher:
             if conn is None:
                 summary = dry_run(
-                    seeds, fetcher, indeed_fn=indeed_fn, sources=args.sources, known_short_links=_stored_short_links(args.db)
+                    seeds,
+                    fetcher,
+                    indeed_fn=indeed_fn,
+                    sources=sources,
+                    known_short_links=_stored_short_links(args.db),
+                    targeting=wanted,
                 )
             else:
                 added = db.sync_seed_companies(conn, seeds)
@@ -235,7 +250,7 @@ def _run(
                     conn,
                     fetcher,
                     indeed_fn=indeed_fn,
-                    sources=args.sources,
+                    sources=sources,
                     progress=progress.stage if progress else None,
                     on_run_id=progress.run_id if progress else None,
                 )
@@ -269,6 +284,48 @@ def _run(
     if report:
         print("\n".join(report))  # after the run summary, so it reads last
     return 1 if summary.status == "failed" else score_code
+
+
+def _what_to_check(
+    flag: list[str] | None,
+    on: Sequence[str],
+    wanted: targeting.Targeting,
+    indeed_fn: IndeedFn | None,
+    log: logging.Logger,
+) -> tuple[list[str], IndeedFn | None]:
+    """The sources this run checks: --sources if given (a one-off, whatever Settings says), else the
+    ones on in Settings. Indeed runs only the searches Settings still wants (Phoenix metro and
+    remote); with both off it isn't searched at all."""
+    if flag is not None:
+        sources = list(flag)
+    else:
+        sources = list(on)
+        if off := [s for s in ALL_SOURCES if s not in on]:
+            log.info("off in Settings, not checked: %s", ", ".join(off))
+    if indeed_fn is not None and "indeed" in sources and (not wanted.phoenix_metro or not wanted.remote):
+        searches = indeed.searches_for(phoenix_metro=wanted.phoenix_metro, remote=wanted.remote)
+        if not searches:
+            log.info("Indeed not searched: Phoenix metro and remote are both off in Settings")
+            sources.remove("indeed")
+        else:
+            log.info("Indeed: %s search only (the other is off in Settings)", "remote" if wanted.remote else "Phoenix metro")
+            indeed_fn = functools.partial(indeed_fn, searches=searches)
+    return sources, indeed_fn
+
+
+def _stored_settings(path) -> tuple[targeting.Targeting, tuple[str, ...]]:
+    """Settings for a dry run, read without changing the database (as _stored_short_links does).
+    The defaults if there's no database yet."""
+    try:
+        raw = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    except (sqlite3.Error, ValueError):
+        return targeting.DEFAULT, targeting.SOURCE_KEYS
+    try:
+        return targeting.load(raw), targeting.enabled_sources(raw)
+    except sqlite3.Error:
+        return targeting.DEFAULT, targeting.SOURCE_KEYS
+    finally:
+        raw.close()
 
 
 def _refilter_and_score(
