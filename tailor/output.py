@@ -71,7 +71,8 @@ def was_applied(conn: sqlite3.Connection, job_id: int) -> bool:
     return applied_at(conn, job_id) is not None
 
 
-def _rel(folder: Path) -> str:
+def rel(folder: Path) -> str:
+    """The folder as the `applications` table stores it (relative to the repo when inside it)."""
     try:
         return str(folder.resolve().relative_to(REPO_ROOT))
     except ValueError:
@@ -88,7 +89,7 @@ def _inside(folder: Path, root: Path) -> bool:
 
 
 def _row(conn: sqlite3.Connection, folder: Path) -> sqlite3.Row | None:
-    return conn.execute("SELECT job_id, sent_at FROM applications WHERE folder = ?", (_rel(folder),)).fetchone()
+    return conn.execute("SELECT job_id, sent_at FROM applications WHERE folder = ?", (rel(folder),)).fetchone()
 
 
 def choose_folder(
@@ -185,7 +186,7 @@ def link(
                    keyword_match_base = excluded.keyword_match_base,
                    keyword_match_tailored = excluded.keyword_match_tailored
                WHERE applications.job_id = excluded.job_id AND applications.sent_at IS NULL""",
-            (job_id, _rel(folder), now, now, int(needs_answers), base_score, tailored_score),
+            (job_id, rel(folder), now, now, int(needs_answers), base_score, tailored_score),
         )
         if cur.rowcount != 1:
             raise TailorError(f"{folder} is already linked to another job or was sent; its row was not changed")

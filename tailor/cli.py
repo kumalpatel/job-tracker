@@ -2,7 +2,11 @@
 
 Exit codes: 0 done, 1 error (nothing written), 2 bad arguments (argparse), 3 the fact check still
 failed after 2 rewrites (nothing written; it lists what it caught), 4 still over one page after
-every bullet that can go was dropped (nothing written; it says what to cut).
+every bullet that can go was dropped (nothing written; it says what to cut), 5 another tailor run
+is already going (nothing done).
+
+The whole run holds `tailor.lock` next to the database and keeps `tailor-progress.json` up to date
+(tailor/progress.py), so the dashboard's Tailor button can show the step and how it ended.
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ from pathlib import Path
 
 from job_tracker import db
 
-from . import build, library, output, pipeline
+from . import build, library, output, pipeline, progress
 from .claude import TailorError, claude_runner
 from .jobinput import load as load_job
 
@@ -26,6 +30,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--applications-dir", default=str(output.DEFAULT_APPLICATIONS), help="where job folders go (default: applications/)")
     p.add_argument("--model", default=None, help="Claude model for the headless calls (default: your Claude Code default)")
     return p.parse_args(argv)
+
+
+DB_WAIT_MS = 120_000
+"""How long the run waits for the database when a collect run is writing (default is 5 s): a
+tailor run may go alongside Refresh, and losing 2 minutes of work at the last write would be worse."""
 
 
 def _say(message: str) -> None:
@@ -70,9 +79,25 @@ def main(argv: list[str] | None = None) -> int:
         _say(f"tailor: error: no database at {db_path} (check --db)")
         return 1
     try:
+        with progress.hold(db_path, args.job) as prog:
+            code, folder, error = _run(args, resume_dir, db_path, prog)
+            prog.finish(code, folder=folder, error=error)
+            return code
+    except progress.TailorBusy as exc:
+        _say(f"tailor: {exc}")
+        return 5
+    except progress.LockError as exc:
+        _say(f"tailor: error: {exc}")
+        return 1
+
+
+def _run(args, resume_dir: Path, db_path: Path, prog: progress.Progress) -> tuple[int, str | None, dict | None]:
+    try:
         conn = db.connect(db_path)
+        conn.execute(f"PRAGMA busy_timeout = {DB_WAIT_MS}")
         lib = library.load(resume_dir)
         job = load_job(args.job, conn)
+        prog.job_found(job.job_id, job.company, job.title)
         _say(f"tailoring for {job.title or 'the job'}{f' at {job.company}' if job.company else ''} ({job.source})")
         result = pipeline.tailor(
             job,
@@ -82,18 +107,20 @@ def main(argv: list[str] | None = None) -> int:
             lib,
             Path(args.applications_dir).expanduser(),
             log=_say,
+            on_step=prog.step,
         )
     except build.StillTooLong as exc:
         _say(f"tailor: {exc}")
-        return 4
+        return 4, None, {"kind": "too_long", "message": str(exc), "dropped": exc.dropped}
     except pipeline.FactCheckFailed as exc:
         _say(f"tailor: {exc}")
-        return 3
+        failures = [{"claim_id": f["claim_id"], "text": f.get("text", ""), "problem": f.get("problem") or ""} for f in exc.failures]
+        return 3, None, {"kind": "fact_check", "message": str(exc), "failures": failures, "questions": exc.questions}
     except TailorError as exc:
         _say(f"tailor: error: {exc}")
-        return 1
+        return 1, None, {"kind": "error", "message": str(exc)}
     print(report(result))
-    return 0
+    return 0, output.rel(result.folder), None
 
 
 if __name__ == "__main__":

@@ -20,9 +20,12 @@ FACT_CHECK_REWRITES = 2
 
 
 class FactCheckFailed(TailorError):
-    def __init__(self, message: str, caught: list[dict]):
+    def __init__(self, message: str, caught: list[dict], failures: list[dict] | None = None, questions: list[str] | None = None):
         super().__init__(message)
         self.caught = caught
+        self.failures = failures or []
+        """The claims the last try still failed on (the ones that stopped the run)."""
+        self.questions = questions or []
 
 
 @dataclass
@@ -83,10 +86,14 @@ def tailor(
     lib: library.Library,
     applications_root: Path,
     log: Callable[[str], None] = print,
+    on_step: Callable[[int, int | None], None] = lambda _n, _rewrite: None,
 ) -> Result:
+    """`on_step(n, rewrite)` is told when each of the 6 steps starts (rewrite: which rewrite of
+    step 3, or None), for the dashboard's progress file."""
     view = library.prompt_view(lib)
 
     log("1/6 parse the job")
+    on_step(1, None)
     parsed = ask(runner, "parse", prompts.parse(job.description, job.company, job.title), schemas.PARSE)
     company = job.company or parsed["company"] or "unknown-company"
     title = job.title or parsed["title"]
@@ -95,6 +102,7 @@ def tailor(
         raise TailorError("parse: the posting gave no keywords to match on; is the description complete?")
 
     log("2/6 match requirements to the library")
+    on_step(2, None)
     matched = ask(
         runner, "match", prompts.match(parsed, view), schemas.MATCH, check=lambda v: checks.match_errors(v, lib)
     )
@@ -107,6 +115,7 @@ def tailor(
     for attempt in range(FACT_CHECK_REWRITES + 1):
         attempts = attempt + 1
         log("3/6 write the resume" + (f" (rewrite {attempt} of {FACT_CHECK_REWRITES})" if attempt else ""))
+        on_step(3, attempt or None)
         written = ask(
             runner,
             "resume",
@@ -119,6 +128,7 @@ def tailor(
         suggestions = list(written["library_suggestions"])
 
         log("4/6 fact check (a separate call)")
+        on_step(4, attempt or None)
         claims = claims_for(picks, lib)
         verdict = ask(
             runner,
@@ -145,6 +155,8 @@ def tailor(
             + ("\nIts questions for you (not saved anywhere; answer them in the library, then run again):\n"
                + "\n".join(f"  - {q}" for q in questions) if questions else ""),
             caught,
+            failures=failures,
+            questions=questions,
         )
     for c in caught:
         c["outcome"] = "rewritten or dropped in a later try"
@@ -155,7 +167,7 @@ def tailor(
         folder, replace, why_folder = output.choose_folder(conn, applications_root, job.job_id, company, title)
         built, base_score, tailored_score, missing, questions = _build_and_publish(
             conn, job, lib, builder, applications_root, folder, replace, picks, rank,
-            parsed, matched, caught, kws, suggestions, company, title, attempts, log,
+            parsed, matched, caught, kws, suggestions, company, title, attempts, log, on_step,
         )  # fmt: skip
         linked = job.job_id is not None
         if linked:
@@ -187,7 +199,7 @@ def tailor(
 
 def _build_and_publish(
     conn, job, lib, builder, applications_root, folder, replace, picks, rank,
-    parsed, matched, caught, kws, suggestions, company, title, attempts, log,
+    parsed, matched, caught, kws, suggestions, company, title, attempts, log, on_step,
 ):  # fmt: skip
     """Build, score and write into a staging folder, then move it into place. Runs under the lock."""
     staging = output.staging_for(folder)
@@ -195,6 +207,7 @@ def _build_and_publish(
         with tempfile.TemporaryDirectory(prefix="tailor-") as tmp:
             work = Path(tmp)
             log("5/6 build to one page")
+            on_step(5, None)
             built = build.build_one_page(
                 picks, rank, lib, builder, work, f"tailor-{folder.name}", staging / "resume.pdf", log=log
             )
@@ -208,6 +221,7 @@ def _build_and_publish(
                 raise TailorError(f"couldn't build the base resume for the keyword match:\n{base_result.message}")
 
             log("6/6 keyword match and questions")
+            on_step(6, None)
             base_score = keywords.score_pdf(base_pdf, kws)
             tailored_score = keywords.score_pdf(built.pdf, kws)
             missing = keywords.classify_missing(tailored_score.missed, lib)

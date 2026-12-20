@@ -26,6 +26,10 @@ from .library import Library
 class StillTooLong(TailorError):
     """Every droppable bullet is gone and it still runs past one page."""
 
+    def __init__(self, message: str, dropped: list[str] | None = None):
+        super().__init__(message)
+        self.dropped = list(dropped or [])
+
 
 @dataclass
 class BuildResult:
@@ -117,7 +121,8 @@ def build_one_page(
                 "and fonts and spacing are never shrunk).\n"
                 f"Dropped so far: {', '.join(dropped) or 'nothing'}.\n"
                 "Tell me what to cut: a project, or the summary shortened.\n"
-                f"Builder said:\n{result.message}"
+                f"Builder said:\n{result.message}",
+                dropped,
             )
         weakest = candidates[0]
         log(f"  over one page; dropping the weakest bullet: {weakest}")
