@@ -348,6 +348,26 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 """
 
 
+_SCHEMA_V8 = """
+-- One row per tailored resume (TAILORING SPEC.md §4): the job's output folder under applications/,
+-- so the job page can open it. sent_at is set when the job was already applied (or further) the
+-- next time it's tailored: that folder is "what I sent" and is never written again; tailoring
+-- after that makes a new folder. Only jobs in the database get a row (a pasted file doesn't).
+CREATE TABLE applications (
+    id                     INTEGER PRIMARY KEY,
+    job_id                 INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    folder                 TEXT NOT NULL UNIQUE,
+    created_at             TEXT NOT NULL,
+    updated_at             TEXT NOT NULL,
+    needs_answers          INTEGER NOT NULL DEFAULT 0 CHECK (needs_answers IN (0, 1)),
+    keyword_match_base     INTEGER CHECK (keyword_match_base IS NULL OR keyword_match_base BETWEEN 0 AND 100),
+    keyword_match_tailored INTEGER CHECK (keyword_match_tailored IS NULL OR keyword_match_tailored BETWEEN 0 AND 100),
+    sent_at                TEXT
+);
+CREATE INDEX applications_job ON applications(job_id);
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -363,6 +383,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V5),
     Migration(_SCHEMA_V6),
     Migration(_SCHEMA_V7),
+    Migration(_SCHEMA_V8),
 )
 
 
