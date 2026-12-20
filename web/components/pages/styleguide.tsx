@@ -378,6 +378,10 @@ function PanelBody({ theme }: { theme: "light" | "dark" }) {
             Include remote jobs
             <Switch defaultChecked className="data-checked:bg-brand" />
           </label>
+          <label className="flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-sm">
+            Check every morning
+            <Switch className="data-checked:bg-brand" />
+          </label>
           <Slider defaultValue={[60]} min={0} max={90} step={5} thumbLabel={`Sample slider (${theme})`} />
         </div>
       </Group>
