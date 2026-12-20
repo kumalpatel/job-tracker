@@ -69,8 +69,8 @@ export type Job = {
 /** Untouched new jobs move to Older after `olderAfterDays`, and are hidden after `hideAfterDays`. */
 export type AgingRule = { olderAfterDays: number; hideAfterDays: number }
 
-/** The three places Settings can turn on or off (job_tracker/targeting.py PLACE_KEYS). */
-export type PlaceKey = "phoenix_metro" | "tucson" | "prescott"
+/** The places Settings can turn on or off (job_tracker/targeting.py PLACE_KEYS). */
+export type PlaceKey = "phoenix_metro" | "tucson" | "prescott" | "casa_grande_maricopa"
 /** The sources a run can check (job_tracker/targeting.py SOURCE_KEYS). */
 export type SourceKey = "greenhouse" | "lever" | "ashby" | "workable" | "indeed"
 

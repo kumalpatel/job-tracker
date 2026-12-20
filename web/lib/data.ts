@@ -400,13 +400,19 @@ function readSources(): SourceInfo[] {
   return [board("greenhouse"), board("lever"), board("ashby"), board("workable"), info("indeed", indeedSearches(parseFilters(settingValue("filters"))), null)]
 }
 
-/** What Indeed will search, which follows the Phoenix metro and remote filters (run_feed.py _what_to_check). */
+/**
+ * What Indeed will search (run_feed.py _what_to_check): the Phoenix search while Phoenix metro or
+ * Casa Grande & Maricopa is on (its 50 miles reach both towns), the remote one while remote is on.
+ */
 function indeedSearches(f: Filters): string {
-  const phoenix = f.places.phoenix_metro
-  if (phoenix && f.remote) return "Search: tech roles near Phoenix, and remote in the US"
-  if (phoenix) return "Search: tech roles near Phoenix (remote jobs are off)"
-  if (f.remote) return "Search: remote tech roles in the US (Phoenix metro is off)"
-  return "Not searched: Phoenix metro and remote jobs are both off"
+  const metro = f.places.phoenix_metro
+  const phoenix = metro || f.places.casa_grande_maricopa
+  if (metro && f.remote) return "Search: tech roles near Phoenix, and remote in the US"
+  if (metro) return "Search: tech roles near Phoenix (remote jobs are off)"
+  if (phoenix && f.remote) return "Search: remote tech roles in the US, and tech roles near Phoenix to reach Casa Grande & Maricopa"
+  if (phoenix) return "Search: tech roles near Phoenix, to reach Casa Grande & Maricopa (remote jobs are off)"
+  if (f.remote) return "Search: remote tech roles in the US (Phoenix metro and Casa Grande & Maricopa are off)"
+  return "Not searched: Phoenix metro, Casa Grande & Maricopa, and remote jobs are all off"
 }
 
 function checkOf(source: string, rows: { ok: number; error: string | null; name: string | null; slug: string | null }[]): SourceCheck {
