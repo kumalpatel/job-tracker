@@ -443,16 +443,16 @@ def location_problem(
     if off is not None:
         return f"{PLACE_LABELS[off[1]]} is off in Settings ({off[0]})"
     if problem is None:
-        return "remote is off in Settings"
+        return "Remote (US) is off in Settings"
     return problem
 
 
 def _not_in_places(places: frozenset[str], remote_on: bool = True) -> str:
-    """"not in Phoenix metro, Tucson, Prescott or Casa Grande & Maricopa, and not remote", naming
+    """"not in Phoenix Metro, Tucson, Prescott or Casa Grande & Maricopa, and not remote", naming
     only the places that are on in Settings (in Settings' order), and remote only while it's on."""
     names = [PLACE_LABELS[k] for k in PLACE_KEYS if k in places]
     if not names:
-        return "not remote" if remote_on else "every place and remote jobs are off in Settings"
+        return "not remote" if remote_on else "every place and Remote (US) are off in Settings"
     listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
     return f"not in {listed}, and not remote" if remote_on else f"not in {listed}"
 

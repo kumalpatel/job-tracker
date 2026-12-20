@@ -13,11 +13,13 @@ import type { Filters, PlaceKey, SourceKey } from "./types"
 
 export const PLACE_KEYS = ["phoenix_metro", "tucson", "prescott", "casa_grande_maricopa"] as const satisfies PlaceKey[]
 export const PLACE_LABEL: Record<PlaceKey, string> = {
-  phoenix_metro: "Phoenix metro",
+  phoenix_metro: "Phoenix Metro",
   tucson: "Tucson",
   prescott: "Prescott",
   casa_grande_maricopa: "Casa Grande & Maricopa",
 }
+/** The remote filter's name, as its Settings chip and the words about it say. */
+export const REMOTE_LABEL = "Remote (US)"
 export const SOURCE_KEYS = ["greenhouse", "lever", "ashby", "workable", "indeed"] as const satisfies SourceKey[]
 
 /** The choices for "Most years a job can require", loosest first. null: no limit. */

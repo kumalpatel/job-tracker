@@ -130,6 +130,43 @@ describe("job page stepping", () => {
   })
 })
 
+describe("Applications groups", () => {
+  const heading = (name: string) => screen.queryByRole("heading", { level: 3, name: new RegExp(`^${name}`) })
+  const onlyApplied = () => jobs.filter((j) => !["offer", "interviewing"].includes(j.status))
+
+  it("leaves out a stage with nothing in it", () => {
+    renderApp(<Applications />, "/applications", "", undefined, onlyApplied())
+    expect(heading("Applied")).toBeInTheDocument()
+    expect(heading("Offer")).not.toBeInTheDocument()
+    expect(heading("Interviewing")).not.toBeInTheDocument()
+    expect(screen.queryByText("None right now.")).not.toBeInTheDocument()
+  })
+
+  it("still shows a stage you filtered to, even when it's empty", () => {
+    renderApp(<Applications />, "/applications", "stage=offer", undefined, onlyApplied())
+    expect(heading("Offer")).toBeInTheDocument()
+    expect(screen.getByText("None right now.")).toBeInTheDocument()
+  })
+
+  it("doesn't say 'No applications yet' when every application is closed", () => {
+    const onlyClosed = jobs.filter((j) => !["applied", "interviewing", "offer"].includes(j.status))
+    expect(onlyClosed.some((j) => j.status === "closed")).toBe(true)
+    renderApp(<Applications />, "/applications", "", undefined, onlyClosed)
+    expect(screen.queryByText("No applications yet")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /^Closed/ })).toBeInTheDocument()
+    cleanup()
+    renderApp(<Applications />, "/applications", "stage=closed", undefined, onlyClosed)
+    expect(screen.queryByText("No applications yet")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /^Closed/ })).toHaveAttribute("aria-expanded", "true")
+  })
+
+  it("says there are no applications yet when there are none", () => {
+    renderApp(<Applications />, "/applications", "", undefined, jobs.filter((j) => !["applied", "interviewing", "offer", "closed"].includes(j.status)))
+    expect(screen.getByText("No applications yet")).toBeInTheDocument()
+    expect(heading("Applied")).not.toBeInTheDocument()
+  })
+})
+
 describe("Stepping through one stage of Applications", () => {
   it("keeps the stage, and names the new stage when a job moves on", () => {
     const interviewing = jobs.filter((j) => j.status === "interviewing")
@@ -252,17 +289,30 @@ describe("Settings", () => {
     expect(screen.getByRole("button", { name: /Replace/ })).toBeDisabled()
     expect(screen.getByText(/^Coming later: for now the resume is rebuilt/)).toBeInTheDocument()
     for (const sw of screen.getAllByRole("switch", { name: /^Check (Greenhouse|Lever|Ashby|Workable|Indeed)$/ })) expect(sw).not.toHaveAttribute("aria-disabled", "true")
-    expect(screen.getByRole("switch", { name: "Include remote jobs (US)" })).not.toHaveAttribute("aria-disabled", "true")
     expect(screen.getByRole("combobox", { name: "Most years a job can require" })).toHaveTextContent("No limit")
-    for (const p of ["Phoenix metro", "Tucson", "Prescott", "Casa Grande & Maricopa"]) expect(screen.getByRole("button", { name: p })).toHaveAttribute("aria-pressed", "true")
+    // Remote (US) is the fifth chip, after the places, in the same list; there's no remote switch any more.
+    const chips = within(screen.getByRole("group", { name: "Where" })).getAllByRole("button")
+    expect(chips.map((c) => c.textContent)).toEqual(["Phoenix Metro", "Tucson", "Prescott", "Casa Grande & Maricopa", "Remote (US)"])
+    for (const c of chips) expect(c).toHaveAttribute("aria-pressed", "true")
+    expect(screen.queryByRole("switch", { name: /remote/i })).not.toBeInTheDocument()
     expect(screen.getByText(/untouched jobs pass these filters/)).toHaveTextContent("Right now: 142 untouched jobs pass these filters.")
   })
+
+  it("turns Remote (US) off like a place chip, and warns once every chip is off", async () => {
+    const t = setup()
+    for (const name of ["Phoenix Metro", "Tucson", "Prescott", "Casa Grande & Maricopa"]) fireEvent.click(screen.getByRole("button", { name }))
+    expect(screen.queryByText(/Nothing can pass these filters/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Remote (US)" }))
+    expect(screen.getByRole("button", { name: "Remote (US)" })).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByText("Nothing can pass these filters: turn on a place or Remote (US).")).toBeInTheDocument()
+    await vi.waitFor(() => expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: false, tucson: false, prescott: false, casa_grande_maricopa: false }, remote: false } }), { timeout: 3000 })
+  }, 10_000)
 
   it("saves a filter change, re-scores, and shows the count before and after", async () => {
     const t = setup()
     await vi.waitFor(() => expect(t.read).toHaveBeenCalled())
     fireEvent.click(screen.getByRole("button", { name: "Tucson" }))
-    fireEvent.click(screen.getByRole("switch", { name: "Include remote jobs (US)" }))
+    fireEvent.click(screen.getByRole("button", { name: "Remote (US)" }))
     expect(screen.getByRole("button", { name: "Tucson" })).toHaveAttribute("aria-pressed", "false")
     expect(screen.getByText(/Re-scoring your matches/)).toHaveTextContent("Before the change, 142 untouched jobs passed.")
     // One save for both changes, once the controls are still.
@@ -285,7 +335,7 @@ describe("Settings", () => {
     t.finish(going)
     await act(() => void window.dispatchEvent(new Event("focus")))
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Refreshing" })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole("switch", { name: "Include remote jobs (US)" }))
+    fireEvent.click(screen.getByRole("button", { name: "Remote (US)" }))
     await vi.waitFor(() => expect(t.saveFilters).toHaveBeenCalledTimes(1), { timeout: 3000 })
     await new Promise((r) => setTimeout(r, 50))
     expect(t.startRescore).not.toHaveBeenCalled()
@@ -374,7 +424,7 @@ describe("Settings", () => {
       cleanup()
       sessionStorage.setItem("job-tracker:unsent", JSON.stringify({ filters: { value: { ...same, remote: false }, at: Date.now() - 120_000 } }))
       const b = setup()
-      expect(screen.getByRole("switch", { name: /remote/i })).toHaveAttribute("aria-checked", "true")
+      expect(screen.getByRole("button", { name: "Remote (US)" })).toHaveAttribute("aria-pressed", "true")
       await new Promise((r) => setTimeout(r, 1200))
       expect(a.saveFilters).not.toHaveBeenCalled()
       expect(b.saveFilters).not.toHaveBeenCalled()

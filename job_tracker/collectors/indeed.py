@@ -58,8 +58,8 @@ class Place:
 
 
 PLACES: tuple[Place, ...] = (
-    Place("Phoenix metro", "Phoenix, AZ", remote=False, distance=50),
-    Place("Remote US", "United States", remote=True),
+    Place("Phoenix Metro", "Phoenix, AZ", remote=False, distance=50),
+    Place("Remote (US)", "United States", remote=True),
 )
 
 HOURS_OLD = 168
@@ -83,8 +83,8 @@ def default_searches() -> list[Search]:
 
 
 def searches_for(*, phoenix: bool, remote: bool) -> list[Search]:
-    """The searches Settings wants: the Phoenix one while Phoenix metro or Casa Grande & Maricopa is
-    on (its 50 miles reach both towns; checked against Indeed, Dec 2026), the Remote US one while
+    """The searches Settings wants: the Phoenix one while Phoenix Metro or Casa Grande & Maricopa is
+    on (its 50 miles reach both towns; checked against Indeed, Dec 2026), the Remote (US) one while
     remote is on. Tucson and Prescott have no search of their own (they're outside those 50 miles),
     so they only decide what passes the filter."""
     return [s for s in default_searches() if (s.place.remote and remote) or (not s.place.remote and phoenix)]

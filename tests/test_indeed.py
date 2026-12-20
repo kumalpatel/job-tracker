@@ -125,8 +125,8 @@ class FakeScrape:
         return value
 
 
-PHX = Place("Phoenix metro", "Phoenix, AZ", remote=False, distance=50)
-REMOTE = Place("Remote US", "United States", remote=True)
+PHX = Place("Phoenix Metro", "Phoenix, AZ", remote=False, distance=50)
+REMOTE = Place("Remote (US)", "United States", remote=True)
 
 
 def test_collect_all_merges_the_same_job_across_searches_and_pauses_between():
@@ -194,7 +194,7 @@ def test_default_searches_cover_every_family_and_both_places():
 
     searches = indeed.default_searches()
     assert set(indeed.SEARCH_TERMS) == {code for code, _ in ROLE_FAMILIES}
-    assert {s.place.label for s in searches} == {"Phoenix metro", "Remote US"}
+    assert {s.place.label for s in searches} == {"Phoenix Metro", "Remote (US)"}
     assert len(searches) == len(indeed.TERMS) * 2 == len({(s.term, s.place.label) for s in searches})
     # Each term, read as a job title, lands in the family it searches for.
     for family, terms in indeed.SEARCH_TERMS.items():

@@ -584,7 +584,7 @@ def test_evaluate_flags_but_does_not_exclude_five_plus_years():
         ("Mechanical Systems Engineer", "full_time", ["Phoenix, AZ"], "hardware or non-software role"),
         ("Senior Data Engineer", "full_time", ["Phoenix, AZ"], "level"),
         ("Data Engineer", "contract", ["Phoenix, AZ"], "not full-time"),
-        ("Data Engineer", "full_time", ["Denver, CO"], "not in Phoenix metro"),
+        ("Data Engineer", "full_time", ["Denver, CO"], "not in Phoenix Metro"),
     ],
 )
 def test_evaluate_reasons(title, etype, locations, reason_starts):

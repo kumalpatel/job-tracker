@@ -22,7 +22,7 @@ export const FAKE_SOURCES: SourceInfo[] = [
   { key: "lever", name: "Lever", boards: 34, what: "34 company job boards", enabled: true, found: 31, check: { state: "ok", checked: 34 } },
   { key: "ashby", name: "Ashby", boards: 22, what: "22 company job boards", enabled: true, found: 19, check: { state: "ok", checked: 22 } },
   { key: "workable", name: "Workable", boards: 25, what: "25 company job boards", enabled: true, found: 12, check: { state: "partial", checked: 25, failed: 2, problems: [{ name: "Northwind", error: "HTTP 503" }, { name: "Arroyo Health", error: "timed out" }] } },
-  { key: "indeed", name: "Indeed", boards: null, what: "Search: software or data, Phoenix metro", enabled: false, found: 0, check: { state: "unchecked" } },
+  { key: "indeed", name: "Indeed", boards: null, what: "Search: software or data, Phoenix Metro", enabled: false, found: 0, check: { state: "unchecked" } },
 ]
 
 export const FAKE_RESUME: Resume = {
@@ -1391,7 +1391,7 @@ export const FAKE_JOBS: Job[] = [
     "reasons": [
       "Python and React both required, your two strongest skills",
       "“Engineer I” level is a direct fit for 0–3 years",
-      "Chandler on-site, inside your Phoenix metro filter"
+      "Chandler on-site, inside your Phoenix Metro filter"
     ],
     "flags": [],
     "about": "Saltriver Medical Group is a physician-owned network with 60 locations in Arizona.",

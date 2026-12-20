@@ -143,7 +143,7 @@ def test_casa_grande_and_maricopa_is_a_place_of_its_own():
     # With the Phoenix metro off, Casa Grande on still lets a Casa Grande job in, and not a Phoenix one.
     no_phoenix = Targeting(places=frozenset({"casa_grande_maricopa"}), remote=False)
     assert job(["Casa Grande, AZ"], targeting=no_phoenix).excluded_reason is None
-    assert job(["Phoenix, AZ"], targeting=no_phoenix).excluded_reason == "Phoenix metro is off in Settings (Phoenix, AZ)"
+    assert job(["Phoenix, AZ"], targeting=no_phoenix).excluded_reason == "Phoenix Metro is off in Settings (Phoenix, AZ)"
 
 
 def test_a_shared_city_name_alone_doesnt_count_as_arizona():
@@ -180,7 +180,7 @@ def test_the_phoenix_search_is_wanted_for_the_metro_or_casa_grande(places, phoen
     t = Targeting(places=frozenset(places))
     assert t.phoenix_search is phoenix
     labels = {s.place.label for s in indeed.searches_for(phoenix=t.phoenix_search, remote=True)}
-    assert labels == ({"Phoenix metro", "Remote US"} if phoenix else {"Remote US"})
+    assert labels == ({"Phoenix Metro", "Remote (US)"} if phoenix else {"Remote (US)"})
 
 
 def test_an_office_in_casa_grande_follows_its_switch():
@@ -201,24 +201,24 @@ def test_a_place_turned_off_drops_jobs_only_there():
 
 def test_remote_off_drops_remote_only_jobs():
     no_remote = Targeting(remote=False)
-    assert job(["Remote - US"], targeting=no_remote).excluded_reason == "remote is off in Settings"
+    assert job(["Remote - US"], targeting=no_remote).excluded_reason == "Remote (US) is off in Settings"
     assert job(["Phoenix, AZ", "Remote - US"], targeting=no_remote).excluded_reason is None
     # A job that failed the remote rule anyway keeps its own reason.
     # With remote off, the reason doesn't suggest a remote job would pass.
     assert job(["Denver, CO"], targeting=no_remote).excluded_reason == (
-        "not in Phoenix metro, Tucson, Prescott or Casa Grande & Maricopa (Denver, CO)"
+        "not in Phoenix Metro, Tucson, Prescott or Casa Grande & Maricopa (Denver, CO)"
     )
     all_off = Targeting(places=frozenset(), remote=False)
-    assert job(["Denver, CO"], targeting=all_off).excluded_reason == "every place and remote jobs are off in Settings (Denver, CO)"
+    assert job(["Denver, CO"], targeting=all_off).excluded_reason == "every place and Remote (US) are off in Settings (Denver, CO)"
     assert job(["Remote - US"], targeting=DEFAULT).excluded_reason is None
 
 
 def test_outside_reason_names_the_places_that_are_on():
     assert job(["Denver, CO"], targeting=DEFAULT).excluded_reason == (
-        "not in Phoenix metro, Tucson, Prescott or Casa Grande & Maricopa, and not remote (Denver, CO)"
+        "not in Phoenix Metro, Tucson, Prescott or Casa Grande & Maricopa, and not remote (Denver, CO)"
     )
     two = Targeting(places=frozenset({"tucson", "phoenix_metro"}))
-    assert job(["Denver, CO"], targeting=two).excluded_reason == "not in Phoenix metro or Tucson, and not remote (Denver, CO)"
+    assert job(["Denver, CO"], targeting=two).excluded_reason == "not in Phoenix Metro or Tucson, and not remote (Denver, CO)"
     one = Targeting(places=frozenset({"prescott"}))
     assert job(["Denver, CO"], targeting=one).excluded_reason == "not in Prescott, and not remote (Denver, CO)"
     none = Targeting(places=frozenset())
@@ -325,10 +325,10 @@ def test_the_sources_flag_still_wins_for_one_run(tmp_path, companies_file):  # n
     "filters, places",
     [
         ({}, None),  # the defaults: Indeed runs its usual searches
-        ({"remote": False}, {"Phoenix metro"}),
+        ({"remote": False}, {"Phoenix Metro"}),
         ({"places": {"phoenix_metro": False}}, None),  # Casa Grande & Maricopa still wants the Phoenix search
-        ({"places": {"phoenix_metro": False, "casa_grande_maricopa": False}}, {"Remote US"}),
-        ({"remote": False, "places": {"phoenix_metro": False}}, {"Phoenix metro"}),
+        ({"places": {"phoenix_metro": False, "casa_grande_maricopa": False}}, {"Remote (US)"}),
+        ({"remote": False, "places": {"phoenix_metro": False}}, {"Phoenix Metro"}),
     ],
 )
 def test_indeed_runs_only_the_searches_settings_wants(tmp_path, companies_file, filters, places):  # noqa: F811
