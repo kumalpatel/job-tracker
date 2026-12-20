@@ -33,10 +33,12 @@ from typing import Protocol
 
 import numpy as np
 
-from . import filters, skills
+from . import filters, skills, targeting
 from .filters import said
 from .models import ROLE_FAMILIES
 from .resume import Resume
+from .targeting import DEFAULT as DEFAULT_TARGETING
+from .targeting import Targeting
 
 log = logging.getLogger(__name__)
 
@@ -241,12 +243,15 @@ class JobRow:
     description: str
 
 
-def adjustments(job: JobRow, match: SkillMatch, now: datetime) -> list[Adjustment]:
+def adjustments(job: JobRow, match: SkillMatch, now: datetime, wanted: Targeting = DEFAULT_TARGETING) -> list[Adjustment]:
+    """Boosts and penalties. Local and remote count only while Settings has that place, or remote, on."""
     out: list[Adjustment] = []
-    city = next((m for loc in job.locations if filters.is_az_place(loc) and (m := _METRO.search(loc))), None)
+    city = next(
+        (m for loc in job.locations if filters.az_place_groups(loc) & wanted.places and (m := _METRO.search(loc))), None
+    )
     if city is not None:
         out.append(Adjustment(LOCATION_POINTS, reason=f"Local: {city.group(1).title()}"))
-    elif filters.remote_problem(job.locations, job.remote, job.description, title=job.title) is None:
+    elif wanted.remote and filters.remote_problem(job.locations, job.remote, job.description, title=job.title, places=wanted.places) is None:
         out.append(Adjustment(LOCATION_POINTS, reason="Remote (US)"))
 
     when, word = (job.posted_at, "Posted") if job.posted_at else (job.first_seen_at, "Found")
@@ -319,11 +324,18 @@ class JobScore:
 
 
 def combine(
-    job: JobRow, *, raw_similarity: float, match: SkillMatch, fit: float, percentile: float, now: datetime
+    job: JobRow,
+    *,
+    raw_similarity: float,
+    match: SkillMatch,
+    fit: float,
+    percentile: float,
+    now: datetime,
+    wanted: Targeting = DEFAULT_TARGETING,
 ) -> JobScore:
     sim = normalise_similarity(raw_similarity)
     base = PERCENTILE_SHARE * percentile + (1 - PERCENTILE_SHARE) * fit
-    adj = adjustments(job, match, now)
+    adj = adjustments(job, match, now, wanted)
     score = round(min(100.0, max(0.0, FIT_POINTS * base + sum(a.points for a in adj))))
 
     # Reasons: whatever added the most points. The fit parts count by their share of the absolute half.
@@ -485,6 +497,7 @@ def score_all(
     now = now or datetime.now(UTC)
     jobs = feed_pool(conn)
     summary = ScoreSummary()
+    wanted = targeting.load(conn)
     _fill_pool(conn, jobs)
     vectors, summary.embedded = job_vectors(conn, jobs, embedder)
     asked = job_skills(conn, jobs, resume)
@@ -505,7 +518,7 @@ def score_all(
         pcts = percentiles([parts[j.id][2] for j in members])
         for job, pct in zip(members, pcts):
             raw, match, fit = parts[job.id]
-            results.append(combine(job, raw_similarity=raw, match=match, fit=fit, percentile=pct, now=now))
+            results.append(combine(job, raw_similarity=raw, match=match, fit=fit, percentile=pct, now=now, wanted=wanted))
         summary.per_family[family] = len(members)
 
     scored_at = now.isoformat(timespec="seconds")

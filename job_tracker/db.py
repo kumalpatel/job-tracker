@@ -18,12 +18,12 @@ import json
 import logging
 import sqlite3
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TypedDict
 
-from . import dedupe, filters
+from . import dedupe, filters, targeting
 from .models import ATS_NAMES, EMPLOYMENT_TYPES, ROLE_FAMILIES, SALARY_PERIODS, NormalizedJob
 
 log = logging.getLogger(__name__)
@@ -796,13 +796,24 @@ def process_run(
 
 
 def reapply_rules(conn: sqlite3.Connection) -> None:
-    """The filters and dedupe links again for every stored job, in one transaction, so a changed
-    rule takes effect without collecting (`run_feed.py --score-only`). Staleness and Indeed closures
-    belong to a run and aren't touched. Nothing is deleted. Don't call it inside another `with conn:`:
-    sqlite3 transactions don't nest, so leaving this one would commit the outer one early."""
+    """The filters and dedupe links again for every stored job, so a changed rule takes effect
+    without collecting (`run_feed.py --score-only`). Staleness and Indeed closures belong to a run and
+    aren't touched. Nothing is deleted.
+
+    Everything is worked out first, reading only, and then written in one short transaction (all or
+    nothing), so the dashboard's saves aren't blocked for the ~10s the reading takes. A status changed
+    in the dashboard meanwhile can leave a repost link a run behind; the next run fixes it. Don't call
+    it inside another `with conn:`: sqlite3 transactions don't nest."""
+    changes, used = _filter_changes(conn)
+    reasons = {job_id: reason for _, reason, _, job_id in changes}
+    records = [
+        replace(r, passes_filters=reasons[r.id] is None) if r.id in reasons else r for r in _records(conn)
+    ]
+    links = dedupe.link_records(records)
+    link_changes = _link_changes(conn, links)
     with conn:
-        apply_filters(conn)
-        apply_dedupe(conn)
+        _write_filters(conn, changes, used)
+        conn.executemany("UPDATE jobs SET duplicate_of = ?, repost_of = ? WHERE id = ?", link_changes)
 
 
 def update_staleness(conn: sqlite3.Connection, run_id: int, *, now: str) -> int:
@@ -927,26 +938,24 @@ def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
 def apply_dedupe(conn: sqlite3.Connection) -> dedupe.Links:
     """Recompute duplicate_of / repost_of for every job. Writes only rows whose links changed."""
     links = dedupe.link_records(_records(conn))
-    current = {
-        r["id"]: (r["duplicate_of"], r["repost_of"])
-        for r in conn.execute("SELECT id, duplicate_of, repost_of FROM jobs")
-    }
-    changes = [
-        (links.duplicate_of.get(job_id), links.repost_of.get(job_id), job_id)
-        for job_id, now_links in current.items()
-        if now_links != (links.duplicate_of.get(job_id), links.repost_of.get(job_id))
-    ]
-    conn.executemany("UPDATE jobs SET duplicate_of = ?, repost_of = ? WHERE id = ?", changes)
+    conn.executemany("UPDATE jobs SET duplicate_of = ?, repost_of = ? WHERE id = ?", _link_changes(conn, links))
     return links
 
 
-def apply_filters(conn: sqlite3.Connection) -> None:
-    """Recompute role_family, excluded_reason and flags for every job. Writes only changed rows."""
+FilterChange = tuple[str | None, str | None, str, int]
+"""(role_family, excluded_reason, flags JSON, job id) for a job whose filter result changed."""
+
+
+def _filter_changes(conn: sqlite3.Connection) -> tuple[list[FilterChange], str]:
+    """Reads only: the filter results that differ from what's stored, with what Settings says to look
+    for (targeting.load: the defaults until it's changed), and the stored `filters` text they used."""
+    used = targeting.raw(conn, targeting.FILTERS_KEY)
+    wanted = targeting.parse_filters(targeting.decode(used, targeting.FILTERS_KEY))
     rows = conn.execute(
         "SELECT id, title, employment_type, locations, remote, description, role_family, excluded_reason, flags "
         "FROM jobs"
     ).fetchall()
-    changes = []
+    changes: list[FilterChange] = []
     for r in rows:
         result = filters.evaluate(
             title=r["title"],
@@ -954,11 +963,41 @@ def apply_filters(conn: sqlite3.Connection) -> None:
             locations=json.loads(r["locations"]),
             remote=bool(r["remote"]),
             description=r["description"] or "",
+            targeting=wanted,
         )
         flags = json.dumps(list(result.flags))
         if (r["role_family"], r["excluded_reason"], r["flags"]) != (result.role_family, result.excluded_reason, flags):
             changes.append((result.role_family, result.excluded_reason, flags, r["id"]))
+    return changes, used or ""
+
+
+def _write_filters(conn: sqlite3.Connection, changes: list[FilterChange], used: str) -> None:
     conn.executemany("UPDATE jobs SET role_family = ?, excluded_reason = ?, flags = ? WHERE id = ?", changes)
+    # Which filters the stored results follow: the dashboard re-scores while this differs from
+    # `filters` (a change it saved whose re-score never ran, e.g. the tab closed while it waited).
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        (targeting.APPLIED_KEY, json.dumps(used), utc_now()),
+    )
+
+
+def apply_filters(conn: sqlite3.Connection) -> None:
+    """Recompute role_family, excluded_reason and flags for every job, with what Settings says to
+    look for. Writes only changed rows, and records which filters it used (targeting.APPLIED_KEY)."""
+    _write_filters(conn, *_filter_changes(conn))
+
+
+def _link_changes(conn: sqlite3.Connection, links: dedupe.Links) -> list[tuple[int | None, int | None, int]]:
+    current = {
+        r["id"]: (r["duplicate_of"], r["repost_of"])
+        for r in conn.execute("SELECT id, duplicate_of, repost_of FROM jobs")
+    }
+    return [
+        (links.duplicate_of.get(job_id), links.repost_of.get(job_id), job_id)
+        for job_id, now_links in current.items()
+        if now_links != (links.duplicate_of.get(job_id), links.repost_of.get(job_id))
+    ]
 
 
 def _store_stage_counts(conn: sqlite3.Connection, run_id: int) -> list[StageCounts]:
