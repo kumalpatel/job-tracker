@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils"
 import { ActionToast } from "./action-toast"
 import { CheckInPrompt } from "./check-in"
 import { useLifecycle } from "./lifecycle-provider"
-import { useRun } from "./run-provider"
+import { useRun, useRunProgress } from "./run-provider"
 import { SearchProvider, useSearch } from "./search"
 import { StepMemoryProvider } from "./step-memory"
 import { focusRing, press, runBarFill, shell } from "./styles"
@@ -78,8 +78,6 @@ const isActive = (href: string, pathname: string | null) => !!pathname && (href 
 
 function TopBar() {
   const { open } = useSearch()
-  const { lastRun } = useLifecycle()
-  const { running, starting, progressText } = useRun()
   return (
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
       <div className={cn(shell, "flex h-14 items-center gap-3")}>
@@ -91,7 +89,7 @@ function TopBar() {
         </Suspense>
         <div className="ml-auto flex min-w-0 items-center gap-1">
           {/* From 1280px. One line, centred on the controls; a long run stage is cut with "…" at 1280–1535px (the tooltip has it all). */}
-          <span className="hidden min-w-0 truncate text-sm text-muted-foreground tabular-nums xl:block">{running || starting ? (progressText ?? "Starting the check") : `Checked ${lastRun.time}`}</span>
+          <RunLabel />
           <RefreshButton />
           {/* Looks like a search field; opens the search dialog. 192px from 1280px and 288px from 1536px, natural width at 1024px so the nav fits, icon-only on small phones. */}
           <Button
@@ -114,10 +112,28 @@ function TopBar() {
   )
 }
 
+/** "Checked 7:02 AM", or the run's stage while one is going. The only top-bar text that changes on each poll. */
+function RunLabel() {
+  const { lastRun } = useLifecycle()
+  const { running, starting } = useRun()
+  const { progressText } = useRunProgress()
+  return (
+    <span className="hidden min-w-0 truncate text-sm text-muted-foreground tabular-nums xl:block">
+      {running || starting ? (progressText ?? "Starting the check") : `Checked ${lastRun.time}`}
+    </span>
+  )
+}
+
+/** The Refresh tooltip's words: where a run is, or when the last check was. */
+function RefreshTip({ busy }: { busy: boolean }) {
+  const { lastRun } = useLifecycle()
+  const { progressText } = useRunProgress()
+  return <>{busy ? (progressText ?? "Refreshing") : `Refresh · last checked ${lastRun.time}`}</>
+}
+
 /** Runs run_feed.py in the background; while a run is going it spins, and a click says so. */
 function RefreshButton() {
-  const { running, starting, progressText, start } = useRun()
-  const { lastRun } = useLifecycle()
+  const { running, starting, start } = useRun()
   const busy = running || starting
   return (
     <>
@@ -143,7 +159,9 @@ function RefreshButton() {
             </span>
           </span>
         </TooltipTrigger>
-        <TooltipContent side="bottom">{busy ? (progressText ?? "Refreshing") : `Refresh · last checked ${lastRun.time}`}</TooltipContent>
+        <TooltipContent side="bottom">
+          <RefreshTip busy={busy} />
+        </TooltipContent>
       </Tooltip>
       {/* Says once that it started; the toast says how it ended. */}
       <span aria-live="polite" className="sr-only">
@@ -153,14 +171,20 @@ function RefreshButton() {
   )
 }
 
-/** A thin bar along the bottom of the top bar while a run is going: how many boards are done, or a slow pulse. */
+/**
+ * A thin bar along the bottom of the top bar while a run is going: how many boards are done, or a
+ * slow pulse. The fill glides to each new count over one poll, so it fills steadily instead of
+ * jumping every 2s. Counting and pulsing are separate fills (keyed), so switching between them never
+ * slides the bar backwards.
+ */
 function RunBar() {
-  const { running, percent, progressText } = useRun()
+  const { running } = useRun()
+  const { percent, progressText } = useRunProgress()
   if (!running) return null
   return (
     <ProgressRoot value={percent} aria-label={progressText ?? "Refreshing"} className="absolute inset-x-0 -bottom-px">
       <ProgressTrack className="h-0.5 rounded-none bg-transparent">
-        <ProgressIndicator className={runBarFill} />
+        <ProgressIndicator key={percent === null ? "pulse" : "count"} className={runBarFill} />
       </ProgressTrack>
     </ProgressRoot>
   )

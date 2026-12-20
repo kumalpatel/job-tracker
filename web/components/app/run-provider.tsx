@@ -10,6 +10,11 @@
  *   New matches.
  * - Only one run at a time: starting while one is going says so instead ("Already refreshing").
  * - The daily switch turns the 7:00 run on or off (and says so).
+ * - Two contexts, so a poll redraws only what shows the progress: `useRun()` (running or not, the
+ *   schedule; changes rarely) for pages and Settings, `useRunProgress()` (stage and count; changes
+ *   on every poll) for the top bar's label, tooltip and bar. A poll that brings nothing new changes
+ *   nothing at all.
+ * - When the lists reload after a run, the page stays where you were scrolled.
  *
  * Without `writes` (the /styleguide sandbox, tests) nothing starts and nothing is polled.
  */
@@ -21,8 +26,10 @@ import { buildLists } from "@/lib/lifecycle"
 import { ROUTES } from "@/lib/routes"
 import type { Job, RunState, Schedule } from "@/lib/types"
 
+import { holdScroll, type ScrollHold } from "./keep-scroll"
 import { useLifecycle, type Notice } from "./lifecycle-provider"
 
+/** Also how long the top bar's fill takes to glide to each new count (styles.ts: runBarFill). */
 export const POLL_MS = 2000
 /** While nothing is going (and the tab is visible), so a daily or terminal run is still noticed. */
 export const IDLE_POLL_MS = 30_000
@@ -35,15 +42,9 @@ export type RunWrites = {
 }
 
 type Ctx = {
-  /** null until the first read. */
-  state: RunState | null
   running: boolean
   /** True while the start request is on its way. */
   starting: boolean
-  /** "Checking boards · 23 of 79"; null when no run is going. */
-  progressText: string | null
-  /** 0–100 while boards are being checked, else null (the other stages have no count). */
-  percent: number | null
   start: () => void
   schedule: Schedule
   /** True while the daily switch is being changed. */
@@ -51,13 +52,35 @@ type Ctx = {
   setDaily: (on: boolean) => void
 }
 
-const RunCtx = createContext<Ctx | null>(null)
+/** Where a run is: changes on every poll during a run, so only what shows it should read it. */
+type ProgressCtx = {
+  /** null until the first read. */
+  state: RunState | null
+  /** "Checking boards · 23 of 79"; null when no run is going. */
+  progressText: string | null
+  /** 0–100 while boards are being checked, else null (the other stages have no count). */
+  percent: number | null
+}
 
+const RunCtx = createContext<Ctx | null>(null)
+const RunProgressCtx = createContext<ProgressCtx | null>(null)
+
+/** Running or not, Refresh and the schedule. Doesn't change while a run counts boards. */
 export function useRun(): Ctx {
   const c = useContext(RunCtx)
   if (!c) throw new Error("useRun needs a RunProvider")
   return c
 }
+
+/** The run's stage and count. Changes on every poll during a run: read it only where it's shown. */
+export function useRunProgress(): ProgressCtx {
+  const c = useContext(RunProgressCtx)
+  if (!c) throw new Error("useRunProgress needs a RunProvider")
+  return c
+}
+
+/** Two run states that say the same thing (a poll with nothing new). */
+const sameState = (a: RunState | null, b: RunState) => a !== null && JSON.stringify(a) === JSON.stringify(b)
 
 /** The "what happens next" line for an empty list: the daily check's time, or Refresh when it's off. */
 export function useNextCheck(): string {
@@ -155,6 +178,7 @@ export function RunProvider({
   const router = useRouter()
   const { notify, aging, cutoff, today } = useLifecycle()
   const [state, setState] = useState<RunState | null>(null)
+  const stateRef = useRef<RunState | null>(null)
   const [starting, setStarting] = useState(false)
   const [schedule, setSchedule] = useState(initialSchedule)
   const [scheduleBusy, setScheduleBusy] = useState(false)
@@ -178,6 +202,8 @@ export function RunProvider({
   const knownLast = useRef<string | null | undefined>(undefined)
   /** True when this tab started the run we're watching ("Refreshed" rather than "Check finished"). */
   const startedHere = useRef(false)
+  /** Keeps the page where it was while the lists reload; `jobs` is the data from before. */
+  const scrollHold = useRef<{ hold: ScrollHold; jobs: Job[] } | null>(null)
   /** A finished run waiting for the page data to come back before its toast. */
   const settling = useRef<{ before: Set<string>; jobs: Job[]; last: Extract<RunState, { running: false }>["last"]; here: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
 
@@ -195,7 +221,11 @@ export function RunProvider({
   const apply = useCallback(
     (next: RunState | null) => {
       if (!next) return
-      setState(next)
+      // Nothing new: keep the same object, so nothing re-renders.
+      if (!sameState(stateRef.current, next)) {
+        stateRef.current = next
+        setState(next)
+      }
       if (next.running) {
         // Follow whichever run holds the lock: if another one won the start, it's the one to report.
         seenStart.current = next.startedAt
@@ -211,7 +241,10 @@ export function RunProvider({
       seenStart.current = null
       const here = startedHere.current
       startedHere.current = false
-      router.refresh() // whatever happened, show what's in the database now
+      // Whatever happened, show what's in the database now, without moving the page.
+      scrollHold.current?.hold.stop()
+      scrollHold.current = { hold: holdScroll(), jobs: latestJobs.current }
+      router.refresh()
       // The file still describes an earlier run: the one we saw starting died before Python began.
       if (!next.last || Date.parse(next.last.startedAt) < Date.parse(since)) {
         notify({ kind: "failed", headline: "Refresh didn't start", where: "the run stopped right away", detail: "Details in data/logs/last-refresh.log", link: null })
@@ -238,6 +271,11 @@ export function RunProvider({
   // The new page data has arrived: count jobs that weren't there before and are in New matches now.
   // Counted on the server's jobs, so a Save or Skip meanwhile doesn't change the answer.
   useEffect(() => {
+    const h = scrollHold.current
+    if (h && h.jobs !== serverJobs) {
+      scrollHold.current = null
+      h.hold.settle()
+    }
     const s = settling.current
     if (!s || s.jobs === serverJobs) return
     const fresh = buildLists(serverJobs, { aging, cutoff, today }).newMatches.filter((j) => !s.before.has(j.id)).length
@@ -246,6 +284,7 @@ export function RunProvider({
 
   useEffect(() => () => {
     if (settling.current) clearTimeout(settling.current.timer)
+    scrollHold.current?.hold.stop()
   }, [])
 
   const poll = !!writes
@@ -300,7 +339,9 @@ export function RunProvider({
     [notify],
   )
 
+  // Reads the state through a ref, so Refresh doesn't change (and redraw its readers) on every poll.
   const start = useCallback(() => {
+    const state = stateRef.current
     if (state?.running) return alreadyGoing(state)
     if (starting) return
     if (!writes) return
@@ -321,7 +362,7 @@ export function RunProvider({
       })
       .catch(() => notify({ kind: "failed", headline: "Couldn't refresh", where: "the app didn't answer", detail: "Nothing was changed", link: null }))
       .finally(() => setStarting(false))
-  }, [state, starting, writes, apply, alreadyGoing, notify])
+  }, [starting, writes, apply, alreadyGoing, notify])
 
   const setDaily = useCallback(
     (on: boolean) => {
@@ -349,9 +390,11 @@ export function RunProvider({
     [writes, scheduleBusy, notify],
   )
 
-  const value = useMemo<Ctx>(
-    () => ({ state, running, starting, progressText: describeRun(state), percent: percentOf(state), start, schedule, scheduleBusy, setDaily }),
-    [state, running, starting, start, schedule, scheduleBusy, setDaily],
+  const value = useMemo<Ctx>(() => ({ running, starting, start, schedule, scheduleBusy, setDaily }), [running, starting, start, schedule, scheduleBusy, setDaily])
+  const progress = useMemo<ProgressCtx>(() => ({ state, progressText: describeRun(state), percent: percentOf(state) }), [state])
+  return (
+    <RunCtx.Provider value={value}>
+      <RunProgressCtx.Provider value={progress}>{children}</RunProgressCtx.Provider>
+    </RunCtx.Provider>
   )
-  return <RunCtx.Provider value={value}>{children}</RunCtx.Provider>
 }

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { LifecycleProvider, type LifecycleWrites } from "@/components/app/lifecycle-provider"
-import { describeRun, finishedNotice, percentOf, RunProvider } from "@/components/app/run-provider"
+import { describeRun, finishedNotice, percentOf, RunProvider, useRun, useRunProgress } from "@/components/app/run-provider"
 import { Shell } from "@/components/app/shell"
 import { Applications } from "@/components/pages/applications"
 import { Home } from "@/components/pages/home"
@@ -17,10 +17,26 @@ import type { Job, Resume, RunInfo, RunState, Settings, SourceInfo } from "@/lib
 import { FAKE_JOBS, FAKE_RESUME, FAKE_RUN, FAKE_SETTINGS, FAKE_SOURCES, FAKE_TODAY } from "./fixtures/fake-data"
 
 const nav = vi.hoisted(() => ({ pathname: "/", search: "", push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }))
+// One router object, as in Next.js (a new one per call would make every callback that uses it change).
+const router = vi.hoisted(() => ({
+  push: (...a: unknown[]) => nav.push(...a),
+  replace: (...a: unknown[]) => nav.replace(...a),
+  refresh: (...a: unknown[]) => nav.refresh(...a),
+  back: () => {},
+  prefetch: () => {},
+}))
+// jsdom can't scroll: the hold is checked on its own in keep-scroll.test.ts; here, only when it's used.
+const hold = vi.hoisted(() => ({ start: vi.fn(), settle: vi.fn(), stop: vi.fn() }))
+vi.mock("@/components/app/keep-scroll", () => ({
+  holdScroll: () => {
+    hold.start()
+    return { settle: hold.settle, stop: hold.stop }
+  },
+}))
 vi.mock("next/navigation", () => ({
   usePathname: () => nav.pathname,
   useSearchParams: () => new URLSearchParams(nav.search),
-  useRouter: () => ({ push: nav.push, replace: nav.replace, refresh: nav.refresh, back: vi.fn(), prefetch: vi.fn() }),
+  useRouter: () => router,
 }))
 
 let jobs: Job[], settings: Settings, today: string, lastRun: RunInfo, sources: SourceInfo[], resume: Resume
@@ -235,6 +251,8 @@ describe("Refresh", () => {
   })
 
   function setup({ first = idle as RunState, schedule = { on: true, time: "7:00 AM" } } = {}) {
+    hold.start.mockReset()
+    hold.settle.mockReset()
     let next: RunState = first
     const read = vi.fn(async () => next)
     const startRefresh = vi.fn(async () => ({ ok: true as const, state: going }))
@@ -266,9 +284,14 @@ describe("Refresh", () => {
     t.finish(done())
     await focus()
     await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
+    // The page is held where it is from just before the reload…
+    expect(hold.start).toHaveBeenCalledTimes(1)
+    expect(hold.settle).not.toHaveBeenCalled()
     // The fresh page data brings one new job that lands in New matches.
     const fresh: Job = { ...structuredClone(jobs.find((j) => j.status === "new" && j.score >= 90 && !j.repostOf)!), id: "999", title: "Brand New Role" }
     act(() => t.rerender([...jobs, fresh]))
+    // …until a moment after the new lists are in.
+    expect(hold.settle).toHaveBeenCalledTimes(1)
     const toast = await screen.findByRole("status")
     await vi.waitFor(() => expect(toast).toHaveTextContent("Refreshed · 1 new match"))
     expect(within(toast).getByRole("link", { name: "Open New matches" })).toHaveAttribute("href", "/new")
@@ -279,7 +302,6 @@ describe("Refresh", () => {
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Refreshing" })).toBeInTheDocument())
     fireEvent.click(screen.getByRole("button", { name: "Refreshing" }))
     expect(await screen.findByRole("status")).toHaveTextContent("Already refreshing · started at 7:02 AM")
-    fireEvent.click(screen.getByRole("button", { name: /Checking…/ }))
     expect(t.startRefresh).not.toHaveBeenCalled()
   })
 
@@ -299,12 +321,85 @@ describe("Refresh", () => {
     expect(screen.getByText(/Off: nothing checks on its own/)).toBeInTheDocument()
   })
 
+  it("has no run button of its own in Settings: Refresh in the top bar is the one way to check", () => {
+    setup()
+    expect(screen.queryByRole("button", { name: /Check all sources now|Checking…/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Takes about 10 minutes/)).not.toBeInTheDocument()
+    expect(screen.getByRole("switch", { name: "Check every morning" })).toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: /^Refresh/ })).toHaveLength(1)
+  })
+
   it("shows how each source did on the last check", () => {
     setup()
     expect(screen.getByText(/2 of 25 boards didn't answer/)).toBeInTheDocument()
     expect(screen.getByText("Northwind: HTTP 503")).toBeInTheDocument()
     expect(screen.getByText(/all 61 boards answered/)).toBeInTheDocument()
     expect(screen.queryByText(/Coming later: checking/)).not.toBeInTheDocument()
+  })
+})
+
+describe("polling during a run", () => {
+  const at = (done: number): RunState => ({ running: true, kind: "collect", startedAt: "2026-12-18T14:02:00+00:00", startedTime: "7:02 AM", stage: "boards", done, total: 79 })
+  const renders = { run: 0, progress: 0 }
+  function RunReader() {
+    useRun()
+    renders.run++
+    return null
+  }
+  function ProgressReader() {
+    const { progressText } = useRunProgress()
+    renders.progress++
+    return <p>{progressText}</p>
+  }
+
+  it("redraws only what shows the progress, and nothing when a poll brings nothing new", async () => {
+    let next = at(23)
+    const read = vi.fn(async () => next)
+    render(
+      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+        <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh: vi.fn(), setDailyRun: vi.fn() }} read={read}>
+          <RunReader />
+          <ProgressReader />
+        </RunProvider>
+      </LifecycleProvider>,
+    )
+    const poll = () => act(async () => void window.dispatchEvent(new Event("focus")))
+    await screen.findByText("Checking boards · 23 of 79")
+    const before = { ...renders }
+
+    // The same answer again: nothing re-renders.
+    await poll()
+    await poll()
+    expect(renders).toEqual(before)
+
+    // A new count: the progress readers redraw, the rest (pages, Settings, Refresh) don't.
+    next = at(24)
+    await poll()
+    await screen.findByText("Checking boards · 24 of 79")
+    expect(renders.run).toBe(before.run)
+    expect(renders.progress).toBeGreaterThan(before.progress)
+  })
+
+  it("keeps the top bar's fill element while it counts, so it glides instead of starting over", async () => {
+    let next = at(10)
+    const read = vi.fn(async () => next)
+    nav.pathname = "/new"
+    render(
+      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+        <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh: vi.fn(), setDailyRun: vi.fn() }} read={read}>
+          <Shell>
+            <NewMatches />
+          </Shell>
+        </RunProvider>
+      </LifecycleProvider>,
+    )
+    const fill = () => document.querySelector("header [data-slot=progress-indicator]")
+    await vi.waitFor(() => expect(fill()).not.toBeNull())
+    const first = fill()
+    next = at(40)
+    await act(async () => void window.dispatchEvent(new Event("focus")))
+    await vi.waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "51"))
+    expect(fill()).toBe(first)
   })
 })
 

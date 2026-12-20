@@ -6,19 +6,18 @@
  *
  * The cutoff and aging rule change the lists live and are saved to the database. Experience,
  * places, remote and the source switches are shown read-only: the daily run doesn't read them yet.
- * "Where jobs come from" shows how each source did on the last check, the daily 7:00 switch, and
- * "Check all sources now" (the same run as Refresh in the top bar).
+ * "Where jobs come from" shows how each source did on the last check and the daily 7:00 switch. A
+ * check is started from Refresh in the top bar.
  */
-import { Check, CircleCheck, FileText, Info, MapPin, RefreshCw, TriangleAlert, Upload } from "lucide-react"
+import { Check, CircleCheck, FileText, Info, MapPin, TriangleAlert, Upload } from "lucide-react"
 import { useId, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { PageHeader } from "@/components/app/page-parts"
 import { useRun } from "@/components/app/run-provider"
-import { press, runBarFill, shell, TIER_STYLE } from "@/components/app/styles"
+import { shell, TIER_STYLE } from "@/components/app/styles"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { ProgressIndicator, ProgressRoot, ProgressTrack } from "@/components/ui/progress"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { formatDate } from "@/lib/format"
@@ -235,12 +234,10 @@ function FiltersForm({ initial }: { initial: Filters }) {
 
 function SourcesList({ initial }: { initial: SourceInfo[] }) {
   const { lastRun, relativeDay } = useLifecycle()
-  const { running, starting, progressText, percent, start, schedule, scheduleBusy, setDaily } = useRun()
+  const { schedule, scheduleBusy, setDaily } = useRun()
   const on = Object.fromEntries(initial.map((s) => [s.name, s.enabled]))
   const total = initial.filter((s) => on[s.name]).reduce((n, s) => n + s.found, 0)
-  const noteId = useId()
   const dailyId = useId()
-  const busy = running || starting
   const never = lastRun.status === "none"
   // launchd follows the Mac's clock: only say Arizona time when the Mac is on it.
   const arizona = schedule.timeZone === "America/Phoenix"
@@ -248,7 +245,7 @@ function SourcesList({ initial }: { initial: SourceInfo[] }) {
     <div className="flex flex-col gap-4">
       <NotUsedYet>Not used yet: turning a source off doesn&apos;t change the run.</NotUsedYet>
       {never ? (
-        <p className="text-sm text-muted-foreground">Not checked yet. Check all sources now to find your first jobs.</p>
+        <p className="text-sm text-muted-foreground">Not checked yet. Use Refresh to find your first jobs.</p>
       ) : (
         <p className="text-sm text-muted-foreground">
           Last checked {relativeDay(lastRun.date)} at {lastRun.time}: <span className="font-semibold text-foreground tabular-nums">{total.toLocaleString("en-US")} postings</span> found across
@@ -293,24 +290,6 @@ function SourcesList({ initial }: { initial: SourceInfo[] }) {
           aria-labelledby={dailyId}
           className="data-checked:bg-brand"
         />
-      </div>
-
-      <div className="flex flex-col items-start gap-2">
-        <Button variant="outline" onClick={start} aria-describedby={noteId} className={press}>
-          <RefreshCw className={cn(busy && "animate-spin motion-reduce:animate-none")} aria-hidden /> {busy ? "Checking…" : "Check all sources now"}
-        </Button>
-        <div id={noteId} className="flex w-full flex-col gap-1.5">
-          <p className="text-sm text-muted-foreground tabular-nums">
-            {busy ? `${progressText ?? "Starting the check"}. The lists update when it's done.` : "Takes about 10 minutes. The lists update when it's done."}
-          </p>
-          {running && (
-            <ProgressRoot value={percent} aria-label={progressText ?? "Checking"} className="w-full sm:w-64">
-              <ProgressTrack>
-                <ProgressIndicator className={runBarFill} />
-              </ProgressTrack>
-            </ProgressRoot>
-          )}
-        </div>
       </div>
     </div>
   )

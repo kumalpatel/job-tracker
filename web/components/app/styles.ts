@@ -7,10 +7,11 @@ export const shell = "w-full px-4 md:px-8 2xl:px-12"
 export const focusRing = "outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
 /**
  * The run's progress bar fill: solid accent while boards are counted; a lighter, gently pulsing
- * full line during stages with no count, so it can't be mistaken for "done".
+ * full line during stages with no count, so it can't be mistaken for "done". The fill glides to
+ * each new count over one poll: duration-2000 matches POLL_MS in run-provider.tsx.
  */
 export const runBarFill =
-  "bg-brand data-indeterminate:w-full data-indeterminate:bg-brand/40 data-indeterminate:animate-pulse motion-reduce:animate-none motion-reduce:transition-none"
+  "bg-brand duration-2000 ease-linear data-indeterminate:w-full data-indeterminate:bg-brand/40 data-indeterminate:animate-pulse data-indeterminate:transition-none motion-reduce:animate-none motion-reduce:transition-none motion-reduce:data-indeterminate:animate-none"
 /** Small scale on press. Respects reduced motion. */
 export const press = "transition-transform active:scale-95 motion-reduce:active:scale-100"
 /**
