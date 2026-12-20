@@ -306,7 +306,7 @@ def _what_to_check(
     if indeed_fn is not None and "indeed" in sources and (not wanted.phoenix_search or not wanted.remote):
         searches = indeed.searches_for(phoenix=wanted.phoenix_search, remote=wanted.remote)
         if not searches:
-            log.info("Indeed not searched: Phoenix metro, Casa Grande & Maricopa and remote are all off in Settings")
+            log.info("Indeed not searched: Phoenix Metro, Casa Grande & Maricopa and Remote (US) are all off in Settings")
             sources.remove("indeed")
         else:
             log.info("Indeed: %s search only (the other is off in Settings)", "remote" if wanted.remote else "Phoenix")

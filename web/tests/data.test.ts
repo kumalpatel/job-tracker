@@ -304,21 +304,21 @@ describe("filters and sources", () => {
     const indeed = async () => (await data.getSources()).find((s) => s.key === "indeed")?.what
     expect(await indeed()).toBe("Search: tech roles near Phoenix, and remote in the US")
     expect((await actions.saveFilters({ filters: { ...defaults, remote: false } })).ok).toBe(true)
-    expect(await indeed()).toBe("Search: tech roles near Phoenix (remote jobs are off)")
+    expect(await indeed()).toBe("Search: tech roles near Phoenix (Remote (US) is off)")
     // Casa Grande & Maricopa keeps the Phoenix search: its 50 miles reach both towns.
     const noMetro = { phoenix_metro: false, tucson: true, prescott: true, casa_grande_maricopa: true }
     expect((await actions.saveFilters({ filters: { ...defaults, places: noMetro } })).ok).toBe(true)
     expect(await indeed()).toBe("Search: remote tech roles in the US, and tech roles near Phoenix to reach Casa Grande & Maricopa")
     expect((await actions.saveFilters({ filters: { ...defaults, remote: false, places: noMetro } })).ok).toBe(true)
-    expect(await indeed()).toBe("Search: tech roles near Phoenix, to reach Casa Grande & Maricopa (remote jobs are off)")
+    expect(await indeed()).toBe("Search: tech roles near Phoenix, to reach Casa Grande & Maricopa (Remote (US) is off)")
     // Casa Grande & Maricopa off doesn't change the Phoenix metro's wording.
     expect((await actions.saveFilters({ filters: { ...defaults, places: { ...defaults.places, casa_grande_maricopa: false } } })).ok).toBe(true)
     expect(await indeed()).toBe("Search: tech roles near Phoenix, and remote in the US")
     const noPhoenixSearch = { ...noMetro, casa_grande_maricopa: false }
     expect((await actions.saveFilters({ filters: { ...defaults, places: noPhoenixSearch } })).ok).toBe(true)
-    expect(await indeed()).toBe("Search: remote tech roles in the US (Phoenix metro and Casa Grande & Maricopa are off)")
+    expect(await indeed()).toBe("Search: remote tech roles in the US (Phoenix Metro and Casa Grande & Maricopa are off)")
     expect((await actions.saveFilters({ filters: { ...defaults, remote: false, places: noPhoenixSearch } })).ok).toBe(true)
-    expect(await indeed()).toBe("Not searched: Phoenix metro, Casa Grande & Maricopa, and remote jobs are all off")
+    expect(await indeed()).toBe("Not searched: Phoenix Metro, Casa Grande & Maricopa and Remote (US) are all off")
     expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
   })
 

@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 
 PLACE_KEYS: tuple[str, ...] = ("phoenix_metro", "tucson", "prescott", "casa_grande_maricopa")
 PLACE_LABELS: dict[str, str] = {
-    "phoenix_metro": "Phoenix metro",
+    "phoenix_metro": "Phoenix Metro",
     "tucson": "Tucson",
     "prescott": "Prescott",
     "casa_grande_maricopa": "Casa Grande & Maricopa",

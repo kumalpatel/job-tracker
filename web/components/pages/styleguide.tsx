@@ -5,7 +5,7 @@
  * reference only: no colour switcher. The panels force their theme with the .light / .dark
  * classes, whatever the page's own theme is.
  */
-import { Bookmark, EllipsisVertical, Inbox, RefreshCw, Sparkles, Sun } from "lucide-react"
+import { Bookmark, EllipsisVertical, Globe, Inbox, MapPin, RefreshCw, Sparkles, Sun, type LucideIcon } from "lucide-react"
 import { useState } from "react"
 
 import { ToastCard } from "@/components/app/action-toast"
@@ -17,6 +17,7 @@ import { NAV, TopLink } from "@/components/app/shell"
 import { JustMoved, LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/status"
 import { kicker, press, shell, typeScale } from "@/components/app/styles"
 import { Timeline } from "@/components/app/timeline"
+import { WhereChip } from "@/components/app/where-chip"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -374,10 +375,14 @@ function PanelBody({ theme }: { theme: "light" | "dark" }) {
           <label className="flex items-center gap-3 text-sm">
             <Checkbox defaultChecked /> Software engineering
           </label>
-          <label className="flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-sm">
-            Include remote jobs
-            <Switch defaultChecked className="data-checked:bg-brand" />
-          </label>
+          <ul className="flex flex-wrap items-center gap-2" aria-label={`Sample Where chips (${theme})`}>
+            <li>
+              <SampleChip initial icon={MapPin}>Phoenix Metro</SampleChip>
+            </li>
+            <li>
+              <SampleChip initial={false} icon={Globe}>Remote (US)</SampleChip>
+            </li>
+          </ul>
           <label className="flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-sm">
             Check every morning
             <Switch className="data-checked:bg-brand" />
@@ -395,5 +400,15 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
       <h3 className="mb-3 text-lg font-black tracking-tight">{title}</h3>
       {children}
     </div>
+  )
+}
+
+/** A Where chip that toggles on its own (Settings' chips save; these don't). */
+function SampleChip({ initial, icon, children }: { initial: boolean; icon: LucideIcon; children: React.ReactNode }) {
+  const [on, setOn] = useState(initial)
+  return (
+    <WhereChip on={on} onChange={setOn} icon={icon}>
+      {children}
+    </WhereChip>
   )
 }

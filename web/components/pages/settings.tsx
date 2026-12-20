@@ -11,21 +11,21 @@
  * decide what the next check reads. "Where jobs come from" shows how each source did on the last
  * check and the daily 7:00 switch. A check is started from Refresh in the top bar.
  */
-import { Check, CircleCheck, FileText, LoaderCircle, MapPin, TriangleAlert, Upload } from "lucide-react"
+import { CircleCheck, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload } from "lucide-react"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { PageHeader } from "@/components/app/page-parts"
 import { useRun } from "@/components/app/run-provider"
+import { WhereChip } from "@/components/app/where-chip"
 import { focusRing, press, shell, TIER_STYLE } from "@/components/app/styles"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
-import { Toggle } from "@/components/ui/toggle"
 import type { WriteResult } from "@/lib/actions"
-import { isFiltersInput, PLACE_KEYS, withPlacesFrom, PLACE_LABEL, sameFilters, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
+import { isFiltersInput, PLACE_KEYS, PLACE_LABEL, REMOTE_LABEL, sameFilters, withPlacesFrom, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
 import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
@@ -227,8 +227,6 @@ function FiltersForm({
   const { rescore, rescoring } = useRun()
   const t = TIER_STYLE[tierOf(cutoff)]
   const yearsId = useId()
-  const remoteId = useId()
-  const remoteHintId = useId()
 
   // What's on the page, and what the database has (the last value saved or sent by the server).
   const [filters, setFilters] = useState(initial)
@@ -404,46 +402,20 @@ function FiltersForm({
         <fieldset>
           <legend className="mb-2 text-sm font-bold">Where</legend>
           <ul className="flex flex-wrap items-center gap-2">
-            {PLACE_KEYS.map((k) => {
-              const on = filters.places[k]
-              return (
-                <li key={k}>
-                  <Toggle
-                    variant="outline"
-                    size="lg"
-                    pressed={on}
-                    onPressedChange={(p) => change({ places: { ...filters.places, [k]: p } })}
-                    className={cn(
-                      "gap-2 rounded-full px-3 text-muted-foreground aria-pressed:border-brand aria-pressed:bg-brand/10 aria-pressed:text-brand aria-pressed:hover:bg-brand/15",
-                      focusRing,
-                      press,
-                    )}
-                  >
-                    {on ? <Check aria-hidden /> : <MapPin aria-hidden />}
-                    {PLACE_LABEL[k]}
-                  </Toggle>
-                </li>
-              )
-            })}
+            {PLACE_KEYS.map((k) => (
+              <li key={k}>
+                <WhereChip on={filters.places[k]} onChange={(p) => change({ places: { ...filters.places, [k]: p } })} icon={MapPin}>
+                  {PLACE_LABEL[k]}
+                </WhereChip>
+              </li>
+            ))}
+            <li>
+              <WhereChip on={filters.remote} onChange={(p) => change({ remote: p })} icon={Globe}>
+                {REMOTE_LABEL}
+              </WhereChip>
+            </li>
           </ul>
-          <div className="mt-3 flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3">
-            <span>
-              <span id={remoteId} className="block text-sm font-semibold">
-                Include remote jobs (US)
-              </span>
-              <span id={remoteHintId} className="block text-sm text-muted-foreground">
-                Fully remote roles open anywhere in the US
-              </span>
-            </span>
-            <Switch
-              checked={filters.remote}
-              onCheckedChange={(v) => change({ remote: v })}
-              aria-labelledby={remoteId}
-              aria-describedby={remoteHintId}
-              className="data-checked:bg-brand"
-            />
-          </div>
-          {nothingCanPass && <p className="mt-2 text-sm text-warning">Nothing can pass these filters: turn on a place or remote jobs.</p>}
+          {nothingCanPass && <p className="mt-2 text-sm text-warning">Nothing can pass these filters: turn on a place or Remote (US).</p>}
         </fieldset>
       </div>
 
