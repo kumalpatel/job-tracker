@@ -18,16 +18,16 @@ locations, remote flag and description.
    "Tier 3 Support"). Company levels like "L3" are not read (Google's L3 is entry level).
 3. Full-time only: contract, part-time, internship and temporary are excluded. When the source
    gives no type ("unknown"), a title naming one of those excludes it.
-4. Location: a Phoenix-metro city, Tucson or Prescott in Arizona; or remote within the US. Remote
-   means a location entry says remote, or the source's remote flag is set and the description says
-   remote too (any source, Indeed included). It must not be tied to another country or region
-   ("EMEA", "AMER", "North America"); to states other than Arizona, in a location ("Remote - New
-   York, USA") or in the title or description ("must reside in MA, NH ..."); or to an office outside
-   the Phoenix metro in the description ("This role is hybrid", "3 days a week in the office"),
-   unless the description also offers a US-remote option ("or remotely within the United States").
+4. Location: a Phoenix-metro city, Tucson, Prescott, Casa Grande or Maricopa in Arizona; or remote
+   within the US. Remote means a location entry says remote, or the source's remote flag is set and
+   the description says remote too (any source, Indeed included). It must not be tied to another
+   country or region ("EMEA", "AMER", "North America"); to states other than Arizona, in a location
+   ("Remote - New York, USA") or in the title or description ("must reside in MA, NH ..."); or to an
+   office outside the places that are on in the description ("This role is hybrid", "3 days a week
+   in the office"), unless the description also offers a US-remote option ("or remotely within the United States").
 5. 5+ years: not excluded. The sentence asking for it is stored as a flag.
 
-Settings can narrow rules 4 and 5 (targeting.py): turn each of the three places or remote off, and
+Settings can narrow rules 4 and 5 (targeting.py): turn each of the four places or remote off, and
 set the most years a job may *require* (preferred years never drop a job). The defaults are the
 rules above, so nothing changes until a setting does.
 """
@@ -285,8 +285,29 @@ def said(pattern: re.Pattern[str], text: str, *, after: re.Pattern[str] | None =
 
 # ---------------- Location ----------------
 
-AZ_PLACES = ("phoenix", "gilbert", "mesa", "tempe", "chandler", "scottsdale", "glendale", "peoria", "tucson", "prescott")
-_AZ_PLACE = re.compile(r"\b(" + "|".join(AZ_PLACES) + r")\b")
+_AZ_UNIQUE_PLACES = (
+    "phoenix", "scottsdale", "tempe", "chandler", "gilbert", "queen creek", "tolleson",
+    "tucson", "prescott", "casa grande",
+)  # fmt: skip
+"""Arizona cities safe to read without a state ("Chandler", "Scottsdale, Onsite")."""
+_AZ_SHARED_PLACES = (
+    "glendale", "peoria", "mesa", "goodyear", "avondale", "surprise", "buckeye", "paradise valley", "maricopa",
+)  # fmt: skip
+"""Arizona cities whose names are also places elsewhere, a company or a word (Glendale, CA; Peoria,
+IL; Goodyear the company; Surprise; Buckeye Lake, OH and "the Buckeye State"; Paradise Valley, NV;
+Maricopa, CA), so they count only with "AZ" / "Arizona"."""
+AZ_PLACES = _AZ_UNIQUE_PLACES + _AZ_SHARED_PLACES
+_NOT_FOLLOWED_BY = {"maricopa": r" (?:county|co)\b"}
+"""What, after a city name (as a pattern, on the _plain text), makes it something else: "Maricopa
+County" / "Maricopa Co" is the Phoenix metro's county, not the city of Maricopa."""
+
+
+def _city_pattern(names: tuple[str, ...]) -> re.Pattern[str]:
+    alts = (re.escape(n) + (f"(?!{_NOT_FOLLOWED_BY[n]})" if n in _NOT_FOLLOWED_BY else "") for n in names)
+    return re.compile(r"\b(" + "|".join(alts) + r")\b")
+
+
+_AZ_PLACE = _city_pattern(AZ_PLACES)
 _AZ_STATE = re.compile(r"\b(az|arizona)\b")
 _REMOTE = re.compile(r"\b(remote|anywhere|work from home|wfh|distributed)\b")
 
@@ -346,25 +367,38 @@ def outside_us(location: str) -> bool:
     return bool(_NON_US.search(_plain(location))) and not _mentions_us(location)
 
 
-_AZ_ONLY_PLACE = re.compile(r"\b(phoenix|scottsdale|tempe|chandler|gilbert|tucson|prescott)\b")
-"""Metro names safe to read as Arizona without a state ("Chandler", "Scottsdale, Onsite"). Glendale,
-Peoria and Mesa also exist elsewhere, so they need "AZ" / "Arizona"."""
+_AZ_ONLY_PLACE = _city_pattern(_AZ_UNIQUE_PLACES)
+"""The cities that count as Arizona with no state named (_AZ_UNIQUE_PLACES)."""
 
 
-_PLACE_GROUP = {"tucson": "tucson", "prescott": "prescott"}
+_PLACE_GROUP = {
+    "tucson": "tucson",
+    "prescott": "prescott",
+    "casa grande": "casa_grande_maricopa",
+    "maricopa": "casa_grande_maricopa",
+}
 """Which Settings place a city belongs to; every other AZ_PLACES city is the Phoenix metro."""
+
+
+def _az_cities(location: str) -> list[str]:
+    """The Arizona cities this location names, in order ("casa grande", "tempe")."""
+    t = _plain(location)
+    if _AZ_STATE.search(t):
+        return _AZ_PLACE.findall(t)
+    if not (_US_STATE_ABBR.search(location) or _US_STATE_NAMES.search(t) or _NON_US.search(t)):
+        return _AZ_ONLY_PLACE.findall(t)  # a bare city name, with no other state or country named
+    return []
 
 
 def az_place_groups(location: str) -> frozenset[str]:
     """The Settings places (targeting.PLACE_KEYS) this location is in: empty if it isn't in one."""
-    t = _plain(location)
-    if _AZ_STATE.search(t):
-        cities = _AZ_PLACE.findall(t)
-    elif not (_US_STATE_ABBR.search(location) or _US_STATE_NAMES.search(t) or _NON_US.search(t)):
-        cities = _AZ_ONLY_PLACE.findall(t)  # a bare metro name, with no other state or country named
-    else:
-        cities = []
-    return frozenset(_PLACE_GROUP.get(c, "phoenix_metro") for c in cities)
+    return frozenset(_PLACE_GROUP.get(c, "phoenix_metro") for c in _az_cities(location))
+
+
+def local_city(location: str, places: frozenset[str]) -> str | None:
+    """The first city in this location that's in a place Settings has on, as it's shown in the
+    score's "Local: …" reason ("Queen Creek"); None if there's none."""
+    return next((c.title() for c in _az_cities(location) if _PLACE_GROUP.get(c, "phoenix_metro") in places), None)
 
 
 def is_az_place(location: str) -> bool:
@@ -381,7 +415,7 @@ def _remote_only_in_another_state(location: str) -> bool:
     other than Arizona. The country after the state doesn't widen it (Kumal, Dec 2026); an entry
     with a US-wide remote marker still passes ("US-Remote, Chicago", "Seattle, WA, Remote-US")."""
     t = _plain(location)
-    if _AZ_STATE.search(t) or _AZ_PLACE.search(t) or _US_WIDE_REMOTE.search(location):
+    if _AZ_STATE.search(t) or is_az_place(location) or _US_WIDE_REMOTE.search(location):
         return False
     if re.search(r"\bpreferred\b", t):
         return False  # "Atlanta, GA preferred, Remote": a preference, not a limit
@@ -396,7 +430,7 @@ def location_problem(
     title: str = "",
     targeting: Targeting = DEFAULT_TARGETING,
 ) -> str | None:
-    """None if the job is in one of the places Settings has on (Phoenix metro / Tucson / Prescott),
+    """None if the job is in one of the places Settings has on (targeting.PLACE_KEYS),
     or remote within the US while remote is on. Otherwise a short reason."""
     locs = [loc for loc in locations if loc and loc.strip()]
     groups = [(loc, az_place_groups(loc)) for loc in locs]
@@ -448,7 +482,7 @@ def remote_problem(
 
 def _office_tie(description: str, places: frozenset[str] = DEFAULT_TARGETING.places) -> str | None:
     """The first wording that ties this role to an office that isn't local. An office in a place
-    that's on in Settings (the Phoenix metro, Tucson, Prescott by default) is fine, and so are rules
+    that's on in Settings (every place by default) is fine, and so are rules
     for other postings ("Roles posted in New York are hybrid")."""
     for m in _OFFICE_TIE.finditer(description or ""):
         if negated(description, m):  # "This role is not hybrid"
@@ -486,7 +520,7 @@ def _state_limit(text: str) -> str | None:
         states = set(_US_STATE_NAMES.findall(plain))
         if not _mostly_capitals(text[sentence_start : m.end()]):  # in ALL-CAPS text "OR" and "IN" are words, not states
             states |= set(_STATE_TOKEN.findall(span))
-        if not states or "AZ" in states or _AZ_STATE.search(plain) or _AZ_PLACE.search(plain):
+        if not states or "AZ" in states or _AZ_STATE.search(plain) or _AZ_ONLY_PLACE.search(plain):
             continue  # no state named (the whole US, a US region), or Arizona is one of them
         said_text = re.sub(r"\s+", " ", m.group(0) + span).strip(" ,").strip()
         return said_text + ")" * max(0, said_text.count("(") - said_text.count(")"))
