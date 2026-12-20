@@ -97,13 +97,16 @@ function Untouched() {
 
 const MAX_DAYS = MAX_AGING_DAYS
 
+/** Digits only: "1e1", " 5" or "0x10" aren't a number of days, even though Number() reads them. */
+const parseDays = (s: string | null): number | null => (s !== null && /^\d+$/.test(s) ? Number(s) : null)
+
 function DaysField({ label, value, min, max, onChange, hint }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void; hint: string }) {
   const id = useId()
   const hintId = useId()
   const errorId = useId()
   const [draft, setDraft] = useState<string | null>(null)
-  const n = Number(draft)
-  const invalid = draft !== null && !(draft !== "" && Number.isInteger(n) && n >= min && n <= max)
+  const n = parseDays(draft)
+  const invalid = draft !== null && !(n !== null && n >= min && n <= max)
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border px-4 py-3">
       <div className="min-w-0">
@@ -120,22 +123,37 @@ function DaysField({ label, value, min, max, onChange, hint }: { label: string; 
         )}
       </div>
       <div className="flex items-center gap-2">
+        {/* Plain text with a number keypad, so there are no spinner arrows; ↑ / ↓ still step by 1. */}
         <Input
           id={id}
-          type="number"
+          type="text"
           inputMode="numeric"
-          min={min}
-          max={max}
+          autoComplete="off"
+          role="spinbutton"
+          aria-valuemin={min}
+          aria-valuemax={max}
+          aria-valuenow={value}
+          aria-valuetext={invalid ? `${draft || "empty"}, not saved; it stays at ${value}` : undefined}
           aria-describedby={invalid ? `${hintId} ${errorId}` : hintId}
           aria-invalid={invalid || undefined}
           value={draft ?? String(value)}
           onChange={(e) => {
             setDraft(e.target.value)
-            const n = Number(e.target.value)
-            if (e.target.value !== "" && Number.isInteger(n) && n >= min && n <= max) onChange(n)
+            const n = parseDays(e.target.value)
+            if (n !== null && n >= min && n <= max) onChange(n)
+          }}
+          onKeyDown={(e) => {
+            // Spinbutton keys: ↑ / ↓ step by 1, Home / End jump to the ends. Alt or ⌘ + arrow moves the caret on a Mac; leave those alone.
+            if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key) || e.altKey || e.metaKey) return
+            e.preventDefault()
+            const base = parseDays(draft) ?? value
+            const step = e.key === "Home" ? min - base : e.key === "End" ? max - base : e.key === "ArrowUp" ? 1 : -1
+            const next = Math.min(max, Math.max(min, base + step))
+            setDraft(null)
+            onChange(next)
           }}
           onBlur={() => setDraft(null)}
-          className="w-20 text-right tabular-nums"
+          className="w-16 text-center font-semibold tabular-nums"
         />
         <span className="text-sm text-muted-foreground">days</span>
       </div>

@@ -7,6 +7,17 @@ export const shell = "w-full px-4 md:px-8 2xl:px-12"
 export const focusRing = "outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
 /** Small scale on press. Respects reduced motion. */
 export const press = "transition-transform active:scale-95 motion-reduce:active:scale-100"
+/**
+ * Whole-row click: the title link's hit area stretches over its row (which must be `relative`),
+ * so the row opens the job page while there's still one link to Tab to and hear.
+ */
+export const stretchedLink = "after:absolute after:inset-0"
+/** Buttons, menus and chips inside a clickable row sit above the stretched link. */
+export const aboveRowLink = "relative z-10"
+/** A clickable row: positions the stretched link; tinted on hover and while something in it has keyboard focus. */
+export const clickableRow = "relative cursor-pointer transition-colors hover:bg-muted/40 has-focus-visible:bg-muted/40"
+/** The same for a card: keeps the card's own fill and shows the state on its border instead. */
+export const clickableCard = "relative cursor-pointer transition-colors hover:border-ring/60 has-focus-visible:border-ring/60"
 /** Small uppercase label above a value ("MATCH SCORE"). */
 export const kicker = "text-xs font-bold tracking-widest uppercase text-muted-foreground"
 /** Type scale, shared by the components and /styleguide so they can't drift apart. */

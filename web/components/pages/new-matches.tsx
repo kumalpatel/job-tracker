@@ -4,18 +4,18 @@
  * New matches: 10 at a time, with a Role filter (one of the 11 role families) kept in the URL
  * (?family=ai_ml), so a job page opened from here steps through the same filtered list and Back
  * returns to it. Side column: Older, Below your cutoff and Skipped (collapsed, narrowed by the same
- * filter), plus a line about hidden jobs.
+ * filter), each a header button with a count badge.
  */
-import { ChevronDown, EyeOff, Search, Sparkles, Undo2 } from "lucide-react"
+import { ChevronDown, Sparkles } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useEffect, useId, useState, useSyncExternalStore } from "react"
 
-import { MatchRow, Meta, TitleLink } from "@/components/app/job-parts"
+import { MatchRow, Meta, MoveBackMenu, TitleLink } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Block, Empty, keepFocusAfter, PageHeader } from "@/components/app/page-parts"
-import { useSearch } from "@/components/app/search"
-import { focusRing, press, shell, typeScale } from "@/components/app/styles"
+import { aboveRowLink, clickableRow, focusRing, press, shell, typeScale } from "@/components/app/styles"
+import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { plural } from "@/lib/format"
@@ -104,8 +104,7 @@ export function NewMatches() {
             id="older"
             title="Older"
             note={`Found ${aging.olderAfterDays}–${aging.hideAfterDays - 1} days ago and not decided. They stay here until day ${aging.hideAfterDays}.${filterNote}`}
-            count={older.length}
-            showLabel={`Show ${older.length} older ${older.length === 1 ? "job" : "jobs"}`}
+            jobIds={older.map((j) => j.id)}
             emptyText="Nothing older is waiting."
           >
             <ol className="flex flex-col divide-y border-t">
@@ -115,23 +114,14 @@ export function NewMatches() {
             </ol>
           </Collapsible>
 
-          <QuietLine icon={EyeOff}>
-            <p>
-              <span className="font-semibold text-foreground">{lists.hidden.length} hidden</span>
-              {family ? " (all roles)" : ""} after {aging.hideAfterDays} days untouched. Search still finds them.
-            </p>
-            <SearchButton />
-          </QuietLine>
-
           <Collapsible
             id="below"
             title="Below your cutoff"
             note={`Scored under ${cutoff}, so they're kept out of the list. Change the cutoff in Settings.${filterNote}`}
-            count={below.length}
-            showLabel={`Show ${below.length}`}
+            jobIds={below.map((j) => j.id)}
             emptyText={`Nothing scored under ${cutoff}.`}
             extra={
-              <Link href={`${ROUTES.settings}#cutoff`} className={cn(buttonVariants({ variant: "ghost", size: "sm" }), press)}>
+              <Link href={`${ROUTES.settings}#cutoff`} className={cn(buttonVariants({ variant: "outline", size: "sm" }), press)}>
                 Change cutoff
               </Link>
             }
@@ -162,12 +152,12 @@ function RoleSelect({ value, onChange }: { value: Family | null; onChange: (f: F
   const label = (v: string | null) => (isFamily(v) ? FAMILY_LABEL[v] : "All roles")
   return (
     <Select value={value ?? ALL} onValueChange={(v) => onChange(isFamily(v) ? v : null)}>
-      <SelectTrigger aria-label="Role" className={cn("min-w-40 bg-card", focusRing, press)}>
+      <SelectTrigger aria-label="Role" className={cn("min-w-40 gap-2 bg-card px-3", focusRing, press)}>
         <SelectValue>{(v: string | null) => label(v)}</SelectValue>
       </SelectTrigger>
       <SelectContent align="end" alignItemWithTrigger={false} className="min-w-56">
         {[ALL, ...families].map((f) => (
-          <SelectItem key={f} value={f}>
+          <SelectItem key={f} value={f} className="gap-3 py-1.5 pl-3">
             <span className="flex-1">{label(f)}</span>
             <span className="text-muted-foreground tabular-nums">{newCount(isFamily(f) ? f : null)}</span>
           </SelectItem>
@@ -187,13 +177,15 @@ const subscribeHash = (onChange: () => void) => {
 /** The URL's #hash, read without a hydration mismatch (empty on the server). */
 const useHash = () => useSyncExternalStore(subscribeHash, () => window.location.hash, () => "")
 
-/** A side-column section that starts collapsed, unless the link pointed at it (Back to Older → #older). */
+/**
+ * A side-column section that starts collapsed, unless the link pointed at it (Back to Older → #older).
+ * The whole header is the toggle: title, count badge, chevron. The note and list show when open.
+ */
 function Collapsible({
   id,
   title,
   note,
-  count,
-  showLabel,
+  jobIds,
   emptyText,
   extra,
   children,
@@ -201,42 +193,48 @@ function Collapsible({
   id: string
   title: string
   note: string
-  count: number
-  showLabel: string
+  /** The jobs in it; the count, and how Undo finds this section while it's collapsed. */
+  jobIds: string[]
   emptyText: string
   extra?: React.ReactNode
   children: React.ReactNode
 }) {
+  const count = jobIds.length
   const hash = useHash()
   const [toggled, setToggled] = useState<boolean | null>(null)
   const open = toggled ?? hash === `#${id}`
-  const listId = useId()
+  const bodyId = useId()
   return (
-    <section id={id} aria-labelledby={`${id}-h`} className="scroll-mt-20 rounded-3xl border bg-card">
-      <div className="flex flex-col gap-3 px-5 py-4">
-        <div>
-          <h2 id={`${id}-h`} className={typeScale.sectionTitle}>
-            {title} <span className="font-semibold text-muted-foreground tabular-nums">{count}</span>
-          </h2>
-          <p className="text-sm text-muted-foreground">{note}</p>
-        </div>
-        {count > 0 ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" aria-expanded={open} aria-controls={listId} onClick={() => setToggled(!open)} className={press}>
-              <ChevronDown className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")} aria-hidden />
-              {open ? "Hide" : showLabel}
-            </Button>
+    <section id={id} aria-labelledby={`${id}-h`} data-job-ids={jobIds.join(" ")} className="scroll-mt-20 overflow-hidden rounded-3xl border bg-card">
+      <h2 id={`${id}-h`} className={typeScale.sectionTitle}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setToggled(!open)}
+          className={cn("flex w-full items-center gap-3 px-5 py-4 text-left transition-colors hover:bg-muted/40", focusRing, "focus-visible:ring-inset")}
+        >
+          <span className="min-w-0 flex-1 truncate">{title}</span>
+          <Badge variant="secondary" className="tabular-nums">
+            {count}
+            <span className="sr-only"> {count === 1 ? "job" : "jobs"}</span>
+          </Badge>
+          <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none", open && "rotate-180")} aria-hidden />
+        </button>
+      </h2>
+      {/* Always in the DOM so aria-controls points at something; its contents render only when open. */}
+      <div id={bodyId} hidden={!open}>
+        {open && (
+          <>
+          <div className="flex flex-col items-start gap-2 px-5 pb-4">
+            <p className="text-sm text-muted-foreground">{note}</p>
+            {count === 0 && <p className="text-sm font-semibold">{emptyText}</p>}
             {extra}
           </div>
-        ) : (
-          <p className="text-sm font-semibold">{emptyText}</p>
+            {count > 0 && <div className="max-h-96 overflow-y-auto">{children}</div>}
+          </>
         )}
       </div>
-      {open && count > 0 && (
-        <div id={listId} className="max-h-96 overflow-y-auto">
-          {children}
-        </div>
-      )}
     </section>
   )
 }
@@ -245,10 +243,10 @@ function Collapsible({
 function CompactRow({ job, from, family }: { job: Job; from: From; family: Family | null }) {
   const { save, skip, ageNote } = useLifecycle()
   return (
-    <li className="flex flex-col gap-2 px-5 py-3">
+    <li className={cn("group/row flex flex-col gap-2 px-5 py-3", clickableRow)}>
       <div className="min-w-0">
         <p className="truncate text-sm leading-snug font-bold">
-          <TitleLink job={job} from={from} filter={family} />
+          <TitleLink job={job} from={from} filter={family} stretched />
         </p>
         <Meta job={job} className="text-xs" />
         <p className="text-xs text-muted-foreground">
@@ -257,12 +255,12 @@ function CompactRow({ job, from, family }: { job: Job; from: From; family: Famil
       </div>
       <div className="flex gap-2">
         {!isLockedRepost(job) && (
-          <Button variant="outline" size="xs" onClick={(e) => (keepFocusAfter(e.currentTarget.closest("li")), save(job.id))} className={press}>
+          <Button variant="outline" size="xs" onClick={(e) => (keepFocusAfter(e.currentTarget.closest("li")), save(job.id))} className={cn(aboveRowLink, press)}>
             Save
             <span className="sr-only"> {job.title}</span>
           </Button>
         )}
-        <Button variant="ghost" size="xs" onClick={(e) => (keepFocusAfter(e.currentTarget.closest("li")), skip(job.id))} className={press}>
+        <Button variant="ghost" size="xs" onClick={(e) => (keepFocusAfter(e.currentTarget.closest("li")), skip(job.id))} className={cn(aboveRowLink, press)}>
           Skip
           <span className="sr-only"> {job.title}</span>
         </Button>
@@ -271,52 +269,27 @@ function CompactRow({ job, from, family }: { job: Job; from: From; family: Famil
   )
 }
 
-function QuietLine({ icon: Icon, children }: { icon: React.ElementType; children: React.ReactNode }) {
-  return (
-    <div className="flex items-start gap-3 rounded-3xl border border-dashed px-5 py-4 text-sm text-muted-foreground">
-      <Icon className="mt-0.5 size-4 shrink-0" aria-hidden />
-      <div className="flex flex-col items-start gap-2">{children}</div>
-    </div>
-  )
-}
-
-function SearchButton() {
-  const { open } = useSearch()
-  return (
-    <Button variant="outline" size="sm" onClick={open} className={press}>
-      <Search aria-hidden />
-      Search all jobs
-    </Button>
-  )
-}
-
 function Skipped({ family }: { family: Family | null }) {
-  const { lists, moveTo } = useLifecycle()
+  const { lists } = useLifecycle()
   const skipped = lists.skipped.filter((j) => !family || j.family === family)
-  const n = skipped.length
   return (
     <Collapsible
       id="skipped"
       title="Skipped"
       note={`Jobs you passed on. They won't come back as new.${family ? ` ${FAMILY_LABEL[family]} roles only.` : ""}`}
-      count={n}
-      showLabel={`Show ${n} skipped`}
+      jobIds={skipped.map((j) => j.id)}
       emptyText="Nothing skipped yet."
     >
       <ol className="flex flex-col divide-y border-t">
         {skipped.map((j) => (
-          <li key={j.id} className="flex items-center gap-3 px-5 py-3">
+          <li key={j.id} className={cn("group/row flex items-center gap-3 px-5 py-3", clickableRow)}>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-bold">
-                <TitleLink job={j} from="skipped" filter={family} />
+                <TitleLink job={j} from="skipped" filter={family} stretched />
               </p>
               <p className="truncate text-xs text-muted-foreground">{j.company}</p>
             </div>
-            <Button variant="ghost" size="xs" onClick={(e) => (keepFocusAfter(e.currentTarget.closest("li")), moveTo(j.id, "new"))} className={press}>
-              <Undo2 aria-hidden />
-              Move back
-              <span className="sr-only"> {j.title}</span>
-            </Button>
+            <MoveBackMenu job={j} className="-mr-2" />
           </li>
         ))}
       </ol>

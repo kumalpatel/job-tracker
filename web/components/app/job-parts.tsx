@@ -1,10 +1,12 @@
 "use client"
 
 /** The pieces a job is shown with in lists: meta line, title link, chips, rows and actions. */
-import { AlertTriangle, Bookmark, Check, ExternalLink, History, X } from "lucide-react"
+import { AlertTriangle, Bookmark, Check, EllipsisVertical, ExternalLink, History, Undo2, X } from "lucide-react"
 import Link from "next/link"
+import { useRef } from "react"
 
 import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { safeUrl, salaryText } from "@/lib/format"
 import { dateOf, isLockedRepost, repostLabel, type From, type ListFilter } from "@/lib/lifecycle"
 import { jobHref } from "@/lib/routes"
@@ -15,7 +17,7 @@ import { OpenedReminder } from "./check-in"
 import { useLifecycle, type Action } from "./lifecycle-provider"
 import { keepFocusAfter } from "./page-parts"
 import { JustMoved, Score } from "./status"
-import { chip, focusRing, press } from "./styles"
+import { aboveRowLink, chip, clickableRow, focusRing, press, stretchedLink } from "./styles"
 
 type ButtonSize = "sm" | "default" | "lg"
 
@@ -29,13 +31,34 @@ export function Meta({ job, className }: { job: Job; className?: string }) {
   )
 }
 
-/** The job title as a link to its page, remembering which list (and filter) it came from. */
-export function TitleLink({ job, from, filter, className }: { job: Job; from: From; filter?: ListFilter | null; className?: string }) {
+/**
+ * The job title as a link to its page, remembering which list (and filter) it came from.
+ * `stretched` makes it cover its whole row (the row needs `clickableRow`), so the row is clickable.
+ */
+export function TitleLink({
+  job,
+  from,
+  filter,
+  stretched,
+  className,
+}: {
+  job: Job
+  from: From
+  filter?: ListFilter | null
+  stretched?: boolean
+  className?: string
+}) {
   return (
     <Link
       href={jobHref(job.id, from, filter)}
       title={job.title}
-      className={cn("rounded-md decoration-brand decoration-2 underline-offset-4 hover:underline", focusRing, className)}
+      data-job-link={job.id}
+      className={cn(
+        "rounded-md decoration-brand decoration-2 underline-offset-4 hover:underline",
+        stretched && cn(stretchedLink, "group-hover/row:underline"),
+        focusRing,
+        className,
+      )}
     >
       {job.title}
     </Link>
@@ -53,11 +76,11 @@ export function RepostChip({ job }: { job: Pick<Job, "repostOf"> }) {
 }
 
 /** The first red flag in its actual words, with a count of the rest. */
-export function FlagNote({ job }: { job: Pick<Job, "flags"> }) {
+export function FlagNote({ job, className }: { job: Pick<Job, "flags">; className?: string }) {
   const flags = job.flags.filter((f) => f !== "No salary listed")
   if (!flags.length) return null
   return (
-    <span className="inline-flex min-w-0 items-center gap-1 text-xs font-semibold text-warning" title={flags.join(" · ")}>
+    <span className={cn("inline-flex min-w-0 items-center gap-1 text-xs font-semibold text-warning", className)} title={flags.join(" · ")}>
       <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
       <span className="truncate">
         {flags[0]}
@@ -74,7 +97,8 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
   return (
     <li
       className={cn(
-        "flex animate-in flex-col gap-3 px-5 py-3.5 transition-colors fade-in hover:bg-muted/40 motion-reduce:animate-none sm:flex-row sm:items-center sm:gap-4 md:px-6",
+        "group/row flex animate-in flex-col gap-3 px-5 py-3.5 fade-in motion-reduce:animate-none sm:flex-row sm:items-center sm:gap-4 md:px-6",
+        clickableRow,
         justBack && "bg-brand/5",
       )}
     >
@@ -82,14 +106,15 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
         <Score score={job.score} className="w-9 shrink-0 justify-end pt-0.5" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 className="truncate leading-snug font-bold">
-            <TitleLink job={job} from={from} filter={family} />
+            <TitleLink job={job} from={from} filter={family} stretched />
           </h3>
           <Meta job={job} />
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <span className="text-xs text-muted-foreground">{ageNote(job)}</span>
             <RepostChip job={job} />
-            <FlagNote job={job} />
-            <OpenedReminder job={job} />
+            {/* Above the row link, so its tooltip (every flag) still shows on hover. */}
+            <FlagNote job={job} className={aboveRowLink} />
+            <OpenedReminder job={job} className={aboveRowLink} />
             {justBack && <JustMoved label="Back here" />}
           </div>
         </div>
@@ -103,7 +128,7 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
               keepFocusAfter(e.currentTarget.closest("li"))
               save(job.id)
             }}
-            className={cn("hover:border-brand hover:text-brand", press)}
+            className={cn("hover:border-brand hover:text-brand", aboveRowLink, press)}
           >
             <Bookmark aria-hidden />
             Save
@@ -117,7 +142,7 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
             keepFocusAfter(e.currentTarget.closest("li"))
             skip(job.id)
           }}
-          className={press}
+          className={cn(aboveRowLink, press)}
         >
           <X aria-hidden />
           Skip
@@ -195,14 +220,23 @@ export function ToApplyRow({ job, from }: { job: Job; from: From }) {
   const savedWhen = useSavedWhen()
   const just = justSavedLabel(recent[job.id])
   return (
-    <li className={cn("flex animate-in flex-col gap-2.5 px-5 py-3.5 transition-colors fade-in slide-in-from-top-1 motion-reduce:animate-none md:px-6", just && "bg-brand/5")}>
-      <div className="min-w-0">
-        <h3 className="truncate leading-snug font-bold">
-          <TitleLink job={job} from={from} />
-        </h3>
-        <p className="truncate text-sm text-muted-foreground">
-          <span className="font-semibold text-foreground">{job.company}</span> · {savedWhen(job)}
-        </p>
+    <li
+      className={cn(
+        "group/row flex animate-in flex-col gap-2.5 px-5 py-3.5 fade-in slide-in-from-top-1 motion-reduce:animate-none md:px-6",
+        clickableRow,
+        just && "bg-brand/5",
+      )}
+    >
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate leading-snug font-bold">
+            <TitleLink job={job} from={from} stretched />
+          </h3>
+          <p className="truncate text-sm text-muted-foreground">
+            <span className="font-semibold text-foreground">{job.company}</span> · {savedWhen(job)}
+          </p>
+        </div>
+        <MoveBackMenu job={job} notInterested className="-mt-1 -mr-2" />
       </div>
       {(just || job.next) && (
         <div className="flex flex-wrap items-center gap-2">
@@ -210,11 +244,46 @@ export function ToApplyRow({ job, from }: { job: Job; from: From }) {
           {job.next && <span className="text-xs text-muted-foreground">{job.next}</span>}
         </div>
       )}
-      <OpenedReminder job={job} />
+      <OpenedReminder job={job} className={aboveRowLink} />
       <div className="flex flex-wrap items-center gap-2">
-        <MarkAppliedButton job={job} />
-        <PostingButton job={job} />
+        <MarkAppliedButton job={job} className={aboveRowLink} />
+        <PostingButton job={job} className={aboveRowLink} />
       </div>
     </li>
+  )
+}
+
+/**
+ * The ⋯ menu on a saved or skipped row: "Move back to New matches", plus "Not interested · skip it"
+ * on a saved job. Focus moves to the next row after the job leaves the list.
+ */
+export function MoveBackMenu({ job, notInterested, className }: { job: Job; notInterested?: boolean; className?: string }) {
+  const { moveTo, skip } = useLifecycle()
+  // The menu itself is portalled, so the row is found from the trigger.
+  const trigger = useRef<HTMLButtonElement>(null)
+  const row = () => trigger.current?.closest("li")
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        ref={trigger}
+        render={<Button variant="ghost" size="icon-sm" className={cn("shrink-0", aboveRowLink, press, className)} aria-label={`More for ${job.title}`} />}
+      >
+        <EllipsisVertical aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuGroup>
+          <DropdownMenuItem onClick={() => (keepFocusAfter(row()), moveTo(job.id, "new"))}>
+            <Undo2 aria-hidden />
+            Move back to New matches
+          </DropdownMenuItem>
+          {notInterested && (
+            <DropdownMenuItem onClick={() => (keepFocusAfter(row()), skip(job.id))}>
+              <X aria-hidden />
+              Not interested · skip it
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
