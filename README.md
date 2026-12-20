@@ -2,7 +2,7 @@
 
 A daily, ranked feed of tech jobs to apply to, built for one person and run on your own Mac.
 
-It reads the public job boards of companies that use Greenhouse, Lever, Ashby and Workable, plus Indeed (via JobSpy) for local Phoenix employers that never post on a board. Every posting goes through the same steps: duplicates are merged, your filters are applied (junior to mid level, full-time, Phoenix metro / Tucson / Prescott / Casa Grande & Maricopa or remote in the US), and each job is scored 0–100 against your resume. A dashboard shows the best new matches and keeps track of what you saved, applied to or skipped. A job you've already acted on never comes back as new, even when it's reposted.
+It reads the public job boards of companies that use Greenhouse, Lever, Ashby and Workable, plus Indeed (via JobSpy) for local Phoenix employers that never post on a board. Every posting goes through the same steps: duplicates are merged, your filters are applied (junior to mid level, full-time, Phoenix Metro / Tucson / Prescott / Casa Grande & Maricopa or remote in the US), and each job is scored 0–100 against your resume. A dashboard shows the best new matches and keeps track of what you saved, applied to or skipped. A job you've already acted on never comes back as new, even when it's reposted.
 
 No logins, no paid APIs, no LinkedIn. The full rules are in [SPEC.md](SPEC.md); the design is in [DESIGN.md](DESIGN.md).
 
@@ -60,7 +60,7 @@ Everything in Settings is saved as you change it. The filters, the day boxes and
 
 - **What to look for**
   - **Most years a job can require:** No limit (the default: a job that asks for many years just scores lower), up to 5, up to 3 or up to 1. With a limit, a job that *requires* more is dropped. Years a job only prefers never drop it.
-  - **Where:** Phoenix metro, Tucson, Prescott and Casa Grande & Maricopa can each be turned on or off, plus **Include remote jobs (US)**. A job passes if it's in a place that's on, or it's remote in the US while remote is on.
+  - **Where:** Phoenix Metro, Tucson, Prescott and Casa Grande & Maricopa can each be turned on or off, plus **Remote (US)**, a fifth chip after them. A job passes if it's in a place that's on, or it's remote in the US while Remote (US) is on.
   - **Score cutoff:** untouched jobs scoring below it stay out of the lists. They wait in **Below your cutoff** on New matches, and search still finds them.
 
   Changing a filter re-scores your stored jobs ("Re-scoring your matches…") without checking the boards again. The "Right now" line shows how many jobs pass before and after.
