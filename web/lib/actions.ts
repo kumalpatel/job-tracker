@@ -244,6 +244,8 @@ export type RefreshResult = { ok: true; state: RunState } | { ok: false; busy: t
 
 /** Start a run of run_feed.py in the background, unless one is already going (then says so). */
 export async function startRefresh(): Promise<RefreshResult> {
+  // Only from the dashboard on this computer (not a page whose name points at 127.0.0.1).
+  if (!onThisComputer(await headers())) return { ok: false, busy: false, error: "not from this app" }
   try {
     return await startRun("collect")
   } catch (e) {
@@ -254,6 +256,7 @@ export async function startRefresh(): Promise<RefreshResult> {
 
 /** Re-apply the filters and re-score without collecting (run_feed.py --score-only), after a filter change. */
 export async function startRescore(): Promise<RefreshResult> {
+  if (!onThisComputer(await headers())) return { ok: false, busy: false, error: "not from this app" }
   try {
     return await startRun("score-only")
   } catch (e) {
@@ -266,6 +269,8 @@ export type DailyRunResult = { ok: true; schedule: Schedule; warning: string | n
 
 /** Turn the daily 7:00 run on or off (writes or removes the LaunchAgent, through run_feed.py). */
 export async function setDailyRun(on: unknown): Promise<DailyRunResult> {
+  // It writes or removes a LaunchAgent: only from the dashboard on this computer.
+  if (!onThisComputer(await headers())) return { ok: false, schedule: readSchedule(), error: "not from this app" }
   if (typeof on !== "boolean") return { ok: false, schedule: readSchedule(), error: "that wasn't on or off" }
   const result = await setSchedule(on)
   if (!result.ok) console.error("[actions] daily run:", result.error)
