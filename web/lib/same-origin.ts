@@ -36,8 +36,9 @@ export async function jsonBody(req: Request): Promise<unknown | null> {
 }
 
 /**
- * Is this a read or start the dashboard itself (or Kumal typing the address) made? For the tailor
- * routes and action, which carry personal data or start a Claude run: the Host must be this
+ * Is this a read or start the dashboard itself (or Kumal typing the address) made? For the routes
+ * and actions that show a run's state, start one (Refresh, re-score, tailor) or change the daily
+ * check, which carry personal data, start a Claude run or write a LaunchAgent: the Host must be this
  * computer (so a site whose name points at 127.0.0.1 is refused), and another site's embed or
  * fetch (Sec-Fetch-Site cross-site or same-site) is refused. A request with no Sec-Fetch-Site
  * (an older browser, curl) is allowed: the host check still applies.
