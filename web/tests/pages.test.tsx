@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { LifecycleProvider, type LifecycleWrites } from "@/components/app/lifecycle-provider"
-import { describeRun, finishedNotice, percentOf, RunProvider, useRun, useRunProgress } from "@/components/app/run-provider"
+import { describeRun, finishedNotice, RunProvider, useRun, useRunProgress } from "@/components/app/run-provider"
 import { Shell } from "@/components/app/shell"
 import { Applications } from "@/components/pages/applications"
 import { Home } from "@/components/pages/home"
@@ -379,28 +379,6 @@ describe("polling during a run", () => {
     expect(renders.run).toBe(before.run)
     expect(renders.progress).toBeGreaterThan(before.progress)
   })
-
-  it("keeps the top bar's fill element while it counts, so it glides instead of starting over", async () => {
-    let next = at(10)
-    const read = vi.fn(async () => next)
-    nav.pathname = "/new"
-    render(
-      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
-        <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh: vi.fn(), setDailyRun: vi.fn() }} read={read}>
-          <Shell>
-            <NewMatches />
-          </Shell>
-        </RunProvider>
-      </LifecycleProvider>,
-    )
-    const fill = () => document.querySelector("header [data-slot=progress-indicator]")
-    await vi.waitFor(() => expect(fill()).not.toBeNull())
-    const first = fill()
-    next = at(40)
-    await act(async () => void window.dispatchEvent(new Event("focus")))
-    await vi.waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "51"))
-    expect(fill()).toBe(first)
-  })
 })
 
 describe("run wording", () => {
@@ -411,8 +389,6 @@ describe("run wording", () => {
     expect(describeRun({ ...base, stage: "boards", done: 90, total: 79 })).toBe("Checking boards · 79 of 79")
     expect(describeRun({ ...base, kind: "score-only", stage: "scoring" })).toBe("Re-scoring your matches")
     expect(describeRun({ running: false, last: null })).toBeNull()
-    expect(percentOf({ ...base, stage: "boards", done: 20, total: 80 })).toBe(25)
-    expect(percentOf({ ...base, stage: "indeed" })).toBeNull()
   })
 
   it("words the end of a run", () => {

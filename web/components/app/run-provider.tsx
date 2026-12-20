@@ -12,7 +12,7 @@
  * - The daily switch turns the 7:00 run on or off (and says so).
  * - Two contexts, so a poll redraws only what shows the progress: `useRun()` (running or not, the
  *   schedule; changes rarely) for pages and Settings, `useRunProgress()` (stage and count; changes
- *   on every poll) for the top bar's label, tooltip and bar. A poll that brings nothing new changes
+ *   on every poll) for the top bar's label and tooltip. A poll that brings nothing new changes
  *   nothing at all.
  * - When the lists reload after a run, the page stays where you were scrolled.
  *
@@ -29,7 +29,6 @@ import type { Job, RunState, Schedule } from "@/lib/types"
 import { holdScroll, type ScrollHold } from "./keep-scroll"
 import { useLifecycle, type Notice } from "./lifecycle-provider"
 
-/** Also how long the top bar's fill takes to glide to each new count (styles.ts: runBarFill). */
 export const POLL_MS = 2000
 /** While nothing is going (and the tab is visible), so a daily or terminal run is still noticed. */
 export const IDLE_POLL_MS = 30_000
@@ -58,8 +57,6 @@ type ProgressCtx = {
   state: RunState | null
   /** "Checking boards · 23 of 79"; null when no run is going. */
   progressText: string | null
-  /** 0–100 while boards are being checked, else null (the other stages have no count). */
-  percent: number | null
 }
 
 const RunCtx = createContext<Ctx | null>(null)
@@ -116,11 +113,6 @@ export function describeRun(state: RunState | null): string | null {
     default:
       return "Starting the check"
   }
-}
-
-export function percentOf(state: RunState | null): number | null {
-  if (!state?.running || state.stage !== "boards" || !state.total) return null
-  return Math.round((Math.min(state.done ?? 0, state.total) / state.total) * 100)
 }
 
 /** The toast for a run that just ended. `fresh` is how many new matches it added (null: unknown). */
@@ -391,7 +383,7 @@ export function RunProvider({
   )
 
   const value = useMemo<Ctx>(() => ({ running, starting, start, schedule, scheduleBusy, setDaily }), [running, starting, start, schedule, scheduleBusy, setDaily])
-  const progress = useMemo<ProgressCtx>(() => ({ state, progressText: describeRun(state), percent: percentOf(state) }), [state])
+  const progress = useMemo<ProgressCtx>(() => ({ state, progressText: describeRun(state) }), [state])
   return (
     <RunCtx.Provider value={value}>
       <RunProgressCtx.Provider value={progress}>{children}</RunProgressCtx.Provider>
