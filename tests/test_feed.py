@@ -250,3 +250,11 @@ def test_cli_run_leaves_a_finished_progress_file(tmp_path, companies_file):
     assert state["exit_code"] == code
     assert state["run_id"] == 1
     assert state["kind"] == "collect"
+
+
+@pytest.mark.parametrize("flags, quieted", [([], True), (["--verbose"], False)])
+def test_model_logs_show_only_with_verbose(tmp_path, companies_file, monkeypatch, flags, quieted):
+    calls = []
+    monkeypatch.setattr(cli.score, "quiet_model_logs", lambda: calls.append(1))
+    cli.main(["--db", str(tmp_path / "v.db"), "--companies", str(companies_file), "--dry-run", *flags], fetcher_factory=fixture_fetcher, indeed_fn=None)
+    assert bool(calls) is quieted

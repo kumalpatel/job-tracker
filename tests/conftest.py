@@ -120,3 +120,20 @@ def job_state(path, job_id) -> tuple[str | None, int | None]:
         )
     finally:
         c.close()
+
+
+@pytest.fixture(autouse=True)
+def _model_logs_left_as_they_were():
+    """run_feed.main() without --verbose quiets the scoring model's loggers for the whole process:
+    put them back after every test, so one test's run can't hide log lines in another."""
+    import logging
+
+    from job_tracker import score
+
+    names = (*score._MODEL_LOGGERS, "huggingface_hub.utils._http")
+    levels = {n: logging.getLogger(n).level for n in names}
+    quiet = score._quiet
+    yield
+    score._quiet = quiet
+    for n, level in levels.items():
+        logging.getLogger(n).setLevel(level)

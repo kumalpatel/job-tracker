@@ -25,6 +25,7 @@ import json
 import logging
 import re
 import sqlite3
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -85,18 +86,70 @@ class Embedder(Protocol):
         ...
 
 
+# What loading the model prints: the Hub's request lines (huggingface_hub 2 logs them as "httpx2"),
+# its "unauthenticated requests" warning, the device and "Loading …" lines and a weights progress bar.
+_MODEL_LOGGERS = ("httpx2", "huggingface_hub", "sentence_transformers", "transformers")
+
+
+_quiet = False
+
+
+def quiet_model_logs() -> None:
+    """Keep the model load out of the run's log (run_feed.py calls this unless --verbose): only its
+    errors show. Applied again once the libraries are imported (_silence), because importing them
+    sets their own log levels."""
+    global _quiet
+    _quiet = True
+    _silence()
+
+
+def _silence() -> None:
+    if not _quiet:
+        return
+    for name in _MODEL_LOGGERS:
+        logging.getLogger(name).setLevel(logging.ERROR)
+    # Child loggers the libraries gave a level of their own (the "unauthenticated" warning's).
+    for name, logger in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(logger, logging.Logger) and name.startswith(tuple(f"{n}." for n in _MODEL_LOGGERS)) and logger.level:
+            logger.setLevel(logging.ERROR)
+    # transformers draws its "Loading weights" bar with a switch of its own, not a logger. Only once
+    # it's imported (by the model load): importing it is slow, and most runs never score.
+    if "transformers" in sys.modules:
+        try:
+            from transformers.utils import logging as tf_logging
+
+            tf_logging.disable_progress_bar()
+        except Exception:  # a transformers without the switch: the bar just shows
+            pass
+
+
 class SentenceTransformerEmbedder:
-    """The real model. Loaded on first use; the first ever load downloads it (about 90 MB)."""
+    """The real model. Loaded on first use, from the local cache without asking the Hub; only the
+    first ever load (nothing cached yet) downloads it (about 90 MB)."""
 
     def __init__(self, model_name: str = MODEL_NAME):
         self.name = model_name
         self._model = None
 
+    def _load(self):
+        from sentence_transformers import SentenceTransformer  # slow import: only when scoring
+
+        _silence()
+        try:
+            return SentenceTransformer(self.name, local_files_only=True)
+        except OSError as cached_error:  # not in the cache yet (or the cached copy is incomplete)
+            # Only a missing file falls back to the Hub; any other error (torch, memory, a bad
+            # config) is raised as it is, rather than hidden behind a download.
+            log.info("score: downloading the scoring model %s (first run only)", self.name)
+            log.debug("score: no usable cached copy: %s", cached_error)
+            try:
+                return SentenceTransformer(self.name)
+            except Exception as e:
+                raise RuntimeError(f"couldn't load the scoring model {self.name}: not cached ({cached_error}), and the download failed ({e})") from e
+
     def encode(self, texts: Sequence[str]) -> np.ndarray:
         if self._model is None:
-            from sentence_transformers import SentenceTransformer  # slow import: only when scoring
-
-            self._model = SentenceTransformer(self.name)
+            self._model = self._load()
         return np.asarray(
             self._model.encode(list(texts), batch_size=64, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False),
             dtype=np.float32,
