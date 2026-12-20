@@ -198,10 +198,6 @@ class Adjustment:
     """Shown as a red flag (penalties, and warnings worth 0 points)."""
 
 
-_METRO = re.compile(
-    r"\b(phoenix|gilbert|mesa|tempe|chandler|scottsdale|glendale|peoria|tucson|prescott)\b", re.IGNORECASE
-)
-"""Arizona cities that get the local boost: the Phoenix metro plus Tucson and Prescott (Kumal, Dec 2026)."""
 _ENTRY_TITLE = re.compile(
     r"\b(junior|jr\.?|entry[- ]level|new grad(?:uate)?|early[- ]career|apprentice)\b"
     r"|^\s*associate\b(?!\s*(?:director|vice|partner|principal|manager))"
@@ -246,11 +242,9 @@ class JobRow:
 def adjustments(job: JobRow, match: SkillMatch, now: datetime, wanted: Targeting = DEFAULT_TARGETING) -> list[Adjustment]:
     """Boosts and penalties. Local and remote count only while Settings has that place, or remote, on."""
     out: list[Adjustment] = []
-    city = next(
-        (m for loc in job.locations if filters.az_place_groups(loc) & wanted.places and (m := _METRO.search(loc))), None
-    )
+    city = next((c for loc in job.locations if (c := filters.local_city(loc, wanted.places))), None)
     if city is not None:
-        out.append(Adjustment(LOCATION_POINTS, reason=f"Local: {city.group(1).title()}"))
+        out.append(Adjustment(LOCATION_POINTS, reason=f"Local: {city}"))
     elif wanted.remote and filters.remote_problem(job.locations, job.remote, job.description, title=job.title, places=wanted.places) is None:
         out.append(Adjustment(LOCATION_POINTS, reason="Remote (US)"))
 

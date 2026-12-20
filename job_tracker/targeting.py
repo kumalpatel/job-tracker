@@ -3,13 +3,14 @@
 The dashboard writes two JSON values to `app_settings`:
 
 - `filters`: {"max_required_years": null | int, "places": {"phoenix_metro": bool, "tucson": bool,
-  "prescott": bool}, "remote": bool}
+  "prescott": bool, "casa_grande_maricopa": bool}, "remote": bool}
 - `sources`: {"greenhouse": bool, "lever": bool, "ashby": bool, "workable": bool, "indeed": bool}
 
 A missing key, or a value that isn't what it should be, means the default, which is exactly what
 the run did before Settings could change it: no limit on years asked (they only lower the score),
-all three places, remote in the US, every source. A value that can't be read is logged once and
-the default used, so a bad write never stops a run.
+every place, remote in the US, every source. A place missing from a saved value is on, so a place
+added later starts on. A value that can't be read is logged once and the default used, so a bad
+write never stops a run.
 """
 
 from __future__ import annotations
@@ -23,8 +24,13 @@ from .models import ATS_NAMES
 
 log = logging.getLogger(__name__)
 
-PLACE_KEYS: tuple[str, ...] = ("phoenix_metro", "tucson", "prescott")
-PLACE_LABELS: dict[str, str] = {"phoenix_metro": "Phoenix metro", "tucson": "Tucson", "prescott": "Prescott"}
+PLACE_KEYS: tuple[str, ...] = ("phoenix_metro", "tucson", "prescott", "casa_grande_maricopa")
+PLACE_LABELS: dict[str, str] = {
+    "phoenix_metro": "Phoenix metro",
+    "tucson": "Tucson",
+    "prescott": "Prescott",
+    "casa_grande_maricopa": "Casa Grande & Maricopa",
+}
 SOURCE_KEYS: tuple[str, ...] = (*ATS_NAMES, "indeed")
 MAX_YEARS = 30
 """The highest limit that makes sense; anything above it is treated as no limit."""
@@ -46,6 +52,12 @@ class Targeting:
     @property
     def phoenix_metro(self) -> bool:
         return "phoenix_metro" in self.places
+
+    @property
+    def phoenix_search(self) -> bool:
+        """Indeed's Phoenix search (50 miles) is wanted: it covers the Phoenix metro and also reaches
+        Casa Grande and Maricopa, which have no search of their own."""
+        return bool(self.places & {"phoenix_metro", "casa_grande_maricopa"})
 
 
 DEFAULT = Targeting()

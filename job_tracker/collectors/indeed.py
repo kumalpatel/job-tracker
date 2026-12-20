@@ -82,11 +82,12 @@ def default_searches() -> list[Search]:
     return [Search(term, place) for term in TERMS for place in PLACES]
 
 
-def searches_for(*, phoenix_metro: bool, remote: bool) -> list[Search]:
-    """The searches Settings wants: the Phoenix one only while Phoenix metro is on, the Remote US one
-    only while remote is on. Tucson and Prescott have no search of their own (they're outside the
-    Phoenix search's 50 miles), so they only decide what passes the filter."""
-    return [s for s in default_searches() if (s.place.remote and remote) or (not s.place.remote and phoenix_metro)]
+def searches_for(*, phoenix: bool, remote: bool) -> list[Search]:
+    """The searches Settings wants: the Phoenix one while Phoenix metro or Casa Grande & Maricopa is
+    on (its 50 miles reach both towns; checked against Indeed, Dec 2026), the Remote US one while
+    remote is on. Tucson and Prescott have no search of their own (they're outside those 50 miles),
+    so they only decide what passes the filter."""
+    return [s for s in default_searches() if (s.place.remote and remote) or (not s.place.remote and phoenix)]
 
 
 @dataclass

@@ -43,7 +43,8 @@ CollectFn = Callable[[str, str, Fetcher, str | None], list[NormalizedJob]]
 IndeedFn = Callable[..., IndeedResult]
 """`collectors.indeed.collect_all`, or a fake in tests. Called with no arguments, or with
 `searches=` (run_feed.py passes the searches Settings still wants), so it must accept that keyword
-whenever Settings turns the Phoenix metro or remote off."""
+whenever Settings leaves out the Phoenix search (Phoenix metro and Casa Grande & Maricopa both off)
+or the remote one."""
 ProgressFn = Callable[[str, "int | None", "int | None"], None]
 """(stage, done, total): told where a run is, for the dashboard's Refresh button (see runlock)."""
 RunStatus = Literal["running", "ok", "partial", "failed"]

@@ -294,21 +294,21 @@ def _what_to_check(
     log: logging.Logger,
 ) -> tuple[list[str], IndeedFn | None]:
     """The sources this run checks: --sources if given (a one-off, whatever Settings says), else the
-    ones on in Settings. Indeed runs only the searches Settings still wants (Phoenix metro and
-    remote); with both off it isn't searched at all."""
+    ones on in Settings. Indeed runs only the searches Settings still wants (Phoenix, while Phoenix
+    metro or Casa Grande & Maricopa is on, and remote); with neither wanted it isn't searched."""
     if flag is not None:
         sources = list(flag)
     else:
         sources = list(on)
         if off := [s for s in ALL_SOURCES if s not in on]:
             log.info("off in Settings, not checked: %s", ", ".join(off))
-    if indeed_fn is not None and "indeed" in sources and (not wanted.phoenix_metro or not wanted.remote):
-        searches = indeed.searches_for(phoenix_metro=wanted.phoenix_metro, remote=wanted.remote)
+    if indeed_fn is not None and "indeed" in sources and (not wanted.phoenix_search or not wanted.remote):
+        searches = indeed.searches_for(phoenix=wanted.phoenix_search, remote=wanted.remote)
         if not searches:
-            log.info("Indeed not searched: Phoenix metro and remote are both off in Settings")
+            log.info("Indeed not searched: Phoenix metro, Casa Grande & Maricopa and remote are all off in Settings")
             sources.remove("indeed")
         else:
-            log.info("Indeed: %s search only (the other is off in Settings)", "remote" if wanted.remote else "Phoenix metro")
+            log.info("Indeed: %s search only (the other is off in Settings)", "remote" if wanted.remote else "Phoenix")
             indeed_fn = functools.partial(indeed_fn, searches=searches)
     return sources, indeed_fn
 
