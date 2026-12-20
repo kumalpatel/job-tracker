@@ -4,14 +4,15 @@ import hashlib
 import logging
 import os
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 import run_feed as cli
-from job_tracker import resume, resume_sync
+from job_tracker import db, resume, resume_sync
 
-from .conftest import FIXTURES, FakeEmbedder
+from .conftest import FIXTURES, FakeEmbedder, job_state, loosen_one_job
 from .test_score import conn  # noqa: F401  (a scored-feed database fixture)
 
 TEX = FIXTURES / "resume_tex"
@@ -195,6 +196,61 @@ def test_sync_shows_diff_asks_writes_backup_and_rescores(conn, tex, tmp_path, ca
     assert "OldName" in (tmp_path / "resume.md.bak").read_text()
     assert CountingEmbedder.texts > 0  # re-scored
     assert _snapshot(tex) == before  # the LaTeX folder is untouched
+
+
+def test_sync_reapplies_the_filters_before_rescoring(conn, tex, tmp_path):  # noqa: F811
+    """Like --score-only, a sync re-applies the filters before it scores (Kumal, Dec 2026)."""
+    job_id = loosen_one_job(conn)
+    md = tmp_path / "resume.md"
+    md.write_text(EXPECTED.replace("TrailMap", "OldName"), encoding="utf-8")
+    path = _db_path(conn)
+    code, _ = _sync(path, tex, md, True)
+    assert code == 0
+    reason, score_ = job_state(path, job_id)
+    assert reason.startswith("remote flag only")
+    assert score_ is None  # filtered first, so it wasn't scored
+
+
+def test_sync_up_to_date_does_not_refilter(conn, tex, tmp_path, capsys):  # noqa: F811
+    """Nothing changed, so nothing is re-filtered or re-scored."""
+    job_id = loosen_one_job(conn)
+    md = tmp_path / "resume.md"
+    md.write_text(EXPECTED, encoding="utf-8")
+    path = _db_path(conn)
+    code, asked = _sync(path, tex, md, True)
+    assert code == 0 and not asked
+    assert "nothing to re-filter or re-score" in capsys.readouterr().out
+    assert job_state(path, job_id)[0] is None
+
+
+def test_sync_refilter_failure_says_how_to_finish(conn, tex, tmp_path, monkeypatch, caplog):  # noqa: F811
+    """The resume is written, the re-apply fails: nothing in the database changes, and the error
+    says to run --score-only (a second sync would find the resume up to date)."""
+    job_id = loosen_one_job(conn)
+    md = tmp_path / "resume.md"
+    md.write_text(EXPECTED.replace("TrailMap", "OldName"), encoding="utf-8")
+    path = _db_path(conn)
+
+    def busy(_conn):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(db, "reapply_rules", busy)
+    with caplog.at_level(logging.ERROR):
+        code, _ = _sync(path, tex, md, True)
+    assert code == 1
+    assert md.read_text() == EXPECTED and (tmp_path / "resume.md.bak").exists()
+    assert job_state(path, job_id)[0] is None
+    assert CountingEmbedder.texts == 0
+    assert "run --score-only" in caplog.text
+
+
+def test_sync_never_writes_a_resume_that_cant_be_scored(conn, tex, tmp_path, monkeypatch):  # noqa: F811
+    md = tmp_path / "resume.md"
+    md.write_text(EXPECTED.replace("TrailMap", "OldName"), encoding="utf-8")
+    monkeypatch.setattr(resume_sync, "build", lambda _source: "no headings here\n")
+    code, asked = _sync(_db_path(conn), tex, md, True)
+    assert code == 1 and not asked
+    assert "OldName" in md.read_text() and not (tmp_path / "resume.md.bak").exists()
 
 
 def test_sync_answer_no_changes_nothing(conn, tex, tmp_path):  # noqa: F811

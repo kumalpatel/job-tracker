@@ -10,7 +10,7 @@ import run_feed as cli
 from job_tracker import db, filters, resume, score
 from job_tracker.models import NormalizedJob
 
-from .conftest import FIXTURES, FakeEmbedder
+from .conftest import FIXTURES, FakeEmbedder, job_state, loosen_one_job
 
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 CV = resume.load(FIXTURES / "resume.md")
@@ -47,6 +47,15 @@ def reasons(job, match=NO_MATCH):
         ("3-5 years of experience building APIs", 3),
         ("two years of experience", 2),
         ("Founded 20 years ago, we build software.", None),
+        ("Our employees average 20+ years of versatile expertise.", None),
+        ("For over 25 years, Acme has placed experienced workers.", None),
+        ("For nearly 15 years we have built software.", None),
+        ("Hours/Week: 40 Minimum Age: 55 For over 25 years, Acme has placed workers.", None),
+        ("With over 5 years of experience in Java.", 5),  # "with over" is still an ask
+        ("You've built software for over 5 years in a product team.", 5),  # mid-sentence "for over" is still an ask
+        ("eight (8) to ten (10) years of experience", 8),  # a range counts by its low end
+        ("three (3) to five (5) years of experience", 3),
+        ("Thirteen years of experience in Java.", 13),
         ("", None),
     ],
 )
@@ -63,19 +72,77 @@ def test_years_flag_still_only_flags_five_plus():
 # ---------------- boosts, penalties, flags ----------------
 
 
-def test_five_plus_years_is_a_big_penalty_and_a_flag():
-    adj = score.adjustments(row(description="You have 5+ years of experience in Java."), NO_MATCH, NOW)
-    assert [(a.points, a.flag) for a in adj if a.flag] == [(score.FIVE_PLUS_YEARS_POINTS, "Asks for 5+ years")]
+def years_penalty(text):
+    return [(a.points, a.flag) for a in score.adjustments(row(description=text), NO_MATCH, NOW) if a.flag]
 
 
-def test_three_years_is_a_small_penalty():
-    adj = score.adjustments(row(description="3+ years of experience with React."), NO_MATCH, NOW)
-    assert [(a.points, a.flag) for a in adj if a.flag] == [(score.THREE_PLUS_YEARS_POINTS, "Asks for 3+ years")]
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("3+ years of experience with React.", [(-5, "Asks for 3+ years")]),
+        ("4 years of experience with React.", [(-5, "Asks for 4+ years")]),
+        ("You have 5+ years of experience in Java.", [(-15, "Asks for 5+ years")]),
+        ("7+ years of experience in Java.", [(-15, "Asks for 7+ years")]),
+        ("8+ years of experience in Java.", [(-25, "Asks for 8+ years")]),
+        ("9+ years of experience in Java.", [(-25, "Asks for 9+ years")]),
+        ("10+ years of experience in Java.", [(-35, "Asks for 10+ years")]),
+        ("15+ years of experience in Java.", [(-35, "Asks for 15+ years")]),
+        ("5-10 years of experience in Java.", [(-15, "Asks for 5+ years")]),  # a range counts by its low end
+        ("3+ years of experience is a plus.", [(-5, "Prefers 3+ years")]),
+        ("5+ years of experience preferred.", [(-8, "Prefers 5+ years")]),
+        ("8+ years of experience preferred.", [(-13, "Prefers 8+ years")]),
+        ("10+ years of experience preferred.", [(-18, "Prefers 10+ years")]),
+    ],
+)
+def test_years_penalty_scales_with_the_years(text, expected):
+    assert years_penalty(text) == expected
 
 
-def test_five_plus_preferred_is_a_smaller_penalty():
-    adj = score.adjustments(row(description="5+ years of experience preferred."), NO_MATCH, NOW)
-    assert [(a.points, a.flag) for a in adj if a.flag] == [(score.FIVE_PLUS_PREFERRED_POINTS, "Prefers 5+ years")]
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # "Preferred" from nearby words doesn't make a required ask preferred (Dec 2026).
+        ("What You'll Need: Bachelor's Degree preferred with 5-8 years of relevant experience", [(-15, "Asks for 5+ years")]),
+        ("Skills in Java 5+ years of software development experience Nice to have Experience with REST APIs",
+         [(-15, "Asks for 5+ years")]),
+        ("· Nice to have: Familiar with Redhat Openshift Minimum Experience 8 Years Functional Responsibility",
+         [(-25, "Asks for 8+ years")]),
+        ("Bachelor's Degree and minimum 5 years professional experience (Computer Science fields preferred but not required)",
+         [(-15, "Asks for 5+ years")]),
+        # Still preferred when it is.
+        ("Experience: JSON: 3 years (Preferred)", [(-5, "Prefers 3+ years")]),
+        ("Ideally 5+ years of experience with Go.", [(-8, "Prefers 5+ years")]),
+        ("Preferred: 8+ years of experience.", [(-13, "Prefers 8+ years")]),
+        ("10+ years of experience preferred.", [(-18, "Prefers 10+ years")]),
+        ("Preferred Qualifications:\n- 5+ years of experience with Kafka", [(-8, "Prefers 5+ years")]),
+        # Review fixes, round 2: a "required" word near a genuine preferred ask doesn't win.
+        ("Preferred: minimum 5 years of experience.", [(-8, "Prefers 5+ years")]),
+        ("Preferred Qualifications: Minimum of 5 years of QA experience.", [(-8, "Prefers 5+ years")]),
+        ("Nice to have: at minimum 5 years in fintech.", [(-8, "Prefers 5+ years")]),
+        ("Required: Python, Preferred: 5+ years of experience in QA.", [(-8, "Prefers 5+ years")]),
+        ("Ideally you have 5+ years of experience.", [(-8, "Prefers 5+ years")]),
+        ("Requirements: Python, ideally 5+ years of QA", [(-8, "Prefers 5+ years")]),
+        ("Preferred Qualifications\n- Minimum 5 years of experience with Selenium", [(-8, "Prefers 5+ years")]),
+        ("6+ years of experience, preferred", [(-8, "Prefers 6+ years")]),
+        ("Minimum 5 years of experience with Java.", [(-15, "Asks for 5+ years")]),
+        ("6+ years of experience, preferred skills include Go", [(-15, "Asks for 6+ years")]),
+        ("Required Qualifications: Minimum of 5 years of experience in data analytics, preferably within the HR domain",
+         [(-15, "Asks for 5+ years")]),
+        ("Preferred skills: Salesforce, Kubernetes; prior SaaS experience Bachelor's Degree and minimum 5 years professional experience",
+         [(-15, "Asks for 5+ years")]),
+    ],
+)
+def test_preferred_only_when_it_is_about_the_ask(text, expected):
+    assert years_penalty(text) == expected
+
+
+def test_years_table_matches_the_spec():
+    assert score.YEARS_POINTS == ((10, -35, -18), (8, -25, -13), (5, -15, -8), (3, -5, -5))
+
+
+def test_the_biggest_years_penalty_wins_required_or_preferred():
+    assert years_penalty("5+ years of experience required. 10+ years preferred.") == [(-18, "Prefers 10+ years")]
+    assert years_penalty("8+ years of experience required. 10+ years preferred.") == [(-25, "Asks for 8+ years")]
 
 
 def test_preferred_heading_counts_as_preferred():
@@ -93,9 +160,8 @@ def test_preferred_five_plus_beats_required_three():
     assert flags(row(description=text)) == ["Prefers 5+ years"]
 
 
-def test_three_years_preferred_is_still_minus_five():
-    adj = score.adjustments(row(description="3+ years of experience is a plus."), NO_MATCH, NOW)
-    assert [(a.points, a.flag) for a in adj if a.flag] == [(score.THREE_PLUS_YEARS_POINTS, "Prefers 3+ years")]
+def test_three_years_required_and_preferred_shows_required():
+    assert years_penalty("3+ years of experience required. 3+ years is a plus.") == [(-5, "Asks for 3+ years")]
 
 
 def test_two_years_is_fine():
@@ -171,6 +237,16 @@ def test_tucson_and_prescott_get_the_local_boost():
     assert reasons(row(locations=("Tucson, AZ",), remote=False)) == ["Local: Tucson"]
     assert reasons(row(locations=("Prescott, AZ",), remote=False)) == ["Local: Prescott"]
     assert reasons(row(locations=("Remote - US",), remote=True)) == ["Remote (US)"]
+
+
+def test_remote_boost_uses_the_strict_rule():
+    # The source's flag alone, an office tie or a region isn't US remote.
+    assert reasons(row(locations=("New York, NY",), remote=True, description="Go services.")) == []
+    assert reasons(row(locations=("New York, NY",), remote=True, description="Fully remote.")) == ["Remote (US)"]
+    office = "This role is based in our SF or NYC office."
+    assert reasons(row(locations=("San Francisco", "US - Remote"), remote=False, description=office)) == []
+    assert reasons(row(locations=("EMEA", "Americas (EST only)", "APAC"), remote=True, description="Fully remote.")) == []
+    assert reasons(row(locations=("Remote - Global",), remote=False, description="")) == ["Remote (US)"]
 
 
 @pytest.mark.parametrize(
@@ -372,10 +448,30 @@ def test_cli_score_only_with_report(conn, tmp_path, capsys):
     assert "== Top 20 overall ==" in out
 
 
+def test_cli_score_only_reapplies_the_filters_first(conn):
+    """A job stored under an older, looser rule leaves the feed on --score-only (Kumal, Dec 2026)."""
+    path = conn.execute("PRAGMA database_list").fetchone()["file"]
+    job_id = loosen_one_job(conn)
+    conn.close()
+    assert cli.main(["--db", path, "--score-only"]) == 0
+    reason, score_ = job_state(path, job_id)
+    assert reason.startswith("remote flag only")
+    assert score_ is None
+
+
 def test_cli_missing_resume_is_an_error_but_collection_is_untouched(conn, tmp_path):
     path = conn.execute("PRAGMA database_list").fetchone()["file"]
     conn.close()
     assert cli.main(["--db", path, "--score-only", "--resume", str(tmp_path / "none.md")]) == 1
+
+
+def test_cli_missing_resume_rewrites_no_filters(conn, tmp_path):
+    """--score-only loads the resume before re-applying the filters, so a failed run changes nothing."""
+    path = conn.execute("PRAGMA database_list").fetchone()["file"]
+    job_id = loosen_one_job(conn)
+    conn.close()
+    assert cli.main(["--db", path, "--score-only", "--resume", str(tmp_path / "none.md")]) == 1
+    assert job_state(path, job_id)[0] is None
 
 
 def test_cli_dry_run_cannot_score():

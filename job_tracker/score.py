@@ -34,7 +34,8 @@ from typing import Protocol
 import numpy as np
 
 from . import filters, skills
-from .models import ROLE_FAMILIES, mentions_remote
+from .filters import said
+from .models import ROLE_FAMILIES
 from .resume import Resume
 
 log = logging.getLogger(__name__)
@@ -59,10 +60,9 @@ FRESH_POINTS = 5
 FRESH_DAYS = 3
 SALARY_POINTS = 3
 ENTRY_LEVEL_POINTS = 2
-FIVE_PLUS_YEARS_POINTS = -15
-FIVE_PLUS_PREFERRED_POINTS = -8
-"""5+ years asked only as a nice-to-have (Kumal, Dec 2026)."""
-THREE_PLUS_YEARS_POINTS = -5
+YEARS_POINTS = ((10, -35, -18), (8, -25, -13), (5, -15, -8), (3, -5, -5))
+"""(at least this many years, points if required, points if only preferred), biggest first. The
+penalty scales with the years; preferred is about half (Kumal, Dec 2026). Under 3 years: nothing."""
 CLEARANCE_POINTS = -10
 MISSING_SKILLS_MIN = 3
 """"Missing skills" is flagged when the job names at least this many skills the resume lacks and
@@ -225,23 +225,6 @@ _CONTRACT = re.compile(
     r"temporary (?:position|role|assignment|job))\b",
     re.IGNORECASE,
 )
-_NEGATED_BEFORE = re.compile(r"\b(?:no|not|non|without|never|nor)\b|n't\b", re.IGNORECASE)
-_NEGATED_AFTER = re.compile(
-    r"^[\s:–—-]*(?:none|n/?a|not (?:required|needed|necessary)|is a plus|a plus|preferred|nice to have)\b", re.IGNORECASE
-)
-
-
-def said(pattern: re.Pattern[str], text: str) -> bool:
-    """The pattern matches somewhere that isn't negated: not "No security clearance required",
-    "not a contract role", "Clearance: None" or "... is a plus"."""
-    for m in pattern.finditer(text):
-        start = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start()), m.start() - 40) + 1
-        if _NEGATED_BEFORE.search(text, start, m.start()) or _NEGATED_AFTER.search(text[m.end() : m.end() + 30]):
-            continue
-        return True
-    return False
-
-
 @dataclass(frozen=True)
 class JobRow:
     id: int
@@ -263,7 +246,7 @@ def adjustments(job: JobRow, match: SkillMatch, now: datetime) -> list[Adjustmen
     city = next((m for loc in job.locations if filters.is_az_place(loc) and (m := _METRO.search(loc))), None)
     if city is not None:
         out.append(Adjustment(LOCATION_POINTS, reason=f"Local: {city.group(1).title()}"))
-    elif job.remote or mentions_remote(*job.locations):
+    elif filters.remote_problem(job.locations, job.remote, job.description, title=job.title) is None:
         out.append(Adjustment(LOCATION_POINTS, reason="Remote (US)"))
 
     when, word = (job.posted_at, "Posted") if job.posted_at else (job.first_seen_at, "Found")
@@ -290,18 +273,20 @@ def adjustments(job: JobRow, match: SkillMatch, now: datetime) -> list[Adjustmen
 
 
 def _years(asks: Sequence[filters.YearsAsk]) -> list[Adjustment]:
-    """One penalty for the years asked: required 5+ (-15), else preferred 5+ (-8), else 3-4 (-5)."""
+    """One penalty for the years asked: the biggest that applies, required or preferred (YEARS_POINTS)."""
     required = max((a.years for a in asks if not a.preferred), default=0)
     preferred = max((a.years for a in asks if a.preferred), default=0)
-    if required >= filters.FIVE_PLUS:
-        return [Adjustment(FIVE_PLUS_YEARS_POINTS, flag=f"Asks for {required}+ years")]
-    if preferred >= filters.FIVE_PLUS:
-        return [Adjustment(FIVE_PLUS_PREFERRED_POINTS, flag=f"Prefers {preferred}+ years")]
-    if required >= 3:
-        return [Adjustment(THREE_PLUS_YEARS_POINTS, flag=f"Asks for {required}+ years")]
-    if preferred >= 3:
-        return [Adjustment(THREE_PLUS_YEARS_POINTS, flag=f"Prefers {preferred}+ years")]
-    return []
+    options = [(_years_points(required, preferred=False), f"Asks for {required}+ years")]
+    options.append((_years_points(preferred, preferred=True), f"Prefers {preferred}+ years"))
+    points, flag = min(options, key=lambda o: o[0])  # ties: required first (min is stable)
+    return [Adjustment(points, flag=flag)] if points < 0 else []
+
+
+def _years_points(years: int, *, preferred: bool) -> int:
+    for at_least, required_points, preferred_points in YEARS_POINTS:
+        if years >= at_least:
+            return preferred_points if preferred else required_points
+    return 0
 
 
 def _days_ago(iso: str | None, now: datetime) -> int | None:

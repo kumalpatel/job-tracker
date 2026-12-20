@@ -795,6 +795,16 @@ def process_run(
         return _store_stage_counts(conn, run_id)
 
 
+def reapply_rules(conn: sqlite3.Connection) -> None:
+    """The filters and dedupe links again for every stored job, in one transaction, so a changed
+    rule takes effect without collecting (`run_feed.py --score-only`). Staleness and Indeed closures
+    belong to a run and aren't touched. Nothing is deleted. Don't call it inside another `with conn:`:
+    sqlite3 transactions don't nest, so leaving this one would commit the outer one early."""
+    with conn:
+        apply_filters(conn)
+        apply_dedupe(conn)
+
+
 def update_staleness(conn: sqlite3.Connection, run_id: int, *, now: str) -> int:
     """Board jobs only. Count a miss for every open board job that wasn't seen this run although
     its company's board was checked in full (an ok run_sources row); close it at
