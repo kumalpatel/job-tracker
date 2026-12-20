@@ -24,7 +24,7 @@ async function WithData({ children }: { children: React.ReactNode }) {
   return (
     <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} opened={opened} writes={writes}>
       <RunProvider schedule={schedule} jobs={jobs} writes={runWrites} filtersPending={settings.filtersPending}>
-        <Shell>{children}</Shell>
+        <Shell moving={settings.filters.worthMoving}>{children}</Shell>
       </RunProvider>
     </LifecycleProvider>
   )

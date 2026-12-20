@@ -44,6 +44,7 @@ const FILTERS_DEBOUNCE_MS = 1000
 export function SettingsPage({
   filters,
   passing,
+  movingPassing = 0,
   filtersPending = false,
   sources,
   resume,
@@ -52,6 +53,8 @@ export function SettingsPage({
   filters: Filters
   /** Untouched open jobs that pass the filters now. */
   passing: number
+  /** Untouched open jobs that are Worth moving for now (not counted in `passing`). */
+  movingPassing?: number
   /** The saved filters aren't the ones the lists follow yet (a re-score is due). */
   filtersPending?: boolean
   sources: SourceInfo[]
@@ -60,6 +63,13 @@ export function SettingsPage({
 }) {
   const { cutoff, counts } = useLifecycle()
   const { rescoring } = useRun()
+  const below = counts.belowCutoff + counts.movingBelow
+  // A link from another page (Open Settings → #moving, Change cutoff → #cutoff) lands before this
+  // renders, so the browser can't scroll to it then: do it once the section exists.
+  useEffect(() => {
+    const id = window.location.hash.slice(1)
+    if (id) document.getElementById(id)?.scrollIntoView({ block: "start" })
+  }, [])
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
       <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, and your resume.</PageHeader>
@@ -67,16 +77,17 @@ export function SettingsPage({
       {/* grid-cols-1 (minmax(0, 1fr)): a long line inside can't widen the page on phones. */}
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
         <div className="flex flex-col gap-6 md:gap-8">
-          <Card id="cutoff" title="What to look for" note="Every new job is checked against these before it reaches New matches.">
-            <FiltersForm initial={filters} passing={passing} filtersPending={filtersPending} save={writes?.saveFilters} />
+          <Card id="cutoff" title="What to look for" note="Every new job is checked against these before it reaches your lists.">
+            <FiltersForm initial={filters} passing={passing} movingPassing={movingPassing} filtersPending={filtersPending} save={writes?.saveFilters} />
             <p className="mt-3 text-sm text-muted-foreground" aria-live="polite">
               {/* Mid re-score the lists are half done (filtered, not yet scored): don't show a count from that. */}
               {rescoring ? (
                 "Right now: updating once the re-score is done."
               ) : (
                 <>
-                  Right now: <span className="font-semibold text-foreground">{counts.belowCutoff}</span> untouched{" "}
-                  {counts.belowCutoff === 1 ? "job scores" : "jobs score"} below {cutoff} and {counts.belowCutoff === 1 ? "is" : "are"} kept out of the list.
+                  {/* The cutoff applies to New matches and Worth moving for alike: count both. */}
+                  Right now: <span className="font-semibold text-foreground">{below}</span> untouched {below === 1 ? "job scores" : "jobs score"} below {cutoff}{" "}
+                  and {below === 1 ? "is" : "are"} kept out of the lists.
                 </>
               )}
             </p>
@@ -137,8 +148,10 @@ function Untouched() {
           "Right now: updating once the re-score is done."
         ) : (
           <>
-            Right now: <span className="font-semibold text-foreground">{counts.newMatches}</span> in New matches,{" "}
-            <span className="font-semibold text-foreground">{counts.older}</span> in Older, <span className="font-semibold text-foreground">{counts.hidden}</span> hidden.
+            {/* Hidden counts both lists, so New matches and Older do too. */}
+            Right now: <span className="font-semibold text-foreground">{counts.newMatches + counts.moving}</span> in New matches
+            {counts.moving + counts.movingOlder > 0 ? " and Worth moving for" : ""}, <span className="font-semibold text-foreground">{counts.older + counts.movingOlder}</span> in Older,{" "}
+            <span className="font-semibold text-foreground">{counts.hidden}</span> hidden.
           </>
         )}
       </p>
@@ -215,11 +228,13 @@ function DaysField({ label, value, min, max, onChange, hint }: { label: string; 
 function FiltersForm({
   initial,
   passing,
+  movingPassing,
   filtersPending,
   save,
 }: {
   initial: Filters
   passing: number
+  movingPassing: number
   filtersPending: boolean
   save?: SettingsWrites["saveFilters"]
 }) {
@@ -227,6 +242,7 @@ function FiltersForm({
   const { rescore, rescoring } = useRun()
   const t = TIER_STYLE[tierOf(cutoff)]
   const yearsId = useId()
+  const movingId = useId()
 
   // What's on the page, and what the database has (the last value saved or sent by the server).
   const [filters, setFilters] = useState(initial)
@@ -370,7 +386,8 @@ function FiltersForm({
 
   const busy = rescoring || waiting || saving || pending
   const jobs = (n: number) => (n === 1 ? "job passes" : "jobs pass")
-  const nothingCanPass = !filters.remote && PLACE_KEYS.every((k) => !filters.places[k])
+  // Worth moving for jobs can still pass with every place and Remote (US) off.
+  const nothingCanPass = !filters.remote && !filters.worthMoving && PLACE_KEYS.every((k) => !filters.places[k])
   const years = filters.maxRequiredYears
   // A limit stored by hand ("Up to 2 years") stays a choice, so the menu shows what's in effect.
   const yearChoices: (number | null)[] = years === null || (YEAR_LIMITS as readonly (number | null)[]).includes(years) ? [...YEAR_LIMITS] : [...YEAR_LIMITS, years]
@@ -415,8 +432,40 @@ function FiltersForm({
               </WhereChip>
             </li>
           </ul>
-          {nothingCanPass && <p className="mt-2 text-sm text-warning">Nothing can pass these filters: turn on a place or Remote (US).</p>}
+          {nothingCanPass && (
+            <p className="mt-2 text-sm text-warning">Nothing can pass these filters: turn on a place, Remote (US) or Worth moving for.</p>
+          )}
         </fieldset>
+
+        <div id="moving" className="flex scroll-mt-20 items-center gap-4 rounded-xl border bg-card px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <p id={movingId} className="text-sm font-semibold">
+              Worth moving for
+            </p>
+            <p className="text-sm text-muted-foreground">
+              On-site and hybrid jobs elsewhere in the US that pass everything else get their own list. Jobs outside the US stay out.
+            </p>
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {!filters.worthMoving ? (
+                "Off: these jobs are kept out, like jobs outside the US."
+              ) : busy ? (
+                "Right now: updating once the re-score is done."
+              ) : (
+                <>
+                  {/* Like the line above: before the score cutoff and aging, so it's more than the list shows. */}
+                  Right now: <span className="font-semibold text-foreground tabular-nums">{movingPassing.toLocaleString("en-US")}</span> untouched{" "}
+                  {movingPassing === 1 ? "job would need a move" : "jobs would need a move"}.
+                </>
+              )}
+            </p>
+          </div>
+          <Switch
+            checked={filters.worthMoving}
+            onCheckedChange={(v) => change({ worthMoving: v })}
+            aria-labelledby={movingId}
+            className="data-checked:bg-brand"
+          />
+        </div>
       </div>
 
       <p className="mt-3 flex items-start gap-1.5 text-sm text-muted-foreground" aria-live="polite">
@@ -446,7 +495,7 @@ function FiltersForm({
       <fieldset className="mt-6">
         <legend className="mb-1 text-sm font-bold">Score cutoff</legend>
         <p className="mb-3 text-sm text-muted-foreground">
-          Untouched jobs scoring below this are kept out of the lists. They wait in Below your cutoff on New matches, and search still finds them.
+          Untouched jobs scoring below this are kept out of the lists. They wait in Below your cutoff on New matches and Worth moving for, and search still finds them.
         </p>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border bg-card px-4 py-3">
           <span className="text-sm whitespace-nowrap">

@@ -168,6 +168,7 @@ type JobRow = {
   apply_url: string | null
   status: string
   repost_of: number | null
+  move_for: string | null
   description: string | null
   score: number | null
   reasons: string | null
@@ -182,7 +183,7 @@ function readJobs(onlyId?: number): Job[] {
   const rows = conn
     .prepare(
       `SELECT j.id, j.title, j.company, j.locations, j.remote, j.source, j.ats, j.role_family, j.first_seen_at,
-              j.salary_min, j.salary_max, j.salary_currency, j.salary_period, j.url, j.apply_url, j.status, j.repost_of,
+              j.salary_min, j.salary_max, j.salary_currency, j.salary_period, j.url, j.apply_url, j.status, j.repost_of, j.move_for,
               ${onlyId === undefined ? "NULL" : "j.description"} AS description,
               s.score, s.reasons, s.red_flags
        FROM jobs j LEFT JOIN job_scores s ON s.job_id = j.id
@@ -254,7 +255,9 @@ function toJob(r: JobRow, events: HistoryRow[], repost: { kind: RepostKind; on: 
     id: String(r.id),
     title: r.title,
     company: r.company,
-    location: locationText(parseList(r.locations), !!r.remote),
+    // A Worth moving for job's remote flag isn't backed up by the posting (or it's remote only
+    // somewhere else): don't call it "or remote" next to "Move to …".
+    location: locationText(parseList(r.locations), !!r.remote && !r.move_for?.trim()),
     remote: !!r.remote,
     source: SOURCE_NAME[r.ats ?? r.source] ?? "Indeed",
     // Every feed job has a family; one you acted on before the family rules changed may not.
@@ -272,6 +275,7 @@ function toJob(r: JobRow, events: HistoryRow[], repost: { kind: RepostKind; on: 
     history,
     closedReason: status === "closed" ? (lastClosed?.note ?? undefined) : undefined,
     url: safeUrl(r.url) ?? safeUrl(r.apply_url),
+    moveFor: r.move_for?.trim() || undefined,
   }
 }
 
@@ -349,20 +353,24 @@ function readSettings(): Settings {
     ),
     cutoff: typeof cutoff === "number" && Number.isFinite(cutoff) ? clampCutoff(cutoff) : DEFAULT_CUTOFF,
     filters: parseFilters(settingValue("filters")),
-    passing: passingCount(),
+    ...passingCounts(),
     filtersPending: filtersPending(),
   }
 }
 
-/** Untouched open jobs that pass the filters now: what a filter change moves (before the cutoff and aging). */
-function passingCount(): number {
+/**
+ * Untouched open jobs that pass the filters now: what a filter change moves (before the cutoff and
+ * aging). `passing` is the daily feed's; `movingPassing` the Worth moving for ones, counted apart.
+ */
+function passingCounts(): { passing: number; movingPassing: number } {
   const r = db()
     .prepare(
-      `SELECT COUNT(*) AS n FROM jobs WHERE status = 'new' AND duplicate_of IS NULL AND excluded_reason IS NULL
+      `SELECT COALESCE(SUM(move_for IS NULL), 0) AS passing, COALESCE(SUM(move_for IS NOT NULL), 0) AS moving
+       FROM jobs WHERE status = 'new' AND duplicate_of IS NULL AND excluded_reason IS NULL
          AND listing_closed_at IS NULL AND role_family IS NOT NULL`,
     )
-    .get() as { n: number }
-  return r.n
+    .get() as { passing: number; moving: number }
+  return { passing: r.passing, movingPassing: r.moving }
 }
 
 /** How many failing boards a source lists by name; the rest are counted ("and 4 more"). */

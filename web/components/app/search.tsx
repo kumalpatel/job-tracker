@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation"
 import { createContext, useContext, useEffect, useMemo, useState } from "react"
 
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
-import { STATUS_LABEL } from "@/lib/lifecycle"
+import { MOVING_PLACE, STATUS_LABEL } from "@/lib/lifecycle"
 import { jobHref } from "@/lib/routes"
 import type { Job } from "@/lib/types"
 
@@ -91,7 +91,8 @@ export function SearchProvider({ children }: { children: React.ReactNode }) {
 
 function ResultItem({ job, onSelect }: { job: Job; onSelect: () => void }) {
   const { ageNote } = useLifecycle()
-  const where = job.status === "new" ? ageNote(job) : STATUS_LABEL[job.status]
+  // A Worth moving for job says so, so it's clear it isn't in New matches.
+  const where = job.status === "new" ? `${job.moveFor ? `${MOVING_PLACE} · ` : ""}${ageNote(job)}` : STATUS_LABEL[job.status]
   return (
     <CommandItem value={job.id} onSelect={onSelect} className="flex-col items-start gap-0.5 py-2">
       <span className="w-full truncate font-semibold">{job.title}</span>

@@ -31,7 +31,7 @@ import {
   clampCutoff,
   countsOf,
   isLockedRepost,
-  PLACE,
+  placeOf,
   saveBlocked,
   searchJobs,
   STATUS_LABEL,
@@ -185,6 +185,13 @@ export function LifecycleProvider({
   writes?: LifecycleWrites
 }) {
   const base = useMemo(() => new Map(initialJobs.map((j) => [j.id, j])), [initialJobs])
+  // Where a job's New and Skipped are: Worth moving for jobs live on /moving. Read through a ref so
+  // the actions below don't change identity when the jobs reload.
+  const baseRef = useRef(base)
+  useEffect(() => {
+    baseRef.current = base
+  }, [base])
+  const placeFor = useCallback((id: string, status: Status) => placeOf(status, !!baseRef.current.get(id)?.moveFor), [])
   const [state, setState] = useState<Record<string, JobState>>(() => Object.fromEntries(initialJobs.map((j) => [j.id, stateOf(j)])))
   const [log, setLog] = useState<Snapshot[]>([])
   const [toast, setToast] = useState<Action | null>(null)
@@ -342,9 +349,9 @@ export function LifecycleProvider({
       const nextLog = entries.map((e, i) => (i >= idx && e.action.jobId === action.jobId && !e.undone ? { ...e, undone: true } : e))
       if (openedBefore) writeOpened({ ...openedRef.current, [action.jobId]: openedBefore })
       commit({ ...stateRef.current, [action.jobId]: before }, nextLog)
-      note(action.jobId, "failed", "Couldn't save", `${error} · it's back in ${PLACE[before.status]}`)
+      note(action.jobId, "failed", "Couldn't save", `${error} · it's back in ${placeFor(action.jobId, before.status)}`)
     },
-    [commit, note, writeOpened],
+    [commit, note, writeOpened, placeFor],
   )
 
   const apply = useCallback(
@@ -352,8 +359,8 @@ export function LifecycleProvider({
       const before = stateRef.current[id]
       if (!before) return note(id, "blocked", "Not found", "this job isn't in the list")
       const from = before.status
-      if (from === to) return note(id, "blocked", `Already ${STATUS_LABEL[to]}`, `it's in ${PLACE[to]}`)
-      const { headline, where } = wording(to, from)
+      if (from === to) return note(id, "blocked", `Already ${STATUS_LABEL[to]}`, `it's in ${placeFor(id, to)}`)
+      const { headline, where } = wording(to, from, !!baseRef.current.get(id)?.moveFor)
       const a: Action = { id: nextId.current++, kind, jobId: id, from, to, headline, where, detail: detailOf(id), undoable: true }
       const closedReason = to === "closed" ? (reason ?? "Closed by you") : undefined
       const after: JobState = { status: to, history: [...before.history, { status: to, date: today }], closedReason }
@@ -374,7 +381,7 @@ export function LifecycleProvider({
       if (writes) send(id, () => writes.saveStatus({ jobId: id, from, to, actionId: key, reason: closedReason }), (error) => revertAction(key, error))
       return a
     },
-    [note, detailOf, flagRecent, writeOpened, commit, today, writes, send, revertAction],
+    [note, detailOf, flagRecent, writeOpened, commit, today, writes, send, revertAction, placeFor],
   )
 
   const current = useCallback(
@@ -432,7 +439,7 @@ export function LifecycleProvider({
         from: now.status,
         to: restored.status,
         headline: "Undone",
-        where: `back in ${PLACE[restored.status]}`,
+        where: `back in ${placeFor(jobId, restored.status)}`,
         detail: detailOf(jobId),
         undoable: false,
       }
@@ -458,12 +465,12 @@ export function LifecycleProvider({
               { ...stateRef.current, [jobId]: now },
               logRef.current.map((e) => (keys.has(e.key) ? { ...e, undone: false } : e)),
             )
-            note(jobId, "failed", "Couldn't undo", `${error} · it's still in ${PLACE[now.status]}`)
+            note(jobId, "failed", "Couldn't undo", `${error} · it's still in ${placeFor(jobId, now.status)}`)
           },
         )
       return a
     },
-    [detailOf, flagRecent, writeOpened, commit, writes, send, note],
+    [detailOf, flagRecent, writeOpened, commit, writes, send, note, placeFor],
   )
 
   const markOpened = useCallback(
@@ -476,9 +483,9 @@ export function LifecycleProvider({
         if (writes) send(id, () => writes.saveOpened({ jobId: id }), (error) => note(id, "failed", "Couldn't save", `${error} · we won't ask about it after a reload`))
         return note(id, "opened", "Opened the posting", "when you come back, we'll ask if you applied")
       }
-      return note(id, "opened", "Opened the posting", `it's in ${PLACE[s?.status ?? "new"]}`)
+      return note(id, "opened", "Opened the posting", `it's in ${placeFor(id, s?.status ?? "new")}`)
     },
-    [base, note, writeOpened, today, writes, send],
+    [base, note, writeOpened, today, writes, send, placeFor],
   )
 
   const answerCheckIn = useCallback(
@@ -489,9 +496,9 @@ export function LifecycleProvider({
       if (o) writeOpened({ ...openedRef.current, [id]: { ...o, answer: "notYet" } })
       if (writes) send(id, () => writes.saveNotYet({ jobId: id }), (error) => note(id, "failed", "Couldn't save", `${error} · we may ask again after a reload`))
       const status = stateRef.current[id]?.status ?? "new"
-      return note(id, "notYet", "Not applied yet", `still in ${PLACE[status]}, marked “Opened, not marked applied”`)
+      return note(id, "notYet", "Not applied yet", `still in ${placeFor(id, status)}, marked “Opened, not marked applied”`)
     },
-    [markApplied, note, writeOpened, setCheckInId, writes, send],
+    [markApplied, note, writeOpened, setCheckInId, writes, send, placeFor],
   )
 
   /** Takes the settings change waiting for its pause, if there is one: stops the timer and drops

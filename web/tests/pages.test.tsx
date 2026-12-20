@@ -7,7 +7,7 @@ import { Shell } from "@/components/app/shell"
 import { Applications } from "@/components/pages/applications"
 import { Home } from "@/components/pages/home"
 import { JobPage } from "@/components/pages/job-page"
-import { NewMatches } from "@/components/pages/new-matches"
+import { NewMatches, WorthMoving } from "@/components/pages/new-matches"
 import { SettingsPage } from "@/components/pages/settings"
 import { Styleguide } from "@/components/pages/styleguide"
 import { ToApply } from "@/components/pages/to-apply"
@@ -273,7 +273,7 @@ describe("Settings", () => {
       <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} writes={lifecycleWrites()}>
         <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={runWrites} read={read}>
           <Shell>
-            <SettingsPage filters={f} passing={n} sources={list} resume={resume} writes={{ saveFilters, saveSource }} />
+            <SettingsPage filters={f} passing={n} movingPassing={settings.movingPassing} sources={list} resume={resume} writes={{ saveFilters, saveSource }} />
           </Shell>
         </RunProvider>
       </LifecycleProvider>
@@ -298,15 +298,31 @@ describe("Settings", () => {
     expect(screen.getByText(/untouched jobs pass these filters/)).toHaveTextContent("Right now: 142 untouched jobs pass these filters.")
   })
 
-  it("turns Remote (US) off like a place chip, and warns once every chip is off", async () => {
+  it("turns Remote (US) off like a place chip, and warns once every chip and Worth moving for are off", async () => {
     const t = setup()
     for (const name of ["Phoenix Metro", "Tucson", "Prescott", "Casa Grande & Maricopa"]) fireEvent.click(screen.getByRole("button", { name }))
     expect(screen.queryByText(/Nothing can pass these filters/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Remote (US)" }))
     expect(screen.getByRole("button", { name: "Remote (US)" })).toHaveAttribute("aria-pressed", "false")
-    expect(screen.getByText("Nothing can pass these filters: turn on a place or Remote (US).")).toBeInTheDocument()
-    await vi.waitFor(() => expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: false, tucson: false, prescott: false, casa_grande_maricopa: false }, remote: false } }), { timeout: 3000 })
+    // Worth moving for jobs can still pass.
+    expect(screen.queryByText(/Nothing can pass these filters/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("switch", { name: "Worth moving for" }))
+    expect(screen.getByText("Nothing can pass these filters: turn on a place, Remote (US) or Worth moving for.")).toBeInTheDocument()
+    expect(screen.getByText("Off: these jobs are kept out, like jobs outside the US.")).toBeInTheDocument()
+    await vi.waitFor(
+      () =>
+        expect(t.saveFilters).toHaveBeenCalledWith({
+          filters: { maxRequiredYears: null, places: { phoenix_metro: false, tucson: false, prescott: false, casa_grande_maricopa: false }, remote: false, worthMoving: false },
+        }),
+      { timeout: 3000 },
+    )
   }, 10_000)
+
+  it("shows the Worth moving for switch on, with its count", () => {
+    setup()
+    expect(screen.getByRole("switch", { name: "Worth moving for" })).toBeChecked()
+    expect(screen.getByText(/would need a move/)).toHaveTextContent("Right now: 40 untouched jobs would need a move.")
+  })
 
   it("saves a filter change, re-scores, and shows the count before and after", async () => {
     const t = setup()
@@ -317,7 +333,7 @@ describe("Settings", () => {
     expect(screen.getByText(/Re-scoring your matches/)).toHaveTextContent("Before the change, 142 untouched jobs passed.")
     // One save for both changes, once the controls are still.
     await vi.waitFor(() => expect(t.saveFilters).toHaveBeenCalledTimes(1), { timeout: 3000 })
-    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false } })
+    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false, worthMoving: true } })
     await vi.waitFor(() => expect(t.startRescore).toHaveBeenCalledTimes(1))
     await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved · re-scoring your matches"))
 
@@ -325,7 +341,7 @@ describe("Settings", () => {
     t.finish({ running: false, last: { kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", finishedTime: "8:01 AM", exitCode: 0, runId: null, runStatus: null, runError: null } })
     await act(() => void window.dispatchEvent(new Event("focus")))
     await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
-    act(() => t.rerender(97, { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false }))
+    act(() => t.rerender(97, { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false, worthMoving: true }))
     await vi.waitFor(() => expect(screen.getByText(/untouched jobs pass these filters/)).toHaveTextContent("Right now: 97 untouched jobs pass these filters (was 142)."))
   }, 10_000)
 
@@ -373,7 +389,7 @@ describe("Settings", () => {
     fireEvent.click(view)
     expect(t.saveFilters).not.toHaveBeenCalled()
     cleanup() // leaves Settings at once
-    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: false, casa_grande_maricopa: true }, remote: true } })
+    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: false, casa_grande_maricopa: true }, remote: true, worthMoving: true } })
   })
 
   it("sends the last change as a beacon when the page unloads (reload, closed tab)", () => {
@@ -483,7 +499,7 @@ describe("Settings", () => {
     // The newer change stays on screen and goes next.
     expect(screen.getByRole("button", { name: "Prescott" })).toHaveAttribute("aria-pressed", "false")
     await vi.waitFor(() => expect(saveFilters).toHaveBeenCalledTimes(2))
-    expect(saveFilters).toHaveBeenLastCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: false, casa_grande_maricopa: true }, remote: true } })
+    expect(saveFilters).toHaveBeenLastCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: false, casa_grande_maricopa: true }, remote: true, worthMoving: true } })
   }, 10_000)
 
   it("re-scores filters that were saved but never applied (the tab that saved them closed)", async () => {
@@ -830,5 +846,70 @@ describe("Home", () => {
     expect(within(block).getByText("No applications yet")).toBeInTheDocument()
     expect(within(block).queryByRole("link", { name: /See all/ })).toBeNull()
     expect(within(block).queryByText(/furthest along/)).toBeNull()
+  })
+})
+
+describe("Worth moving for", () => {
+  /** Two of the fake new matches, as jobs that need a move. */
+  function withMoves(): Job[] {
+    const fresh = jobs.filter((j) => j.status === "new" && j.score >= settings.cutoff && j.foundOn === today && !j.repostOf)
+    const ids = new Set(fresh.slice(0, 2).map((j) => j.id))
+    return jobs.map((j) => (ids.has(j.id) ? { ...j, moveFor: "Boston, MA", location: "Boston, MA" } : j))
+  }
+
+  it("lists jobs that need a move on their own page, not in New matches", () => {
+    const list = withMoves()
+    const moving = list.filter((j) => j.moveFor)
+    renderApp(<WorthMoving on />, "/moving", "", undefined, list)
+    expect(screen.getByRole("heading", { level: 1, name: "Worth moving for" })).toBeInTheDocument()
+    expect(screen.getByText(/elsewhere in the US/)).toHaveTextContent("2 jobs elsewhere in the US")
+    expect(screen.getAllByText("Move to Boston, MA")).toHaveLength(2)
+    const hrefs = screen.getAllByRole("link").map((a) => a.getAttribute("href") ?? "")
+    expect(hrefs).toContain(`/job/${moving[0].id}?from=moving`)
+    cleanup()
+    renderApp(<NewMatches />, "/new", "", undefined, list)
+    expect(screen.queryByText("Move to Boston, MA")).not.toBeInTheDocument()
+  })
+
+  it("says Skip hid it from Worth moving for", () => {
+    const list = withMoves()
+    renderApp(<WorthMoving on />, "/moving", "", undefined, list)
+    fireEvent.click(screen.getAllByRole("button", { name: /^Skip/ })[0])
+    expect(screen.getByRole("status")).toHaveTextContent("Skipped · hidden from Worth moving for")
+  })
+
+  it("steps through Worth moving for from a job page", () => {
+    const list = withMoves()
+    const moving = list.filter((j) => j.moveFor).sort((a, b) => b.score - a.score)
+    renderApp(<JobPage id={moving[0].id} />, `/job/${moving[0].id}`, "from=moving", undefined, list)
+    expect(screen.getByRole("navigation", { name: "Jobs in Worth moving for" })).toHaveTextContent("1 of 2 in Worth moving for")
+    expect(screen.getByText("Needs a move. You haven't saved or skipped it yet")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /Save & next/ }))
+    expect(screen.getByRole("status")).toHaveTextContent("Saved · moved to To apply")
+  })
+
+  it("is a calm page while its switch is off", () => {
+    renderApp(<WorthMoving on={false} />, "/moving")
+    expect(screen.getByText("Worth moving for is off")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Open Settings" })).toHaveAttribute("href", "/settings#moving")
+  })
+
+  it("is in the nav only while the switch is on, and Settings is an icon button", () => {
+    const shell = (moving: boolean) =>
+      render(
+        <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+          <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs}>
+            <Shell moving={moving}>
+              <p>page</p>
+            </Shell>
+          </RunProvider>
+        </LifecycleProvider>,
+      )
+    shell(true)
+    expect(screen.getAllByRole("link", { name: "Worth moving for" }).length).toBeGreaterThan(0)
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings")
+    cleanup()
+    shell(false)
+    expect(screen.queryByRole("link", { name: "Worth moving for" })).not.toBeInTheDocument()
   })
 })

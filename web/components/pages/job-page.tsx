@@ -10,7 +10,7 @@ import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef } from "react"
 
 import { OpenedReminder } from "@/components/app/check-in"
-import { MarkAppliedButton, PostingButton, RepostChip } from "@/components/app/job-parts"
+import { MarkAppliedButton, MoveChip, PostingButton, RepostChip } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { NotFoundView } from "@/components/app/not-found-view"
 import { DoneState, StepBar, useKeys, useStepper, type Stepper } from "@/components/app/stepper"
@@ -20,7 +20,7 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { formatDate, salaryText } from "@/lib/format"
-import { dateOf, isApplication, isFrom, isLockedRepost, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
+import { dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLACE, placeOf, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
 import { fromLink, homeOf, jobHref, readListFilter } from "@/lib/routes"
 import type { Job, Status } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -41,7 +41,7 @@ export function JobPage({ id, about }: { id: string; about?: string }) {
   // The route already 404s for unknown ids; this covers a job the store doesn't have.
   if (!job) return <NotFoundView what="job" />
 
-  const home = homeOf(job.status)
+  const home = homeOf(job.status, !!job.moveFor)
   const movedAway = !!from && !statusesOf(from, filter).includes(job.status)
   // Moved to another stage while stepping through one: name the stage it's in now.
   const nowIn = !movedAway ? null : from === "applications" && isApplication(job.status) ? fromLink("applications", job.status) : home
@@ -56,6 +56,7 @@ export function JobPage({ id, about }: { id: string; about?: string }) {
             <StatusChip job={job} />
             <TierChip score={job.score} />
             {job.status === "new" && <RepostChip job={job} />}
+            <MoveChip job={job} />
           </div>
           <JobTitle id={job.id} title={job.title} />
           <p className="text-lg text-muted-foreground">
@@ -91,6 +92,9 @@ export function JobPage({ id, about }: { id: string; about?: string }) {
                 </li>
               ))}
             </ol>
+            {job.moveFor && (
+              <p className="mt-3 text-sm text-muted-foreground">No local or remote boost: it&apos;s outside your places and not remote.</p>
+            )}
           </section>
 
           {job.flags.length > 0 && (
@@ -240,8 +244,14 @@ function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
 
       <div className="border-t pt-4">
         <p className={kicker}>Where it is</p>
-        <p className="mt-1 font-bold">{STATUS_LABEL[s]}</p>
-        <p className="text-sm text-muted-foreground">{s === "closed" && job.closedReason ? `${job.closedReason} · closed ${formatDate(dateOf(job.history, "closed") ?? today)}` : STATUS_MEANING[s]}</p>
+        <p className="mt-1 font-bold">{s === "new" && job.moveFor ? MOVING_PLACE : STATUS_LABEL[s]}</p>
+        <p className="text-sm text-muted-foreground">
+          {s === "closed" && job.closedReason
+            ? `${job.closedReason} · closed ${formatDate(dateOf(job.history, "closed") ?? today)}`
+            : s === "new" && job.moveFor
+              ? `Needs a move. ${STATUS_MEANING.new}`
+              : STATUS_MEANING[s]}
+        </p>
         {job.next && (
           <p className="mt-2 flex items-start gap-1.5 text-sm font-semibold">
             <CalendarClock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -327,7 +337,7 @@ function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
               <div className="flex flex-wrap gap-1 pt-1">
                 <Button variant="ghost" size="sm" onClick={() => moveTo(job.id, "new")} className={press}>
                   <Undo2 aria-hidden />
-                  Move back to New matches
+                  Move back to {placeOf("new", !!job.moveFor)}
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => skip(job.id)} className={press}>
                   <X aria-hidden />
@@ -365,7 +375,7 @@ function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
           {s === "skipped" && (
             <Button variant="outline" size="lg" onClick={() => moveTo(job.id, "new")} className={cn("w-full", press)}>
               <Undo2 aria-hidden />
-              Move back to New matches
+              Move back to {placeOf("new", !!job.moveFor)}
             </Button>
           )}
         </div>

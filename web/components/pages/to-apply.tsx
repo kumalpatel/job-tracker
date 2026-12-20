@@ -4,7 +4,7 @@
 import { Bookmark } from "lucide-react"
 
 import { OpenedReminder } from "@/components/app/check-in"
-import { justSavedLabel, MarkAppliedButton, MoveBackMenu, PostingButton, TitleLink, useSavedWhen } from "@/components/app/job-parts"
+import { justSavedLabel, MarkAppliedButton, MoveBackMenu, MoveChip, PostingButton, TitleLink, useSavedWhen } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Empty, MoreLink, PageHeader } from "@/components/app/page-parts"
 import { JustMoved, Score } from "@/components/app/status"
@@ -77,6 +77,7 @@ function Card({ job }: { job: Job }) {
         {just && <JustMoved label={just} />}
         <span>{savedWhen(job)}</span>
         {job.next && <span>· {job.next}</span>}
+        <MoveChip job={job} />
       </div>
       <OpenedReminder job={job} className={aboveRowLink} />
 

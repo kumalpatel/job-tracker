@@ -12,8 +12,9 @@ export const FAKE_RUN: RunInfo = { date: FAKE_TODAY, time: "7:00 AM" }
 export const FAKE_SETTINGS: Settings = {
   aging: { olderAfterDays: 3, hideAfterDays: 14 },
   cutoff: 60,
-  filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true, casa_grande_maricopa: true }, remote: true },
+  filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true, casa_grande_maricopa: true }, remote: true, worthMoving: true },
   passing: 142,
+  movingPassing: 40,
   filtersPending: false,
 }
 

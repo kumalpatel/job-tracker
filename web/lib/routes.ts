@@ -1,10 +1,11 @@
 /** Every route in the app, in one place. Each home block drills into one of these pages. */
-import { FAMILY_LABEL, filterFor, isFamily, isStage, STATUS_LABEL, type ApplicationStage, type From, type ListFilter } from "./lifecycle"
+import { FAMILY_LABEL, filterFor, isFamily, isStage, MOVING_PLACE, STATUS_LABEL, type ApplicationStage, type From, type ListFilter } from "./lifecycle"
 import type { Family, Status } from "./types"
 
 export const ROUTES = {
   home: "/",
   newMatches: "/new",
+  moving: "/moving",
   toApply: "/to-apply",
   applications: "/applications",
   settings: "/settings",
@@ -16,6 +17,9 @@ export type StageFilter = ApplicationStage | "closed"
 export const applicationsHref = (stage?: StageFilter) => (stage ? `${ROUTES.applications}?stage=${stage}` : ROUTES.applications)
 export const newMatchesHref = (family?: Family | null, hash?: string) =>
   `${ROUTES.newMatches}${family ? `?family=${family}` : ""}${hash ? `#${hash}` : ""}`
+
+export const movingHref = (family?: Family | null, hash?: string) =>
+  `${ROUTES.moving}${family ? `?family=${family}` : ""}${hash ? `#${hash}` : ""}`
 
 /** A job page, remembering the list it was opened from (and its role family or stage filter). */
 export function jobHref(id: string, from?: From | null, filter?: ListFilter | null, opts?: { done?: boolean }) {
@@ -47,6 +51,14 @@ export function fromLink(from: From, filter?: ListFilter | null): { label: strin
       return { label: `Below your cutoff${suffix}`, href: newMatchesHref(f, "below") }
     case "skipped":
       return { label: `Skipped${suffix}`, href: newMatchesHref(f, "skipped") }
+    case "moving":
+      return { label: `${MOVING_PLACE}${suffix}`, href: movingHref(f) }
+    case "moving-older":
+      return { label: `${MOVING_PLACE} · Older${suffix}`, href: movingHref(f, "older") }
+    case "moving-below":
+      return { label: `${MOVING_PLACE} · Below your cutoff${suffix}`, href: movingHref(f, "below") }
+    case "moving-skipped":
+      return { label: `${MOVING_PLACE} · Skipped${suffix}`, href: movingHref(f, "skipped") }
     case "to-apply":
       return { label: "To apply", href: ROUTES.toApply }
     case "applications":
@@ -58,11 +70,14 @@ export function fromLink(from: From, filter?: ListFilter | null): { label: strin
   }
 }
 
-/** The page a job lives on for a status, with the words for a link to it. */
-export function homeOf(status: Status): { label: string; href: string } {
+/**
+ * The page a job lives on for a status, with the words for a link to it. `moving`: a Worth moving
+ * for job (Job.moveFor), whose New and Skipped are on /moving.
+ */
+export function homeOf(status: Status, moving = false): { label: string; href: string } {
   switch (status) {
     case "new":
-      return { label: "New matches", href: ROUTES.newMatches }
+      return moving ? { label: MOVING_PLACE, href: ROUTES.moving } : { label: "New matches", href: ROUTES.newMatches }
     case "saved":
       return { label: "To apply", href: ROUTES.toApply }
     case "applied":
@@ -72,7 +87,7 @@ export function homeOf(status: Status): { label: string; href: string } {
     case "closed":
       return { label: "Closed applications", href: applicationsHref("closed") }
     case "skipped":
-      return { label: "Skipped", href: newMatchesHref(null, "skipped") }
+      return { label: "Skipped", href: moving ? movingHref(null, "skipped") : newMatchesHref(null, "skipped") }
   }
 }
 
