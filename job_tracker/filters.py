@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 
 from .models import RoleFamily
 from .targeting import DEFAULT as DEFAULT_TARGETING
-from .targeting import PLACE_LABELS, Targeting
+from .targeting import PLACE_KEYS, PLACE_LABELS, Targeting
 
 # ---------------- Role family ----------------
 
@@ -437,7 +437,7 @@ def location_problem(
     if any(g & targeting.places for _, g in groups):
         return None
     off = next(((loc, sorted(g)[0]) for loc, g in groups if g), None)
-    problem = remote_problem(locs, remote, description, title=title, places=targeting.places)
+    problem = remote_problem(locs, remote, description, title=title, places=targeting.places, remote_on=targeting.remote)
     if targeting.remote and problem is None:
         return None
     if off is not None:
@@ -447,6 +447,16 @@ def location_problem(
     return problem
 
 
+def _not_in_places(places: frozenset[str], remote_on: bool = True) -> str:
+    """"not in Phoenix metro, Tucson, Prescott or Casa Grande & Maricopa, and not remote", naming
+    only the places that are on in Settings (in Settings' order), and remote only while it's on."""
+    names = [PLACE_LABELS[k] for k in PLACE_KEYS if k in places]
+    if not names:
+        return "not remote" if remote_on else "every place and remote jobs are off in Settings"
+    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    return f"not in {listed}, and not remote" if remote_on else f"not in {listed}"
+
+
 def remote_problem(
     locations: Iterable[str],
     remote: bool,
@@ -454,6 +464,7 @@ def remote_problem(
     *,
     title: str = "",
     places: frozenset[str] = DEFAULT_TARGETING.places,
+    remote_on: bool = True,
 ) -> str | None:
     """None if the job is remote within the US (the module docstring, rule 4). Otherwise a short
     reason. Shared by the location filter and the score's "Remote (US)" boost. The title counts as
@@ -462,7 +473,7 @@ def remote_problem(
     remote_locs = [loc for loc in locs if _REMOTE.search(_plain(loc))]
     if not remote_locs:
         if not remote:
-            return f"not in Phoenix metro or remote ({locs[0]})" if locs else "no location given"
+            return f"{_not_in_places(places, remote_on)} ({locs[0]})" if locs else "no location given"
         if not said(_DESC_REMOTE, f"{title}\n{description}", after=_REMOTE_DENIED):
             return "remote flag only, the posting never says remote" + (f" ({locs[0]})" if locs else "")
     # Judge the remote entries; if none says remote (the source's flag did), judge them all.
