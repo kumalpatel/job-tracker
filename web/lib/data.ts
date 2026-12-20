@@ -18,29 +18,17 @@ import { cacheLife, cacheTag } from "next/cache"
 import { connection } from "next/server"
 
 import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
+import { parseFilters, parseSources } from "./filters"
 import { safeUrl } from "./format"
 import { readSchedule } from "./schedule"
 import { clampAging, clampCutoff, isFamily, isJobId, isStatus } from "./lifecycle"
-import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Schedule, Settings, Source, SourceCheck, SourceInfo, Status, StatusEvent } from "./types"
+import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Schedule, Settings, Source, SourceCheck, SourceInfo, SourceKey, Status, StatusEvent } from "./types"
 
 /** The cache tag on every read; lib/actions.ts expires it after each write. */
 export const JOBS_TAG = "jobs"
 
 export const DEFAULT_AGING: AgingRule = { olderAfterDays: 3, hideAfterDays: 14 }
 export const DEFAULT_CUTOFF = 60
-
-/**
- * What the daily run looks for (SPEC.md: junior to mid, Phoenix metro plus Tucson and Prescott,
- * or remote within the US). Shown read-only: the run has these rules built in and doesn't read them.
- */
-const FILTERS: Filters = {
-  levelOptions: ["0–1 years", "1–3 years", "3–5 years"],
-  levels: ["0–1 years", "1–3 years"],
-  places: ["Phoenix metro", "Tucson", "Prescott"],
-  includeRemote: true,
-  remoteNote: "Fully remote roles open anywhere in the US",
-}
-
 
 /** Today's date (ISO), in the app's time zone, worked out for each request. */
 export async function getToday(): Promise<string> {
@@ -324,14 +312,30 @@ function salaryOf(r: Pick<JobRow, "salary_min" | "salary_max" | "salary_currency
 
 /* ---------------- Settings, sources, resume ---------------- */
 
-function settingValue(key: string): unknown {
+function settingText(key: string): string | undefined {
   const r = db().prepare("SELECT value FROM app_settings WHERE key = ?").get(key) as { value: string } | undefined
-  if (!r) return undefined
+  return r?.value
+}
+
+function settingValue(key: string): unknown {
+  const text = settingText(key)
+  if (text === undefined) return undefined
   try {
-    return JSON.parse(r.value)
+    return JSON.parse(text)
   } catch {
     return undefined
   }
+}
+
+/**
+ * Whether the saved filters differ from the ones the stored jobs were filtered with. Python writes
+ * `filters_applied` (the `filters` text it used, as a JSON string; "" for none) on every re-filter.
+ * Before any re-filter has written it, only saved filters count as a difference.
+ */
+function filtersPending(): boolean {
+  const saved = settingText("filters") ?? ""
+  const applied = settingValue("filters_applied")
+  return typeof applied === "string" ? applied !== saved : saved !== ""
 }
 
 function readSettings(): Settings {
@@ -344,8 +348,21 @@ function readSettings(): Settings {
       DEFAULT_AGING,
     ),
     cutoff: typeof cutoff === "number" && Number.isFinite(cutoff) ? clampCutoff(cutoff) : DEFAULT_CUTOFF,
-    filters: structuredClone(FILTERS),
+    filters: parseFilters(settingValue("filters")),
+    passing: passingCount(),
+    filtersPending: filtersPending(),
   }
+}
+
+/** Untouched open jobs that pass the filters now: what a filter change moves (before the cutoff and aging). */
+function passingCount(): number {
+  const r = db()
+    .prepare(
+      `SELECT COUNT(*) AS n FROM jobs WHERE status = 'new' AND duplicate_of IS NULL AND excluded_reason IS NULL
+         AND listing_closed_at IS NULL AND role_family IS NOT NULL`,
+    )
+    .get() as { n: number }
+  return r.n
 }
 
 /** How many failing boards a source lists by name; the rest are counted ("and 4 more"). */
@@ -370,16 +387,26 @@ function readSources(): SourceInfo[] {
   const bySource = new Map<string, Row[]>()
   for (const r of rows) bySource.set(r.source, [...(bySource.get(r.source) ?? []), r])
 
-  const info = (source: string, what: string, enabled: boolean): SourceInfo => {
+  const on = parseSources(settingValue("sources"))
+  const info = (source: SourceKey, what: string, count: number | null): SourceInfo => {
     const mine = bySource.get(source) ?? []
     const found = mine.reduce((n, r) => n + r.jobs_found, 0)
-    return { name: SOURCE_NAME[source], what, enabled, found, check: checkOf(source, mine) }
+    return { key: source, name: SOURCE_NAME[source], what, enabled: on[source], boards: count, found, check: checkOf(source, mine) }
   }
-  const board = (ats: string) => {
+  const board = (ats: SourceKey) => {
     const n = boards.get(ats) ?? 0
-    return info(ats, `${n} company job ${n === 1 ? "board" : "boards"}`, n > 0)
+    return info(ats, `${n} company job ${n === 1 ? "board" : "boards"}`, n)
   }
-  return [board("greenhouse"), board("lever"), board("ashby"), board("workable"), info("indeed", "Search: tech roles near Phoenix, and remote in the US", true)]
+  return [board("greenhouse"), board("lever"), board("ashby"), board("workable"), info("indeed", indeedSearches(parseFilters(settingValue("filters"))), null)]
+}
+
+/** What Indeed will search, which follows the Phoenix metro and remote filters (run_feed.py _what_to_check). */
+function indeedSearches(f: Filters): string {
+  const phoenix = f.places.phoenix_metro
+  if (phoenix && f.remote) return "Search: tech roles near Phoenix, and remote in the US"
+  if (phoenix) return "Search: tech roles near Phoenix (remote jobs are off)"
+  if (f.remote) return "Search: remote tech roles in the US (Phoenix metro is off)"
+  return "Not searched: Phoenix metro and remote jobs are both off"
 }
 
 function checkOf(source: string, rows: { ok: number; error: string | null; name: string | null; slug: string | null }[]): SourceCheck {

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { LifecycleProvider, type LifecycleWrites } from "@/components/app/lifecycle-provider"
@@ -12,6 +12,7 @@ import { SettingsPage } from "@/components/pages/settings"
 import { Styleguide } from "@/components/pages/styleguide"
 import { ToApply } from "@/components/pages/to-apply"
 import { formatLongDate } from "@/lib/format"
+import type { WriteResult } from "@/lib/actions"
 import type { Job, Resume, RunInfo, RunState, Settings, SourceInfo } from "@/lib/types"
 
 import { FAKE_JOBS, FAKE_RESUME, FAKE_RUN, FAKE_SETTINGS, FAKE_SOURCES, FAKE_TODAY } from "./fixtures/fake-data"
@@ -76,7 +77,7 @@ describe("every page renders its heading", () => {
     ["New matches", () => <NewMatches />, "/new"],
     ["To apply", () => <ToApply />, "/to-apply"],
     ["Applications", () => <Applications />, "/applications"],
-    ["Settings", () => <SettingsPage filters={settings.filters} sources={sources} resume={resume} />, "/settings"],
+    ["Settings", () => <SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings"],
     ["Styleguide", () => <Styleguide />, "/styleguide"],
   ])("%s", (title, page, path) => {
     renderApp(page(), path)
@@ -220,20 +221,199 @@ describe("Saving", () => {
 })
 
 describe("Settings", () => {
-  it("shows experience, places, remote and sources read-only, and saves the cutoff", async () => {
-    const saveSettings = vi.fn(async () => ({ ok: true as const }))
-    const ok = async () => ({ ok: true as const })
-    renderApp(<SettingsPage filters={settings.filters} sources={sources} resume={resume} />, "/settings", "", {
-      saveStatus: ok,
-      undoActions: ok,
-      saveOpened: ok,
-      saveNotYet: ok,
-      saveSettings,
+  const ok = async (): Promise<WriteResult> => ({ ok: true })
+  const lifecycleWrites = (saveSettings = vi.fn(ok)): LifecycleWrites => ({ saveStatus: ok, undoActions: ok, saveOpened: ok, saveNotYet: ok, saveSettings })
+
+  /** Settings with working saves and a run provider whose re-score can be watched. */
+  function setup({ passing = settings.passing, list = sources, saveFilters = vi.fn(ok), saveSource = vi.fn(ok) } = {}) {
+    let next: RunState = { running: false, last: null }
+    const read = vi.fn(async () => next)
+    const rescoring: RunState = { running: true, kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", startedTime: "8:00 AM", stage: "processing", done: null, total: null }
+    const startRescore = vi.fn(async () => ({ ok: true as const, state: rescoring }))
+    const runWrites = { startRefresh: vi.fn(async () => ({ ok: true as const, state: rescoring })), startRescore, setDailyRun: vi.fn() }
+    const tree = (n: number, f = settings.filters) => (
+      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} writes={lifecycleWrites()}>
+        <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={runWrites} read={read}>
+          <Shell>
+            <SettingsPage filters={f} passing={n} sources={list} resume={resume} writes={{ saveFilters, saveSource }} />
+          </Shell>
+        </RunProvider>
+      </LifecycleProvider>
+    )
+    nav.pathname = "/settings"
+    const view = render(tree(passing))
+    return { saveFilters, saveSource, startRescore, read, rerender: (n: number, f = settings.filters) => view.rerender(tree(n, f)), finish: (s: RunState) => (next = s) }
+  }
+
+  it("has no 'Not used yet' notes: every filter and source switch works; Replace is still coming later", () => {
+    setup()
+    expect(screen.queryByText(/Not used yet/)).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Replace/ })).toBeDisabled()
+    expect(screen.getByText(/^Coming later: for now the resume is rebuilt/)).toBeInTheDocument()
+    for (const sw of screen.getAllByRole("switch", { name: /^Check (Greenhouse|Lever|Ashby|Workable|Indeed)$/ })) expect(sw).not.toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByRole("switch", { name: "Include remote jobs (US)" })).not.toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByRole("combobox", { name: "Most years a job can require" })).toHaveTextContent("No limit")
+    for (const p of ["Phoenix metro", "Tucson", "Prescott"]) expect(screen.getByRole("button", { name: p })).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByText(/untouched jobs pass these filters/)).toHaveTextContent("Right now: 142 untouched jobs pass these filters.")
+  })
+
+  it("saves a filter change, re-scores, and shows the count before and after", async () => {
+    const t = setup()
+    await vi.waitFor(() => expect(t.read).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole("button", { name: "Tucson" }))
+    fireEvent.click(screen.getByRole("switch", { name: "Include remote jobs (US)" }))
+    expect(screen.getByRole("button", { name: "Tucson" })).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByText(/Re-scoring your matches/)).toHaveTextContent("Before the change, 142 untouched jobs passed.")
+    // One save for both changes, once the controls are still.
+    await vi.waitFor(() => expect(t.saveFilters).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: false } })
+    await vi.waitFor(() => expect(t.startRescore).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved · re-scoring your matches"))
+
+    // The re-score ends, the page data comes back with the new count.
+    t.finish({ running: false, last: { kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", finishedTime: "8:01 AM", exitCode: 0, runId: null, runStatus: null, runError: null } })
+    await act(() => void window.dispatchEvent(new Event("focus")))
+    await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
+    act(() => t.rerender(97, { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: false }))
+    await vi.waitFor(() => expect(screen.getByText(/untouched jobs pass these filters/)).toHaveTextContent("Right now: 97 untouched jobs pass these filters (was 142)."))
+  }, 10_000)
+
+  it("waits for a run that's going before it re-scores", async () => {
+    const t = setup()
+    const going: RunState = { running: true, kind: "collect", startedAt: "2026-12-18T14:02:00+00:00", startedTime: "7:02 AM", stage: "boards", done: 3, total: 79 }
+    t.finish(going)
+    await act(() => void window.dispatchEvent(new Event("focus")))
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Refreshing" })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole("switch", { name: "Include remote jobs (US)" }))
+    await vi.waitFor(() => expect(t.saveFilters).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(t.startRescore).not.toHaveBeenCalled()
+    t.finish({ running: false, last: { kind: "collect", startedAt: going.startedAt, finishedTime: "7:09 AM", exitCode: 0, runId: 5, runStatus: "ok", runError: null } })
+    await act(() => void window.dispatchEvent(new Event("focus")))
+    await vi.waitFor(() => expect(t.startRescore).toHaveBeenCalledTimes(1))
+  }, 10_000)
+
+  it("puts the filters back and says so when the save fails", async () => {
+    const saveFilters = vi.fn(async (): Promise<WriteResult> => ({ ok: false, error: "the database is busy with a run" }))
+    const t = setup({ saveFilters })
+    fireEvent.click(screen.getByRole("button", { name: "Prescott" }))
+    await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Couldn't save · the database is busy with a run"), { timeout: 3000 })
+    expect(screen.getByRole("button", { name: "Prescott" })).toHaveAttribute("aria-pressed", "true")
+    expect(t.startRescore).not.toHaveBeenCalled()
+  })
+
+  it("turns a source off: saved, its row says so, and the last one on stays on", async () => {
+    const t = setup({ list: sources.map((s) => ({ ...s, enabled: s.key === "lever" || s.key === "indeed" })) })
+    const lever = screen.getByRole("switch", { name: "Check Lever" })
+    const indeed = screen.getByRole("switch", { name: "Check Indeed" })
+    fireEvent.click(lever)
+    await vi.waitFor(() => expect(t.saveSource).toHaveBeenCalledWith({ source: "lever", on: false }))
+    expect(within(lever.closest("li")!).getByText("Off: not checked")).toBeInTheDocument()
+    await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Lever off · skipped from the next check"))
+    // Indeed is now the only one on.
+    await vi.waitFor(() => expect(indeed).toHaveAttribute("aria-disabled", "true"))
+    expect(screen.getByText("Indeed is the only source on, so it stays on.")).toBeInTheDocument()
+    expect(t.startRescore).not.toHaveBeenCalled()
+  })
+
+  it("still saves a change when you leave the page before the pause ends", async () => {
+    const t = setup()
+    const view = screen.getByRole("button", { name: "Prescott" })
+    fireEvent.click(view)
+    expect(t.saveFilters).not.toHaveBeenCalled()
+    cleanup() // leaves Settings at once
+    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: false }, remote: true } })
+  })
+
+  it("sends the last change as a beacon when the page unloads (reload, closed tab)", () => {
+    const sendBeacon = vi.fn(() => true)
+    Object.defineProperty(navigator, "sendBeacon", { value: sendBeacon, configurable: true })
+    try {
+      const t = setup()
+      fireEvent.click(screen.getByRole("button", { name: "Tucson" }))
+      act(() => void window.dispatchEvent(new Event("pagehide")))
+      expect(sendBeacon).toHaveBeenCalledTimes(1)
+      expect(sendBeacon.mock.calls[0]).toEqual(["/api/settings/filters", expect.any(Blob)])
+      cleanup() // and nothing is sent twice when the page goes
+      expect(t.saveFilters).not.toHaveBeenCalled()
+    } finally {
+      Reflect.deleteProperty(navigator, "sendBeacon")
+    }
+  })
+
+  it("re-scores once per change, even when the server says one is due as the save lands", async () => {
+    let next: RunState = { running: false, last: null }
+    const read = vi.fn(async () => next)
+    const rescoring: RunState = { running: true, kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", startedTime: "8:00 AM", stage: "processing", done: null, total: null }
+    const startRescore = vi.fn(async () => ({ ok: true as const, state: rescoring }))
+    const saveFilters = vi.fn(async (): Promise<WriteResult> => {
+      act(() => view.rerender(tree(true))) // the save's fresh page data: filters pending
+      return { ok: true }
     })
-    expect(screen.getAllByText(/Not used yet/)).toHaveLength(2)
-    expect(screen.queryByText("Kinds of role")).not.toBeInTheDocument()
-    for (const sw of screen.getAllByRole("switch", { name: /^Check .+ every morning$/ })) expect(sw).toHaveAttribute("aria-disabled", "true")
-    expect(screen.getByRole("switch", { name: "Check every morning" })).not.toHaveAttribute("aria-disabled", "true")
+    const tree = (pending: boolean) => (
+      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+        <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh: vi.fn(), startRescore, setDailyRun: vi.fn() }} read={read} filtersPending={pending}>
+          <Shell>
+            <SettingsPage filters={settings.filters} passing={settings.passing} filtersPending={pending} sources={sources} resume={resume} writes={{ saveFilters, saveSource: vi.fn() }} />
+          </Shell>
+        </RunProvider>
+      </LifecycleProvider>
+    )
+    const view = render(tree(false))
+    await vi.waitFor(() => expect(read).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole("button", { name: "Tucson" }))
+    await vi.waitFor(() => expect(startRescore).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    next = rescoring
+    await new Promise((r) => setTimeout(r, 2000)) // past the grace period
+    expect(startRescore).toHaveBeenCalledTimes(1)
+    // The re-score ends: the old page data still says pending, then the fresh data says it's done.
+    next = { running: false, last: { kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", finishedTime: "8:01 AM", exitCode: 0, runId: null, runStatus: null, runError: null } }
+    await act(() => void window.dispatchEvent(new Event("focus")))
+    await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
+    act(() => view.rerender(tree(true)))
+    await new Promise((r) => setTimeout(r, 300))
+    act(() => view.rerender(tree(false)))
+    await new Promise((r) => setTimeout(r, 2000))
+    expect(startRescore).toHaveBeenCalledTimes(1)
+  }, 15_000)
+
+  it("saves one change at a time, and an earlier failure doesn't undo a newer change", async () => {
+    let finish: (r: WriteResult) => void = () => {}
+    const saveFilters = vi.fn((): Promise<WriteResult> => new Promise((r) => (finish = r)))
+    setup({ saveFilters })
+    fireEvent.click(screen.getByRole("button", { name: "Tucson" }))
+    await vi.waitFor(() => expect(saveFilters).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    fireEvent.click(screen.getByRole("button", { name: "Prescott" }))
+    await new Promise((r) => setTimeout(r, 1200)) // its pause is over, but the first save is still out
+    expect(saveFilters).toHaveBeenCalledTimes(1)
+    await act(async () => finish({ ok: false, error: "the database is busy with a run" }))
+    // The newer change stays on screen and goes next.
+    expect(screen.getByRole("button", { name: "Prescott" })).toHaveAttribute("aria-pressed", "false")
+    await vi.waitFor(() => expect(saveFilters).toHaveBeenCalledTimes(2))
+    expect(saveFilters).toHaveBeenLastCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: false }, remote: true } })
+  }, 10_000)
+
+  it("re-scores filters that were saved but never applied (the tab that saved them closed)", async () => {
+    const read = vi.fn(async (): Promise<RunState> => ({ running: false, last: null }))
+    const rescoring: RunState = { running: true, kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", startedTime: "8:00 AM", stage: "processing", done: null, total: null }
+    const startRescore = vi.fn(async () => ({ ok: true as const, state: rescoring }))
+    render(
+      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+        <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh: vi.fn(), startRescore, setDailyRun: vi.fn() }} read={read} filtersPending>
+          <Shell>
+            <SettingsPage filters={settings.filters} passing={settings.passing} filtersPending sources={sources} resume={resume} />
+          </Shell>
+        </RunProvider>
+      </LifecycleProvider>,
+    )
+    await vi.waitFor(() => expect(startRescore).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(startRescore).toHaveBeenCalledTimes(1)
+  }, 10_000)
+
+  it("saves the aging rule", async () => {
+    const saveSettings = vi.fn(ok)
+    renderApp(<SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings", "", lifecycleWrites(saveSettings))
     const hide = screen.getByLabelText("Hide after")
     fireEvent.change(hide, { target: { value: "20" } })
     fireEvent.blur(hide)
@@ -261,7 +441,7 @@ describe("Refresh", () => {
       <LifecycleProvider jobs={list} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
         <RunProvider schedule={schedule} jobs={list} writes={{ startRefresh, setDailyRun }} read={read}>
           <Shell>
-            <SettingsPage filters={settings.filters} sources={sources} resume={resume} />
+            <SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />
           </Shell>
         </RunProvider>
       </LifecycleProvider>
@@ -418,7 +598,7 @@ describe("Refresh races", () => {
       <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
         <RunProvider schedule={{ on: false, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh, setDailyRun }} read={read}>
           <Shell>
-            <SettingsPage filters={settings.filters} sources={sources} resume={resume} />
+            <SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />
           </Shell>
         </RunProvider>
       </LifecycleProvider>,
@@ -448,7 +628,7 @@ describe("A run nobody watched", () => {
       <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
         <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh: vi.fn(), setDailyRun: vi.fn() }} read={read}>
           <Shell>
-            <SettingsPage filters={settings.filters} sources={sources} resume={resume} />
+            <SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />
           </Shell>
         </RunProvider>
       </LifecycleProvider>,

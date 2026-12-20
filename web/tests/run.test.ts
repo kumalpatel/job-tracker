@@ -35,13 +35,19 @@ case "$last" in
   --schedule:off) rm -f "$JOB_TRACKER_AGENTS_DIR/local.job-tracker.daily.plist"; exit 0;;
   --schedule:*) echo "schedule: launchctl said no" >&2; exit 1;;
 esac
-db="$a"
+kind=collect
+prev=""
+for a; do
+  [ "$prev" = "--db" ] && db="$a"
+  [ "$a" = "--score-only" ] && kind=score-only
+  prev="$a"
+done
 dir=$(dirname "$db")
 now=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
-printf '{"state":"running","pid":%d,"kind":"collect","started_at":"%s","stage":"boards","done":1,"total":4}' $$ "$now" > "$dir/run-progress.json"
-echo "fake run on $db"
+printf '{"state":"running","pid":%d,"kind":"%s","started_at":"%s","stage":"boards","done":1,"total":4}' $$ "$kind" "$now" > "$dir/run-progress.json"
+echo "fake $kind run on $db"
 sleep "\${FAKE_SLEEP:-1}"
-printf '{"state":"finished","pid":%d,"kind":"collect","started_at":"%s","finished_at":"%s","exit_code":0,"run_id":1}' $$ "$now" "$now" > "$dir/run-progress.json"
+printf '{"state":"finished","pid":%d,"kind":"%s","started_at":"%s","finished_at":"%s","exit_code":0,"run_id":1}' $$ "$kind" "$now" "$now" > "$dir/run-progress.json"
 `
 
 beforeAll(async () => {
@@ -137,7 +143,17 @@ describe("starting a run", () => {
     expect(second).toMatchObject({ ok: false, busy: true, state: { running: true } })
     await vi.waitFor(() => expect(run.readRunState()).toMatchObject({ running: true, stage: "boards", done: 1, total: 4 }), { timeout: 5000 })
     await vi.waitFor(() => expect(run.readRunState()).toMatchObject({ running: false, last: { exitCode: 0, runId: 1 } }), { timeout: 8000, interval: 200 })
-    expect(readFileSync(run.refreshLog(), "utf8")).toContain(`fake run on ${fx.file}`)
+    expect(readFileSync(run.refreshLog(), "utf8")).toContain(`fake collect run on ${fx.file}`)
+  }, 15_000)
+
+  it("starts a re-score (--score-only) after a filter change", async () => {
+    process.env.FAKE_SLEEP = "1"
+    await vi.waitFor(() => expect(run.readRunState().running).toBe(false), { timeout: 8000 })
+    const r = await run.startRun("score-only")
+    expect(r).toMatchObject({ ok: true, state: { running: true, kind: "score-only" } })
+    await vi.waitFor(() => expect(run.readRunState()).toMatchObject({ running: false, last: { kind: "score-only", exitCode: 0 } }), { timeout: 8000, interval: 200 })
+    expect(readFileSync(run.rescoreLog(), "utf8")).toContain(`fake score-only run on ${fx.file}`)
+    expect(readFileSync(run.refreshLog(), "utf8")).toContain("fake collect run") // the last Refresh's log is kept
   }, 15_000)
 
   it("says so when uv can't be found", async () => {

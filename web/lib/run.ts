@@ -32,9 +32,11 @@ export const projectDir = () => process.env.JOB_TRACKER_PROJECT ?? path.resolve(
 export const uvCommand = () => process.env.JOB_TRACKER_UV ?? "uv"
 export const progressFile = () => path.join(path.dirname(dbPath()), "run-progress.json")
 export const refreshLog = () => path.join(path.dirname(dbPath()), "logs", "last-refresh.log")
+/** A re-score's output, so it doesn't replace the last Refresh's log. */
+export const rescoreLog = () => path.join(path.dirname(dbPath()), "logs", "last-rescore.log")
 
 /** The run this server process started last, until Python takes over the progress file. */
-const holder = globalThis as unknown as { __jobTrackerSpawn?: { pid: number; at: string; exited: boolean } }
+const holder = globalThis as unknown as { __jobTrackerSpawn?: { pid: number; at: string; exited: boolean; kind: RunKind } }
 
 export function isAlive(pid: unknown): boolean {
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false
@@ -104,7 +106,7 @@ export function readRunState(now = Date.now()): RunState {
   // Started here a moment ago and Python hasn't written its file yet.
   const spawned = holder.__jobTrackerSpawn
   if (spawned && !spawned.exited && isAlive(spawned.pid) && (!startedAt || Date.parse(startedAt) < Date.parse(spawned.at))) {
-    return { running: true, kind: "collect", startedAt: spawned.at, startedTime: timeOf(spawned.at) ?? "", stage: "starting", done: null, total: null }
+    return { running: true, kind: spawned.kind, startedAt: spawned.at, startedTime: timeOf(spawned.at) ?? "", stage: "starting", done: null, total: null }
   }
   if (!p || !startedAt) return { running: false, last: null }
   const crashed = p.state === "running" // and not alive (or abandoned)
@@ -139,20 +141,23 @@ export type StartResult = { ok: true; state: RunState } | { ok: false; busy: tru
 /** A start on its way; a second click (or tab) meanwhile waits for it instead of spawning again. */
 let starting: Promise<StartResult> | null = null
 
-/** Start `run_feed.py` in the background, unless a run is already going. */
-export function startRun(): Promise<StartResult> {
+/**
+ * Start `run_feed.py` in the background, unless a run is already going: a collect run (Refresh), or
+ * `--score-only` (re-apply the filters and re-score, after a filter change in Settings).
+ */
+export function startRun(kind: "collect" | "score-only" = "collect"): Promise<StartResult> {
   if (starting) return starting.then((r) => (r.ok ? { ok: false, busy: true, state: readRunState() } : r))
-  starting = spawnRun().finally(() => {
+  starting = spawnRun(kind).finally(() => {
     starting = null
   })
   return starting
 }
 
-async function spawnRun(): Promise<StartResult> {
+async function spawnRun(kind: "collect" | "score-only"): Promise<StartResult> {
   const before = readRunState()
   if (before.running) return { ok: false, busy: true, state: before }
   const project = projectDir()
-  const log = refreshLog()
+  const log = kind === "score-only" ? rescoreLog() : refreshLog()
   let out: number
   try {
     mkdirSync(/*turbopackIgnore: true*/ path.dirname(log), { recursive: true })
@@ -161,7 +166,7 @@ async function spawnRun(): Promise<StartResult> {
     return { ok: false, busy: false, error: `couldn't write ${path.relative(project, log)}: ${(e as Error).message}` }
   }
   try {
-    const child = spawn(/*turbopackIgnore: true*/ uvCommand(), ["run", "--project", project, "python", path.join(project, "run_feed.py"), "--db", dbPath()], {
+    const child = spawn(/*turbopackIgnore: true*/ uvCommand(), ["run", "--project", project, "python", path.join(project, "run_feed.py"), "--db", dbPath(), ...(kind === "score-only" ? ["--score-only"] : [])], {
       cwd: project,
       detached: true, // its own process group: survives a dev-server restart
       stdio: ["ignore", out, out],
@@ -174,7 +179,7 @@ async function spawnRun(): Promise<StartResult> {
       )
     })
     if (!started.ok || child.pid === undefined) return { ok: false, busy: false, error: started.ok ? "the run didn't start" : started.error }
-    const record = { pid: child.pid, at: utcNow(), exited: false }
+    const record = { pid: child.pid, at: utcNow(), exited: false, kind }
     holder.__jobTrackerSpawn = record
     child.once("exit", () => {
       record.exited = true

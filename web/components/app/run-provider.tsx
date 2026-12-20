@@ -10,6 +10,11 @@
  *   New matches.
  * - Only one run at a time: starting while one is going says so instead ("Already refreshing").
  * - The daily switch turns the 7:00 run on or off (and says so).
+ * - After a filter change in Settings, `rescore()` re-applies the filters and re-scores
+ *   (run_feed.py --score-only). If a run is going, it waits and starts once that run ends; several
+ *   changes meanwhile still make one re-score. The server also says when one is due
+ *   (`filtersPending`: saved filters the lists don't follow yet, e.g. the tab that saved them closed
+ *   while its re-score waited), and this starts it once nothing is running.
  * - Two contexts, so a poll redraws only what shows the progress: `useRun()` (running or not, the
  *   schedule; changes rarely) for pages and Settings, `useRunProgress()` (stage and count; changes
  *   on every poll) for the top bar's label and tooltip. A poll that brings nothing new changes
@@ -24,12 +29,14 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { DailyRunResult, RefreshResult } from "@/lib/actions"
 import { buildLists } from "@/lib/lifecycle"
 import { ROUTES } from "@/lib/routes"
-import type { Job, RunState, Schedule } from "@/lib/types"
+import type { Job, RunKind, RunState, Schedule } from "@/lib/types"
 
 import { holdScroll, type ScrollHold } from "./keep-scroll"
 import { useLifecycle, type Notice } from "./lifecycle-provider"
 
 export const POLL_MS = 2000
+/** How long a "re-score due" from the server waits for this tab's own re-score to start first. */
+const PENDING_GRACE_MS = 1500
 /** While nothing is going (and the tab is visible), so a daily or terminal run is still noticed. */
 export const IDLE_POLL_MS = 30_000
 /** If the page data hasn't come back this long after a run ends, report without waiting. */
@@ -37,6 +44,8 @@ const SETTLE_MS = 8000
 
 export type RunWrites = {
   startRefresh: () => Promise<RefreshResult>
+  /** Optional: without it (older tests) rescore() does nothing. */
+  startRescore?: () => Promise<RefreshResult>
   setDailyRun: (on: boolean) => Promise<DailyRunResult>
 }
 
@@ -49,6 +58,10 @@ type Ctx = {
   /** True while the daily switch is being changed. */
   scheduleBusy: boolean
   setDaily: (on: boolean) => void
+  /** Re-apply the filters and re-score now, or as soon as the run that's going ends. */
+  rescore: () => void
+  /** A re-score is waiting, starting or going: the filter count is about to change. */
+  rescoring: boolean
 }
 
 /** Where a run is: changes on every poll during a run, so only what shows it should read it. */
@@ -121,6 +134,8 @@ export function finishedNotice(last: Extract<RunState, { running: false }>["last
   if (failed) {
     const stopped = last?.runError === "interrupted" || last?.exitCode === 143 || last?.exitCode === 130
     const where = stopped ? "the run was stopped before it finished" : last?.exitCode == null ? "the run stopped unexpectedly" : "the run hit an error"
+    if (last && last.kind !== "collect")
+      return { kind: "failed", headline: "Re-scoring didn't finish", where, detail: "The lists are as they were · details in data/logs", link: null }
     return {
       kind: "failed",
       headline: startedHere ? "Refresh didn't finish" : "The check didn't finish",
@@ -158,8 +173,11 @@ export function RunProvider({
   jobs: serverJobs,
   writes,
   read = readState,
+  filtersPending = false,
 }: {
   children: React.ReactNode
+  /** The saved filters aren't the ones the lists follow yet: re-score once nothing is running. */
+  filtersPending?: boolean
   schedule: Schedule
   /** The jobs exactly as the server sent them (the same array the lifecycle store starts from). */
   jobs: Job[]
@@ -192,12 +210,46 @@ export function RunProvider({
   const seenStart = useRef<string | null>(null)
   /** The last finished run we know about (undefined until the first read), to spot one we never saw going. */
   const knownLast = useRef<string | null | undefined>(undefined)
+  /** The kind of run we're watching, for the "didn't start" toast. */
+  const seenKind = useRef<RunKind>("collect")
   /** True when this tab started the run we're watching ("Refreshed" rather than "Check finished"). */
   const startedHere = useRef(false)
   /** Keeps the page where it was while the lists reload; `jobs` is the data from before. */
   const scrollHold = useRef<{ hold: ScrollHold; jobs: Job[] } | null>(null)
   /** A finished run waiting for the page data to come back before its toast. */
   const settling = useRef<{ before: Set<string>; jobs: Job[]; last: Extract<RunState, { running: false }>["last"]; here: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
+
+  /** A re-score asked for while it couldn't start (a run was going): starts once nothing runs. */
+  const [rescoreQueued, setRescoreQueued] = useState(false)
+  const queuedRef = useRef(false)
+  const [rescoreStarting, setRescoreStarting] = useState(false)
+  const rescoreRef = useRef<() => void>(() => {})
+  const queueRescore = useCallback((on: boolean) => {
+    queuedRef.current = on
+    setRescoreQueued(on)
+  }, [])
+  /** A re-score already covers the filters the server says are pending (see the effect below). */
+  const pendingTried = useRef(false)
+  /** Timers to clear when the provider goes away. */
+  const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
+  const later = useCallback((fn: () => void, ms: number) => {
+    const t = setTimeout(() => {
+      timersRef.current.delete(t)
+      fn()
+    }, ms)
+    timersRef.current.add(t)
+  }, [])
+  useEffect(() => {
+    const timers = timersRef.current
+    return () => timers.forEach(clearTimeout)
+  }, [])
+  /** Nothing is running and a re-score waits: start it (outside the render that noticed). */
+  const kickRescore = useCallback(() => {
+    if (!queuedRef.current || stateRef.current?.running) return
+    later(() => {
+      if (queuedRef.current && !stateRef.current?.running) rescoreRef.current()
+    }, 0)
+  }, [later])
 
   const report = useCallback(
     (fresh: number | null) => {
@@ -221,8 +273,10 @@ export function RunProvider({
       if (next.running) {
         // Follow whichever run holds the lock: if another one won the start, it's the one to report.
         seenStart.current = next.startedAt
+        seenKind.current = next.kind
         return
       }
+      kickRescore()
       const lastStart = next.last?.startedAt ?? null
       const known = knownLast.current
       knownLast.current = lastStart
@@ -239,7 +293,14 @@ export function RunProvider({
       router.refresh()
       // The file still describes an earlier run: the one we saw starting died before Python began.
       if (!next.last || Date.parse(next.last.startedAt) < Date.parse(since)) {
-        notify({ kind: "failed", headline: "Refresh didn't start", where: "the run stopped right away", detail: "Details in data/logs/last-refresh.log", link: null })
+        const rescore = seenKind.current === "score-only"
+        notify({
+          kind: "failed",
+          headline: rescore ? "Re-scoring didn't start" : "Refresh didn't start",
+          where: "the run stopped right away",
+          detail: `Details in data/logs/${rescore ? "last-rescore.log" : "last-refresh.log"}`,
+          link: null,
+        })
         return
       }
       if (next.last.exitCode !== 0) {
@@ -257,7 +318,7 @@ export function RunProvider({
         timer: setTimeout(() => report(null), SETTLE_MS),
       }
     },
-    [report, router, notify],
+    [report, router, notify, kickRescore],
   )
 
   // The new page data has arrived: count jobs that weren't there before and are in New matches now.
@@ -353,8 +414,77 @@ export function RunProvider({
         }
       })
       .catch(() => notify({ kind: "failed", headline: "Couldn't refresh", where: "the app didn't answer", detail: "Nothing was changed", link: null }))
-      .finally(() => setStarting(false))
-  }, [starting, writes, apply, alreadyGoing, notify])
+      .finally(() => {
+        setStarting(false)
+        kickRescore() // a re-score that waited for this start, if no run came of it
+      })
+  }, [starting, writes, apply, alreadyGoing, notify, kickRescore])
+
+  const startRescoreNow = useCallback(() => {
+    const go = writes?.startRescore
+    if (!go) return
+    queueRescore(false)
+    setRescoreStarting(true)
+    pendingTried.current = true // it reads the saved filters, so it covers what's pending now
+    epoch.current++
+    void go()
+      .then((res) => {
+        startedHere.current = res.ok
+        if (res.ok) {
+          apply(res.state)
+        } else if (res.busy) {
+          // Another run won the start: wait for it, then re-score.
+          // Wait for the run that won: queued after apply, so a state that already shows nothing
+          // running doesn't retry at once; the next read starts it once it's clear.
+          apply(res.state)
+          queueRescore(true)
+          if (!res.state.running) later(readNow, POLL_MS)
+        } else {
+          notify({ kind: "failed", headline: "Couldn't re-score your matches", where: res.error, detail: "Your change is saved · the next check uses it", link: null })
+        }
+      })
+      .catch(() =>
+        notify({ kind: "failed", headline: "Couldn't re-score your matches", where: "the app didn't answer", detail: "Your change is saved · the next check uses it", link: null }),
+      )
+      .finally(() => setRescoreStarting(false))
+  }, [writes, apply, notify, readNow, queueRescore, later])
+  useEffect(() => {
+    rescoreRef.current = startRescoreNow
+  }, [startRescoreNow])
+
+  const rescore = useCallback(() => {
+    if (!writes?.startRescore) return
+    // A run is going, or a start is on its way: one re-score once it's over.
+    if (stateRef.current?.running || starting || rescoreStarting) {
+      queueRescore(true)
+      return
+    }
+    startRescoreNow()
+  }, [writes, starting, rescoreStarting, startRescoreNow, queueRescore])
+
+  // Saved filters the lists don't follow yet (from this tab or one that closed): re-score once,
+  // when nothing is running. Once per stretch of "pending", so a re-score that keeps failing (no
+  // resume, say) isn't retried on every reload of the page data.
+  const pendingRef = useRef(filtersPending)
+  useEffect(() => {
+    pendingRef.current = filtersPending
+    if (!filtersPending) {
+      pendingTried.current = false
+      return
+    }
+    if (!poll || pendingTried.current || state === null || running || rescoreQueued || rescoreStarting) return
+    // Not at once: a save in this tab brings filtersPending a moment before its own rescore()
+    // call. Whichever re-score starts first marks it covered, so only one runs.
+    later(() => {
+      // Read again when it fires: a run that just ended reloads the page data, which may say
+      // nothing is pending any more (settling: that data hasn't arrived yet; this runs again when it does).
+      if (!pendingRef.current || pendingTried.current || queuedRef.current || stateRef.current?.running || settling.current || scrollHold.current) return
+      pendingTried.current = true
+      rescore()
+    }, PENDING_GRACE_MS)
+  }, [filtersPending, poll, state, running, rescoreQueued, rescoreStarting, rescore, later, serverJobs])
+
+  const rescoring = rescoreQueued || rescoreStarting || (state?.running === true && state.kind === "score-only")
 
   const setDaily = useCallback(
     (on: boolean) => {
@@ -382,7 +512,10 @@ export function RunProvider({
     [writes, scheduleBusy, notify],
   )
 
-  const value = useMemo<Ctx>(() => ({ running, starting, start, schedule, scheduleBusy, setDaily }), [running, starting, start, schedule, scheduleBusy, setDaily])
+  const value = useMemo<Ctx>(
+    () => ({ running, starting, start, schedule, scheduleBusy, setDaily, rescore, rescoring }),
+    [running, starting, start, schedule, scheduleBusy, setDaily, rescore, rescoring],
+  )
   const progress = useMemo<ProgressCtx>(() => ({ state, progressText: describeRun(state) }), [state])
   return (
     <RunCtx.Provider value={value}>
