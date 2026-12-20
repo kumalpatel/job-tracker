@@ -204,8 +204,25 @@ def test_remote_off_drops_remote_only_jobs():
     assert job(["Remote - US"], targeting=no_remote).excluded_reason == "remote is off in Settings"
     assert job(["Phoenix, AZ", "Remote - US"], targeting=no_remote).excluded_reason is None
     # A job that failed the remote rule anyway keeps its own reason.
-    assert job(["Denver, CO"], targeting=no_remote).excluded_reason.startswith("not in Phoenix metro or remote")
+    # With remote off, the reason doesn't suggest a remote job would pass.
+    assert job(["Denver, CO"], targeting=no_remote).excluded_reason == (
+        "not in Phoenix metro, Tucson, Prescott or Casa Grande & Maricopa (Denver, CO)"
+    )
+    all_off = Targeting(places=frozenset(), remote=False)
+    assert job(["Denver, CO"], targeting=all_off).excluded_reason == "every place and remote jobs are off in Settings (Denver, CO)"
     assert job(["Remote - US"], targeting=DEFAULT).excluded_reason is None
+
+
+def test_outside_reason_names_the_places_that_are_on():
+    assert job(["Denver, CO"], targeting=DEFAULT).excluded_reason == (
+        "not in Phoenix metro, Tucson, Prescott or Casa Grande & Maricopa, and not remote (Denver, CO)"
+    )
+    two = Targeting(places=frozenset({"tucson", "phoenix_metro"}))
+    assert job(["Denver, CO"], targeting=two).excluded_reason == "not in Phoenix metro or Tucson, and not remote (Denver, CO)"
+    one = Targeting(places=frozenset({"prescott"}))
+    assert job(["Denver, CO"], targeting=one).excluded_reason == "not in Prescott, and not remote (Denver, CO)"
+    none = Targeting(places=frozenset())
+    assert job(["Denver, CO"], targeting=none).excluded_reason == "not remote (Denver, CO)"
 
 
 @pytest.mark.parametrize(
