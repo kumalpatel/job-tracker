@@ -3,15 +3,21 @@
  * job_tracker/targeting.py, which every run reads. Safe on the client and the server.
  *
  * Stored in app_settings as JSON, in Python's spelling:
- *   filters: { max_required_years: null | int, places: { phoenix_metro, tucson, prescott }, remote }
+ *   filters: { max_required_years: null | int, places: { phoenix_metro, tucson, prescott, casa_grande_maricopa }, remote }
  *   sources: { greenhouse, lever, ashby, workable, indeed }
  * Missing or unreadable values mean the defaults, which are what the run did before Settings could
- * change it: no years limit, all three places, remote, every source.
+ * change it: no years limit, every place, remote, every source. A place missing from a saved value
+ * is on, so a place added later starts on.
  */
 import type { Filters, PlaceKey, SourceKey } from "./types"
 
-export const PLACE_KEYS = ["phoenix_metro", "tucson", "prescott"] as const satisfies PlaceKey[]
-export const PLACE_LABEL: Record<PlaceKey, string> = { phoenix_metro: "Phoenix metro", tucson: "Tucson", prescott: "Prescott" }
+export const PLACE_KEYS = ["phoenix_metro", "tucson", "prescott", "casa_grande_maricopa"] as const satisfies PlaceKey[]
+export const PLACE_LABEL: Record<PlaceKey, string> = {
+  phoenix_metro: "Phoenix metro",
+  tucson: "Tucson",
+  prescott: "Prescott",
+  casa_grande_maricopa: "Casa Grande & Maricopa",
+}
 export const SOURCE_KEYS = ["greenhouse", "lever", "ashby", "workable", "indeed"] as const satisfies SourceKey[]
 
 /** The choices for "Most years a job can require", loosest first. null: no limit. */
@@ -19,7 +25,11 @@ export const YEAR_LIMITS = [null, 5, 3, 1] as const
 export type YearLimit = (typeof YEAR_LIMITS)[number]
 export const yearLimitLabel = (n: number | null) => (n === null ? "No limit" : `Up to ${n} ${n === 1 ? "year" : "years"}`)
 
-export const DEFAULT_FILTERS: Filters = { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true }, remote: true }
+export const DEFAULT_FILTERS: Filters = {
+  maxRequiredYears: null,
+  places: Object.fromEntries(PLACE_KEYS.map((k) => [k, true])) as Record<PlaceKey, boolean>,
+  remote: true,
+}
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 /** Python accepts any whole number from 0 to 30 (a hand edit); the page offers YEAR_LIMITS. */
@@ -32,21 +42,30 @@ export function parseFilters(raw: unknown): Filters {
   const on = (v: unknown) => (typeof v === "boolean" ? v : true)
   return {
     maxRequiredYears: isYears(raw.max_required_years) ? raw.max_required_years : null,
-    places: { phoenix_metro: on(places.phoenix_metro), tucson: on(places.tucson), prescott: on(places.prescott) },
+    places: Object.fromEntries(PLACE_KEYS.map((k) => [k, on(places[k])])) as Record<PlaceKey, boolean>,
     remote: on(raw.remote),
   }
 }
 
 /**
- * Filters as the page sends them: exactly the shape, true/false switches, and a years limit Python
- * accepts (a whole number from 0 to 30, or null). The page offers YEAR_LIMITS, plus a value someone
- * stored by hand, so keeping it doesn't block every other change.
+ * Filters as the page sends them, with every place it knows about: a page loaded before a place was
+ * added sends one fewer (filled in by withPlacesFrom). Places must be known keys with true/false
+ * values, and the years limit one Python accepts (a whole number from 0 to 30, or null). The page
+ * offers YEAR_LIMITS, plus a value someone stored by hand, so keeping it doesn't block every other change.
  */
-export function isFilters(v: unknown): v is Filters {
+export type FiltersInput = Omit<Filters, "places"> & { places: Partial<Record<PlaceKey, boolean>> }
+
+export function isFiltersInput(v: unknown): v is FiltersInput {
   if (!isRecord(v) || !isRecord(v.places) || typeof v.remote !== "boolean" || !(v.maxRequiredYears === null || isYears(v.maxRequiredYears))) return false
   const places = v.places
-  return Object.keys(places).length === PLACE_KEYS.length && PLACE_KEYS.every((k) => typeof places[k] === "boolean")
+  return Object.keys(places).every((k) => (PLACE_KEYS as readonly string[]).includes(k) && typeof places[k] === "boolean")
 }
+
+/** The sent filters, with any place the page didn't send kept as it's stored now. */
+export const withPlacesFrom = (sent: FiltersInput, stored: Filters): Filters => ({
+  ...sent,
+  places: Object.fromEntries(PLACE_KEYS.map((k) => [k, sent.places[k] ?? stored.places[k]])) as Record<PlaceKey, boolean>,
+})
 
 /** Filters in Python's spelling, for app_settings. */
 export const storedFilters = (f: Filters) => ({ max_required_years: f.maxRequiredYears, places: { ...f.places }, remote: f.remote })

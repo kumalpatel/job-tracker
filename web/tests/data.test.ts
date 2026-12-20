@@ -135,7 +135,7 @@ describe("reading", () => {
     expect(await data.getSettings()).toMatchObject({
       aging: { olderAfterDays: 3, hideAfterDays: 14 },
       cutoff: 60,
-      filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true }, remote: true },
+      filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true, casa_grande_maricopa: true }, remote: true },
     })
   })
 
@@ -214,7 +214,7 @@ describe("writing", () => {
 })
 
 describe("filters and sources", () => {
-  const defaults = { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true }, remote: true }
+  const defaults = { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true, casa_grande_maricopa: true }, remote: true }
   const stored = (key: string) => {
     const c = new DatabaseSync(fx.file)
     const r = c.prepare("SELECT value FROM app_settings WHERE key = ?").get(key) as { value: string } | undefined
@@ -223,9 +223,9 @@ describe("filters and sources", () => {
   }
 
   it("saves the filters in the shape Python reads, and reads them back", async () => {
-    const f = { maxRequiredYears: 3, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: false }
+    const f = { maxRequiredYears: 3, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false }
     expect(await actions.saveFilters({ filters: f })).toEqual({ ok: true })
-    expect(stored("filters")).toEqual({ max_required_years: 3, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: false })
+    expect(stored("filters")).toEqual({ max_required_years: 3, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false })
     expect((await data.getSettings()).filters).toEqual(f)
     expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
   })
@@ -238,10 +238,19 @@ describe("filters and sources", () => {
       { ...defaults, maxRequiredYears: -1 },
       { ...defaults, maxRequiredYears: "3" },
       { ...defaults, remote: "yes" },
-      { ...defaults, places: { phoenix_metro: true, tucson: true } },
+      { ...defaults, places: { phoenix_metro: "yes" } },
       { ...defaults, places: { phoenix_metro: true, tucson: true, prescott: true, mars: true } },
     ]
     for (const filters of bad) expect((await actions.saveFilters({ filters } as never)).ok).toBe(false)
+  })
+
+  it("saves a change from a page loaded before Casa Grande & Maricopa, keeping that place as stored", async () => {
+    const off = { ...defaults, places: { ...defaults.places, casa_grande_maricopa: false } }
+    expect((await actions.saveFilters({ filters: off })).ok).toBe(true)
+    const oldTab = { ...defaults, remote: false, places: { phoenix_metro: true, tucson: false, prescott: true } }
+    expect((await actions.saveFilters({ filters: oldTab } as never)).ok).toBe(true)
+    expect(stored("filters")).toEqual({ max_required_years: null, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: false }, remote: false })
+    expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
   })
 
   it("reads a broken stored value as the defaults, as Python does", async () => {
@@ -274,8 +283,20 @@ describe("filters and sources", () => {
     expect(await indeed()).toBe("Search: tech roles near Phoenix, and remote in the US")
     expect((await actions.saveFilters({ filters: { ...defaults, remote: false } })).ok).toBe(true)
     expect(await indeed()).toBe("Search: tech roles near Phoenix (remote jobs are off)")
-    expect((await actions.saveFilters({ filters: { ...defaults, remote: false, places: { phoenix_metro: false, tucson: true, prescott: true } } })).ok).toBe(true)
-    expect(await indeed()).toBe("Not searched: Phoenix metro and remote jobs are both off")
+    // Casa Grande & Maricopa keeps the Phoenix search: its 50 miles reach both towns.
+    const noMetro = { phoenix_metro: false, tucson: true, prescott: true, casa_grande_maricopa: true }
+    expect((await actions.saveFilters({ filters: { ...defaults, places: noMetro } })).ok).toBe(true)
+    expect(await indeed()).toBe("Search: remote tech roles in the US, and tech roles near Phoenix to reach Casa Grande & Maricopa")
+    expect((await actions.saveFilters({ filters: { ...defaults, remote: false, places: noMetro } })).ok).toBe(true)
+    expect(await indeed()).toBe("Search: tech roles near Phoenix, to reach Casa Grande & Maricopa (remote jobs are off)")
+    // Casa Grande & Maricopa off doesn't change the Phoenix metro's wording.
+    expect((await actions.saveFilters({ filters: { ...defaults, places: { ...defaults.places, casa_grande_maricopa: false } } })).ok).toBe(true)
+    expect(await indeed()).toBe("Search: tech roles near Phoenix, and remote in the US")
+    const noPhoenixSearch = { ...noMetro, casa_grande_maricopa: false }
+    expect((await actions.saveFilters({ filters: { ...defaults, places: noPhoenixSearch } })).ok).toBe(true)
+    expect(await indeed()).toBe("Search: remote tech roles in the US (Phoenix metro and Casa Grande & Maricopa are off)")
+    expect((await actions.saveFilters({ filters: { ...defaults, remote: false, places: noPhoenixSearch } })).ok).toBe(true)
+    expect(await indeed()).toBe("Not searched: Phoenix metro, Casa Grande & Maricopa, and remote jobs are all off")
     expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
   })
 
@@ -349,5 +370,14 @@ describe("server-side rules", () => {
     const key = uuid()
     expect((await actions.saveStatus({ jobId: fx.idOf(saved.id), from: "saved", to: "new", actionId: key })).ok).toBe(true)
     expect(await data.getJob(fx.idOf(fresh.id))).toBeNull()
+  })
+})
+
+describe("parseFilters", () => {
+  it("reads a place missing from a saved value as on, as Python does", async () => {
+    const { parseFilters } = await import("@/lib/filters")
+    const saved = { max_required_years: null, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: true }
+    expect(parseFilters(saved).places).toEqual({ phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true })
+    expect(parseFilters({ places: { casa_grande_maricopa: false } }).places.casa_grande_maricopa).toBe(false)
   })
 })

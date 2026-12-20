@@ -253,7 +253,7 @@ describe("Settings", () => {
     for (const sw of screen.getAllByRole("switch", { name: /^Check (Greenhouse|Lever|Ashby|Workable|Indeed)$/ })) expect(sw).not.toHaveAttribute("aria-disabled", "true")
     expect(screen.getByRole("switch", { name: "Include remote jobs (US)" })).not.toHaveAttribute("aria-disabled", "true")
     expect(screen.getByRole("combobox", { name: "Most years a job can require" })).toHaveTextContent("No limit")
-    for (const p of ["Phoenix metro", "Tucson", "Prescott"]) expect(screen.getByRole("button", { name: p })).toHaveAttribute("aria-pressed", "true")
+    for (const p of ["Phoenix metro", "Tucson", "Prescott", "Casa Grande & Maricopa"]) expect(screen.getByRole("button", { name: p })).toHaveAttribute("aria-pressed", "true")
     expect(screen.getByText(/untouched jobs pass these filters/)).toHaveTextContent("Right now: 142 untouched jobs pass these filters.")
   })
 
@@ -266,7 +266,7 @@ describe("Settings", () => {
     expect(screen.getByText(/Re-scoring your matches/)).toHaveTextContent("Before the change, 142 untouched jobs passed.")
     // One save for both changes, once the controls are still.
     await vi.waitFor(() => expect(t.saveFilters).toHaveBeenCalledTimes(1), { timeout: 3000 })
-    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: false } })
+    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false } })
     await vi.waitFor(() => expect(t.startRescore).toHaveBeenCalledTimes(1))
     await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved · re-scoring your matches"))
 
@@ -274,7 +274,7 @@ describe("Settings", () => {
     t.finish({ running: false, last: { kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", finishedTime: "8:01 AM", exitCode: 0, runId: null, runStatus: null, runError: null } })
     await act(() => void window.dispatchEvent(new Event("focus")))
     await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
-    act(() => t.rerender(97, { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: false }))
+    act(() => t.rerender(97, { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false }))
     await vi.waitFor(() => expect(screen.getByText(/untouched jobs pass these filters/)).toHaveTextContent("Right now: 97 untouched jobs pass these filters (was 142)."))
   }, 10_000)
 
@@ -322,7 +322,7 @@ describe("Settings", () => {
     fireEvent.click(view)
     expect(t.saveFilters).not.toHaveBeenCalled()
     cleanup() // leaves Settings at once
-    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: false }, remote: true } })
+    expect(t.saveFilters).toHaveBeenCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: false, casa_grande_maricopa: true }, remote: true } })
   })
 
   it("sends the last change as a beacon when the page unloads (reload, closed tab)", () => {
@@ -390,7 +390,7 @@ describe("Settings", () => {
     // The newer change stays on screen and goes next.
     expect(screen.getByRole("button", { name: "Prescott" })).toHaveAttribute("aria-pressed", "false")
     await vi.waitFor(() => expect(saveFilters).toHaveBeenCalledTimes(2))
-    expect(saveFilters).toHaveBeenLastCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: false }, remote: true } })
+    expect(saveFilters).toHaveBeenLastCalledWith({ filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: false, prescott: false, casa_grande_maricopa: true }, remote: true } })
   }, 10_000)
 
   it("re-scores filters that were saved but never applied (the tab that saved them closed)", async () => {
