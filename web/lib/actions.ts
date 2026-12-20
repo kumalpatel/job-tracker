@@ -14,10 +14,12 @@ import { updateTag } from "next/cache"
 
 import { JOBS_TAG } from "./data"
 import { bumpWriteCounter, inTransaction, localDay, utcNow } from "./db"
+import { isSourceKey, parseSources, SOURCE_KEYS } from "./filters"
+import { storeFilters } from "./settings-store"
 import { awaitsAnswer, clampAging, clampCutoff, isJobId, isStatus } from "./lifecycle"
 import { startRun } from "./run"
 import { readSchedule, setSchedule } from "./schedule"
-import type { AgingRule, RunState, Schedule, Status } from "./types"
+import type { AgingRule, Filters, RunState, Schedule, SourceKey, Status } from "./types"
 
 export type WriteResult = { ok: true } | { ok: false; error: string }
 
@@ -211,6 +213,45 @@ export async function saveSettings(input: { aging?: AgingRule; cutoff?: number }
   )
 }
 
+const putSetting = (conn: DatabaseSync, key: string, value: unknown) =>
+  conn
+    .prepare("INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .run(key, JSON.stringify(value), utcNow())
+
+/**
+ * What to look for (most years a job can require, places, remote), read by every run. The page
+ * re-filters and re-scores after this (startRescore), so the lists follow it without collecting.
+ */
+export async function saveFilters(input: { filters: Filters }): Promise<WriteResult> {
+  return write(() => storeFilters(input?.filters))
+}
+
+/**
+ * Turn one source on or off for the next run. One source at a time, so two tabs can't undo each
+ * other's switches. The last source that's on can't be turned off.
+ */
+export async function saveSource(input: { source: SourceKey; on: boolean }): Promise<WriteResult> {
+  const { source, on } = input ?? {}
+  if (!isSourceKey(source) || typeof on !== "boolean") return { ok: false, error: "the change wasn't valid" }
+  return write(() =>
+    refusing(() =>
+      inTransaction((conn) => {
+        const row = conn.prepare("SELECT value FROM app_settings WHERE key = 'sources'").get() as { value: string } | undefined
+        let stored: unknown = undefined
+        try {
+          stored = row ? JSON.parse(row.value) : undefined
+        } catch {
+          // unreadable: the defaults (every source on), as Python reads it
+        }
+        const next = { ...parseSources(stored), [source]: on }
+        if (!SOURCE_KEYS.some((k) => next[k])) throw new Refused("keep at least one source on")
+        putSetting(conn, "sources", next)
+        bumpWriteCounter(conn)
+      }),
+    ),
+  )
+}
+
 /* ---------------- Refresh and the daily run ---------------- */
 
 export type RefreshResult = { ok: true; state: RunState } | { ok: false; busy: true; state: RunState } | { ok: false; busy: false; error: string }
@@ -218,10 +259,20 @@ export type RefreshResult = { ok: true; state: RunState } | { ok: false; busy: t
 /** Start a run of run_feed.py in the background, unless one is already going (then says so). */
 export async function startRefresh(): Promise<RefreshResult> {
   try {
-    return await startRun()
+    return await startRun("collect")
   } catch (e) {
     console.error("[actions] refresh didn't start:", e)
     return { ok: false, busy: false, error: "the run didn't start" }
+  }
+}
+
+/** Re-apply the filters and re-score without collecting (run_feed.py --score-only), after a filter change. */
+export async function startRescore(): Promise<RefreshResult> {
+  try {
+    return await startRun("score-only")
+  } catch (e) {
+    console.error("[actions] re-score didn't start:", e)
+    return { ok: false, busy: false, error: "the re-score didn't start" }
   }
 }
 

@@ -4,29 +4,61 @@
  * Settings: What to look for (filters + score cutoff), Untouched jobs (aging), Where jobs come
  * from, Your resume. Each shows a live "Right now: …" count where it changes the lists.
  *
- * The cutoff and aging rule change the lists live and are saved to the database. Experience,
- * places, remote and the source switches are shown read-only: the daily run doesn't read them yet.
- * "Where jobs come from" shows how each source did on the last check and the daily 7:00 switch. A
- * check is started from Refresh in the top bar.
+ * The cutoff and aging rule change the lists live and are saved to the database. The filters
+ * (most years a job can require, places, remote) are saved too and read by every run: a change
+ * re-applies them and re-scores without collecting (run_feed.py --score-only), and "Right now"
+ * says how many untouched jobs pass, with the count from before the change. The source switches
+ * decide what the next check reads. "Where jobs come from" shows how each source did on the last
+ * check and the daily 7:00 switch. A check is started from Refresh in the top bar.
  */
-import { Check, CircleCheck, FileText, Info, MapPin, TriangleAlert, Upload } from "lucide-react"
-import { useId, useState } from "react"
+import { Check, CircleCheck, FileText, LoaderCircle, MapPin, TriangleAlert, Upload } from "lucide-react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { PageHeader } from "@/components/app/page-parts"
 import { useRun } from "@/components/app/run-provider"
-import { shell, TIER_STYLE } from "@/components/app/styles"
+import { focusRing, press, shell, TIER_STYLE } from "@/components/app/styles"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
+import { Toggle } from "@/components/ui/toggle"
+import type { WriteResult } from "@/lib/actions"
+import { PLACE_KEYS, PLACE_LABEL, sameFilters, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
 import { formatDate } from "@/lib/format"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
-import type { Filters, Resume, SourceInfo } from "@/lib/types"
+import type { Filters, Resume, SourceInfo, SourceKey } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-export function SettingsPage({ filters, sources, resume }: { filters: Filters; sources: SourceInfo[]; resume: Resume }) {
+/** The server actions Settings saves through (lib/actions.ts). Without them (the styleguide, tests) changes stay on the page. */
+export type SettingsWrites = {
+  saveFilters: (input: { filters: Filters }) => Promise<WriteResult>
+  saveSource: (input: { source: SourceKey; on: boolean }) => Promise<WriteResult>
+}
+
+/** Filter changes are saved (and re-scored) once the controls have been still this long. */
+const FILTERS_DEBOUNCE_MS = 1000
+
+export function SettingsPage({
+  filters,
+  passing,
+  filtersPending = false,
+  sources,
+  resume,
+  writes,
+}: {
+  filters: Filters
+  /** Untouched open jobs that pass the filters now. */
+  passing: number
+  /** The saved filters aren't the ones the lists follow yet (a re-score is due). */
+  filtersPending?: boolean
+  sources: SourceInfo[]
+  resume: Resume
+  writes?: SettingsWrites
+}) {
   const { cutoff, counts } = useLifecycle()
+  const { rescoring } = useRun()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
       <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, and your resume.</PageHeader>
@@ -35,10 +67,17 @@ export function SettingsPage({ filters, sources, resume }: { filters: Filters; s
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
         <div className="flex flex-col gap-6 md:gap-8">
           <Card id="cutoff" title="What to look for" note="Every new job is checked against these before it reaches New matches.">
-            <FiltersForm initial={filters} />
+            <FiltersForm initial={filters} passing={passing} filtersPending={filtersPending} save={writes?.saveFilters} />
             <p className="mt-3 text-sm text-muted-foreground" aria-live="polite">
-              Right now: <span className="font-semibold text-foreground">{counts.belowCutoff}</span> untouched{" "}
-              {counts.belowCutoff === 1 ? "job scores" : "jobs score"} below {cutoff} and {counts.belowCutoff === 1 ? "is" : "are"} kept out of the list.
+              {/* Mid re-score the lists are half done (filtered, not yet scored): don't show a count from that. */}
+              {rescoring ? (
+                "Right now: updating once the re-score is done."
+              ) : (
+                <>
+                  Right now: <span className="font-semibold text-foreground">{counts.belowCutoff}</span> untouched{" "}
+                  {counts.belowCutoff === 1 ? "job scores" : "jobs score"} below {cutoff} and {counts.belowCutoff === 1 ? "is" : "are"} kept out of the list.
+                </>
+              )}
             </p>
           </Card>
           <Card id="resume" title="Your resume" note="The score on every job comes from this.">
@@ -48,7 +87,7 @@ export function SettingsPage({ filters, sources, resume }: { filters: Filters; s
         <div className="flex flex-col gap-6 md:gap-8">
           <Untouched />
           <Card id="sources" title="Where jobs come from" note="The daily check reads these job boards.">
-            <SourcesList initial={sources} />
+            <SourcesList initial={sources} save={writes?.saveSource} />
           </Card>
         </div>
       </div>
@@ -71,6 +110,7 @@ function Card({ id, title, note, children }: { id: string; title: string; note: 
 /** The aging rule, in a sentence you can edit. Lists change live. */
 function Untouched() {
   const { aging, setAging, counts } = useLifecycle()
+  const { rescoring } = useRun()
   return (
     <Card id="untouched" title="Untouched jobs" note="A new job you haven't saved or skipped. Nothing is deleted; search always finds it.">
       <div className="flex flex-col gap-3">
@@ -92,8 +132,14 @@ function Untouched() {
         />
       </div>
       <p className="mt-4 text-sm text-muted-foreground" aria-live="polite">
-        Right now: <span className="font-semibold text-foreground">{counts.newMatches}</span> in New matches,{" "}
-        <span className="font-semibold text-foreground">{counts.older}</span> in Older, <span className="font-semibold text-foreground">{counts.hidden}</span> hidden.
+        {rescoring ? (
+          "Right now: updating once the re-score is done."
+        ) : (
+          <>
+            Right now: <span className="font-semibold text-foreground">{counts.newMatches}</span> in New matches,{" "}
+            <span className="font-semibold text-foreground">{counts.older}</span> in Older, <span className="font-semibold text-foreground">{counts.hidden}</span> hidden.
+          </>
+        )}
       </p>
     </Card>
   )
@@ -112,8 +158,8 @@ function DaysField({ label, value, min, max, onChange, hint }: { label: string; 
   const n = parseDays(draft)
   const invalid = draft !== null && !(n !== null && n >= min && n <= max)
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border px-4 py-3">
-      <div className="min-w-0">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border px-4 py-3 sm:flex-nowrap">
+      <div className="min-w-0 basis-full sm:basis-0 sm:flex-1">
         <label htmlFor={id} className="block text-sm font-semibold">
           {label}
         </label>
@@ -126,7 +172,7 @@ function DaysField({ label, value, min, max, onChange, hint }: { label: string; 
           </p>
         )}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         {/* Plain text with a number keypad, so there are no spinner arrows; ↑ / ↓ still step by 1. */}
         <Input
           id={id}
@@ -165,56 +211,249 @@ function DaysField({ label, value, min, max, onChange, hint }: { label: string; 
   )
 }
 
-function FiltersForm({ initial }: { initial: Filters }) {
-  const { cutoff, setCutoff } = useLifecycle()
+function FiltersForm({
+  initial,
+  passing,
+  filtersPending,
+  save,
+}: {
+  initial: Filters
+  passing: number
+  filtersPending: boolean
+  save?: SettingsWrites["saveFilters"]
+}) {
+  const { cutoff, setCutoff, notify } = useLifecycle()
+  const { rescore, rescoring } = useRun()
   const t = TIER_STYLE[tierOf(cutoff)]
+  const yearsId = useId()
+  const remoteId = useId()
+  const remoteHintId = useId()
+
+  // What's on the page, and what the database has (the last value saved or sent by the server).
+  const [filters, setFilters] = useState(initial)
+  const saved = useRef(initial)
+  /** A change waiting for the controls to be still (sent by `flush`). */
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const latest = useRef<Filters | null>(null)
+  /** One save at a time: a change made while one is on its way waits here and goes next. */
+  const inFlight = useRef(false)
+  const queued = useRef<Filters | null>(null)
+  /** A change waiting for the controls to be still, or on its way to the database. */
+  const [pending, setPending] = useState(false)
+  const [saving, setSaving] = useState(false)
+  // Fresh server data (after a run, another tab): take it, unless a change here is still on its way.
+  const [server, setServer] = useState(initial)
+  if (server !== initial) {
+    setServer(initial)
+    if (!pending && !saving) setFilters(initial)
+  }
+  useEffect(() => {
+    if (!pending && !saving) saved.current = initial
+  }, [initial, pending, saving])
+
+  // "Right now" with the count from before the change: `before` is the count when the first change
+  // since the last settled count was made; `waiting` holds the line until the new count arrives.
+  const [before, setBefore] = useState<number | null>(null)
+  const [waiting, setWaiting] = useState(false)
+  const [countFrom, setCountFrom] = useState(initial)
+  // Worked out while rendering (not in an effect), so no frame shows the old count as final.
+  const [wasRescoring, setWasRescoring] = useState(rescoring)
+  if (wasRescoring !== rescoring) {
+    setWasRescoring(rescoring)
+    if (!rescoring) setWaiting(true) // done: wait for the page data that follows
+  }
+  if (countFrom !== initial) {
+    setCountFrom(initial)
+    if (waiting && !rescoring) setWaiting(false)
+  }
+  useEffect(() => {
+    if (!waiting) return
+    const t = setTimeout(() => setWaiting(false), 8000) // data slower than this: show what we have
+    return () => clearTimeout(t)
+  }, [waiting])
+
+  const sendNow = useCallback(
+    function send(next: Filters) {
+      if (!save) return
+      if (inFlight.current) {
+        queued.current = next
+        return
+      }
+      if (sameFilters(next, saved.current)) {
+        setSaving(false)
+        return
+      }
+      inFlight.current = true
+      setSaving(true)
+      // A newer change is waiting: this one's failure mustn't put the controls back over it.
+      const newer = () => queued.current !== null || timer.current !== null
+      const failed = (where: string) => {
+        if (newer()) return
+        setFilters(saved.current)
+        notify({ kind: "failed", headline: "Couldn't save", where, detail: "Your filters are as they were", link: null })
+      }
+      void save({ filters: next })
+        .then((res) => {
+          if (res.ok) {
+            saved.current = next
+            if (!newer()) notify({ kind: "refreshed", headline: "Saved", where: "re-scoring your matches", detail: "The lists update when it's done", link: null })
+            rescore()
+          } else failed(res.error)
+        })
+        .catch(() => failed("the app didn't answer"))
+        .finally(() => {
+          inFlight.current = false
+          const n = queued.current
+          queued.current = null
+          if (n) send(n)
+          else setSaving(false)
+        })
+    },
+    [save, notify, rescore],
+  )
+
+  /** Send the change that's waiting now, instead of after the pause. */
+  const flush = useCallback(() => {
+    if (!timer.current) return
+    clearTimeout(timer.current)
+    timer.current = null
+    setPending(false)
+    if (latest.current) sendNow(latest.current)
+  }, [sendNow])
+  // Leaving the page still saves the last change: going to another page in the app unmounts this
+  // (a normal save); a reload, a closed tab or a typed address unloads it, which cancels a normal
+  // request, so that one goes as a beacon (its re-score starts on the next visit: filtersPending).
+  const flushRef = useRef(flush)
+  useEffect(() => {
+    flushRef.current = flush
+  }, [flush])
+  useEffect(() => {
+    const onHide = () => {
+      if (!timer.current || !latest.current || !save) return
+      clearTimeout(timer.current)
+      timer.current = null
+      const body = JSON.stringify({ filters: latest.current })
+      if (!navigator.sendBeacon?.("/api/settings/filters", new Blob([body], { type: "text/plain" }))) flushRef.current()
+    }
+    window.addEventListener("pagehide", onHide)
+    return () => {
+      window.removeEventListener("pagehide", onHide)
+      flushRef.current()
+    }
+  }, [save])
+
+  const change = (patch: Partial<Filters>) => {
+    const next = { ...filters, ...patch, places: { ...filters.places, ...patch.places } }
+    setFilters(next)
+    if (before === null || (!rescoring && !waiting && !pending && !saving)) setBefore(passing)
+    setPending(true)
+    latest.current = next
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(flush, FILTERS_DEBOUNCE_MS)
+  }
+
+  const busy = rescoring || waiting || saving || pending
+  const jobs = (n: number) => (n === 1 ? "job passes" : "jobs pass")
+  const nothingCanPass = !filters.remote && PLACE_KEYS.every((k) => !filters.places[k])
+  const years = filters.maxRequiredYears
+  // A limit stored by hand ("Up to 2 years") stays a choice, so the menu shows what's in effect.
+  const yearChoices: (number | null)[] = years === null || (YEAR_LIMITS as readonly (number | null)[]).includes(years) ? [...YEAR_LIMITS] : [...YEAR_LIMITS, years]
 
   return (
-    <div className="flex flex-col gap-6">
-      <NotUsedYet>Not used yet: the daily run doesn&apos;t read experience, places or remote.</NotUsedYet>
+    <div>
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border bg-card px-4 py-3 sm:flex-nowrap">
+          <div className="min-w-0 basis-full sm:basis-0 sm:flex-1">
+            <p id={yearsId} className="text-sm font-semibold">
+              Most years a job can require
+            </p>
+            <p className="text-sm text-muted-foreground">Only required years count. Years a job prefers just lower its score.</p>
+          </div>
+          <Select value={years === null ? "none" : String(years)} onValueChange={(v) => change({ maxRequiredYears: v === "none" || v === null ? null : Number(v) })}>
+            <SelectTrigger aria-labelledby={yearsId} className={cn("min-w-36 shrink-0 bg-card", focusRing, press)}>
+              <SelectValue>{(v: string | null) => yearLimitLabel(v === "none" || v === null ? null : Number(v))}</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="end" alignItemWithTrigger={false} className="w-auto min-w-56">
+              {yearChoices.map((n) => (
+                <SelectItem key={n ?? "none"} value={n === null ? "none" : String(n)}>
+                  {yearLimitLabel(n)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
 
-      <fieldset disabled>
-        <legend className="mb-2 text-sm font-bold">Experience asked for</legend>
-        <ul className="flex flex-wrap gap-2">
-          {initial.levelOptions.map((l) => {
-            const on = initial.levels.includes(l)
-            return (
-              <li
-                key={l}
-                className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-sm font-medium",
-                  on ? "text-foreground" : "text-muted-foreground",
-                )}
-              >
-                {on && <Check className="size-3.5" aria-hidden />}
-                {l}
-                <span className="sr-only">{on ? " (included)" : " (not included)"}</span>
-              </li>
-            )
-          })}
-        </ul>
-      </fieldset>
+        <fieldset>
+          <legend className="mb-2 text-sm font-bold">Where</legend>
+          <ul className="flex flex-wrap items-center gap-2">
+            {PLACE_KEYS.map((k) => {
+              const on = filters.places[k]
+              return (
+                <li key={k}>
+                  <Toggle
+                    variant="outline"
+                    size="lg"
+                    pressed={on}
+                    onPressedChange={(p) => change({ places: { ...filters.places, [k]: p } })}
+                    className={cn(
+                      "gap-2 rounded-full px-3 text-muted-foreground aria-pressed:border-brand aria-pressed:bg-brand/10 aria-pressed:text-brand aria-pressed:hover:bg-brand/15",
+                      focusRing,
+                      press,
+                    )}
+                  >
+                    {on ? <Check aria-hidden /> : <MapPin aria-hidden />}
+                    {PLACE_LABEL[k]}
+                  </Toggle>
+                </li>
+              )
+            })}
+          </ul>
+          <div className="mt-3 flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3">
+            <span>
+              <span id={remoteId} className="block text-sm font-semibold">
+                Include remote jobs (US)
+              </span>
+              <span id={remoteHintId} className="block text-sm text-muted-foreground">
+                Fully remote roles open anywhere in the US
+              </span>
+            </span>
+            <Switch
+              checked={filters.remote}
+              onCheckedChange={(v) => change({ remote: v })}
+              aria-labelledby={remoteId}
+              aria-describedby={remoteHintId}
+              className="data-checked:bg-brand"
+            />
+          </div>
+          {nothingCanPass && <p className="mt-2 text-sm text-warning">Nothing can pass these filters: turn on a place or remote jobs.</p>}
+        </fieldset>
+      </div>
 
-      <fieldset disabled>
-        <legend className="mb-2 text-sm font-bold">Where</legend>
-        <ul className="flex flex-wrap items-center gap-2">
-          {initial.places.map((p) => (
-            <li key={p} className="inline-flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-sm">
-              <MapPin className="size-3.5 text-muted-foreground" aria-hidden />
-              {p}
-            </li>
-          ))}
-        </ul>
-        <label className="mt-3 flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3">
-          <span>
-            <span className="block text-sm font-semibold">Include remote jobs (US)</span>
-            <span className="block text-sm text-muted-foreground">{initial.remoteNote}</span>
-          </span>
-          <Switch checked={initial.includeRemote} disabled className="data-checked:bg-brand" />
-        </label>
-      </fieldset>
+      <p className="mt-3 flex items-start gap-1.5 text-sm text-muted-foreground" aria-live="polite">
+        {busy && <LoaderCircle className="mt-0.5 size-4 shrink-0 motion-safe:animate-spin" aria-hidden />}
+        <span>
+          {busy ? (
+            <>
+              Re-scoring your matches…
+              {before !== null && (
+                <>
+                  {" "}
+                  Before the change, <span className="font-semibold text-foreground tabular-nums">{before.toLocaleString("en-US")}</span> untouched{" "}
+                  {before === 1 ? "job passed" : "jobs passed"}.
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              Right now: <span className="font-semibold text-foreground tabular-nums">{passing.toLocaleString("en-US")}</span> untouched {jobs(passing)} these filters
+              {before !== null && before !== passing ? ` (was ${before.toLocaleString("en-US")})` : before !== null ? " (no change)" : ""}.
+              {filtersPending && " That count is from before your last change, which applies on the next check."}
+            </>
+          )}
+        </span>
+      </p>
 
-      <fieldset>
+      <fieldset className="mt-6">
         <legend className="mb-1 text-sm font-bold">Score cutoff</legend>
         <p className="mb-3 text-sm text-muted-foreground">
           Untouched jobs scoring below this are kept out of the lists. They wait in Below your cutoff on New matches, and search still finds them.
@@ -232,24 +471,61 @@ function FiltersForm({ initial }: { initial: Filters }) {
   )
 }
 
-function SourcesList({ initial }: { initial: SourceInfo[] }) {
-  const { lastRun, relativeDay } = useLifecycle()
+function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: SettingsWrites["saveSource"] }) {
+  const { lastRun, relativeDay, notify } = useLifecycle()
   const { schedule, scheduleBusy, setDaily } = useRun()
-  const on = Object.fromEntries(initial.map((s) => [s.name, s.enabled]))
-  const total = initial.filter((s) => on[s.name]).reduce((n, s) => n + s.found, 0)
+  const fromServer = (list: SourceInfo[]) => Object.fromEntries(list.map((s) => [s.key, s.enabled])) as Record<SourceKey, boolean>
+  const [on, setOn] = useState(() => fromServer(initial))
+  /** Switches whose change is on its way: fresh server data doesn't flip them back meanwhile. */
+  const [busy, setBusy] = useState<Partial<Record<SourceKey, boolean>>>({})
+  const [server, setServer] = useState(initial)
+  if (server !== initial) {
+    setServer(initial)
+    const next = fromServer(initial)
+    setOn((cur) => Object.fromEntries(Object.entries(next).map(([k, v]) => [k, busy[k as SourceKey] ? cur[k as SourceKey] : v])) as Record<SourceKey, boolean>)
+  }
+  const onCount = initial.filter((s) => on[s.key]).length
+  const toggle = (s: SourceInfo, next: boolean) => {
+    setOn((cur) => ({ ...cur, [s.key]: next }))
+    if (!save) return
+    setBusy((b) => ({ ...b, [s.key]: true }))
+    const failed = (where: string) => {
+      setOn((cur) => ({ ...cur, [s.key]: !next }))
+      notify({ kind: "failed", headline: `Couldn't turn ${s.name} ${next ? "on" : "off"}`, where, detail: `It's still ${next ? "off" : "on"}`, link: null })
+    }
+    void save({ source: s.key, on: next })
+      .then((res) => {
+        if (res.ok)
+          notify({
+            kind: "refreshed",
+            headline: `${s.name} ${next ? "on" : "off"}`,
+            where: next ? "included in the next check" : "skipped from the next check",
+            detail: next ? "Use Refresh to check it now" : "Jobs it already found stay in your lists",
+            link: null,
+          })
+        else failed(res.error)
+      })
+      .catch(() => failed("the app didn't answer"))
+      .finally(() => setBusy((b) => ({ ...b, [s.key]: false })))
+  }
+  // What the last check found, whatever is switched on now; the part from sources still on, if some are off.
+  const total = initial.reduce((n, s) => n + s.found, 0)
+  const fromOn = initial.filter((s) => on[s.key]).reduce((n, s) => n + s.found, 0)
+  const someOff = initial.some((s) => !on[s.key])
+  const onlyOne = initial.find((s) => on[s.key] && onCount === 1)
   const dailyId = useId()
+  const lastOneId = useId()
   const never = lastRun.status === "none"
   // launchd follows the Mac's clock: only say Arizona time when the Mac is on it.
   const arizona = schedule.timeZone === "America/Phoenix"
   return (
     <div className="flex flex-col gap-4">
-      <NotUsedYet>Not used yet: turning a source off doesn&apos;t change the run.</NotUsedYet>
       {never ? (
         <p className="text-sm text-muted-foreground">Not checked yet. Use Refresh to find your first jobs.</p>
       ) : (
         <p className="text-sm text-muted-foreground">
-          Last checked {relativeDay(lastRun.date)} at {lastRun.time}: <span className="font-semibold text-foreground tabular-nums">{total.toLocaleString("en-US")} postings</span> found across
-          the sources that are on.
+          Last checked {relativeDay(lastRun.date)} at {lastRun.time}: <span className="font-semibold text-foreground tabular-nums">{total.toLocaleString("en-US")} postings</span> found
+          {someOff ? ` (${fromOn.toLocaleString("en-US")} from the sources that are on)` : ""}.
           {lastRun.status === "failed" && (
             <span className="text-warning"> That check didn&apos;t finish{lastRun.error === "interrupted" ? " (it was stopped)" : ""}, so some sources may be missing.</span>
           )}
@@ -257,19 +533,40 @@ function SourcesList({ initial }: { initial: SourceInfo[] }) {
       )}
       <ul className="flex flex-col divide-y rounded-2xl border bg-card">
         {initial.map((s) => {
-          const enabled = on[s.name]
+          const enabled = on[s.key]
+          const empty = s.boards === 0
+          // The last source that's on stays on: a check has to read something.
+          const lastOne = enabled && onCount === 1
           return (
-            <li key={s.name} className="flex items-center gap-4 px-4 py-3">
+            <li key={s.key} className="flex items-center gap-4 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <p className="font-semibold">{s.name}</p>
                 <p className="text-sm text-muted-foreground">{s.what}</p>
-                {enabled ? <SourceResult source={s} /> : <p className="mt-0.5 text-sm text-muted-foreground">Off: not checked</p>}
+                {!enabled ? (
+                  <p className="mt-0.5 text-sm text-muted-foreground">Off: not checked</p>
+                ) : empty ? (
+                  <p className="mt-0.5 text-sm text-muted-foreground">No boards yet: nothing to check</p>
+                ) : (
+                  <SourceResult source={s} />
+                )}
               </div>
-              <Switch checked={enabled} disabled aria-label={`Check ${s.name} every morning`} className="data-checked:bg-brand" />
+              <Switch
+                checked={enabled}
+                disabled={!!busy[s.key] || lastOne}
+                onCheckedChange={(v) => toggle(s, v)}
+                aria-label={`Check ${s.name}`}
+                aria-describedby={lastOne ? lastOneId : undefined}
+                className="data-checked:bg-brand"
+              />
             </li>
           )
         })}
       </ul>
+      {onlyOne && (
+        <p id={lastOneId} className="-mt-2 text-sm text-muted-foreground">
+          {onlyOne.name} is the only source on, so it stays on.
+        </p>
+      )}
 
       <div className="flex items-center gap-4 rounded-2xl border bg-card px-4 py-3">
         <div className="min-w-0 flex-1">
@@ -340,16 +637,6 @@ function SourceResult({ source: s }: { source: SourceInfo }) {
         {more > 0 && <li>and {more} more</li>}
       </ul>
     </div>
-  )
-}
-
-/** A quiet line saying the controls below are shown but don't do anything yet. */
-function NotUsedYet({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="flex items-start gap-2 rounded-xl bg-muted px-3 py-2 text-sm text-muted-foreground">
-      <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-      <span>{children}</span>
-    </p>
   )
 }
 

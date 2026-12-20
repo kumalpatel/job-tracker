@@ -69,15 +69,18 @@ export type Job = {
 /** Untouched new jobs move to Older after `olderAfterDays`, and are hidden after `hideAfterDays`. */
 export type AgingRule = { olderAfterDays: number; hideAfterDays: number }
 
-/** What the daily run looks for. Shown read-only in Settings: editing them isn't wired up yet. */
+/** The three places Settings can turn on or off (job_tracker/targeting.py PLACE_KEYS). */
+export type PlaceKey = "phoenix_metro" | "tucson" | "prescott"
+/** The sources a run can check (job_tracker/targeting.py SOURCE_KEYS). */
+export type SourceKey = "greenhouse" | "lever" | "ashby" | "workable" | "indeed"
+
+/** What the run looks for, saved in app_settings ("filters") and read by every run. */
 export type Filters = {
-  /** The experience bands you can pick from, and the ones picked. */
-  levelOptions: string[]
-  levels: string[]
-  places: string[]
-  includeRemote: boolean
-  /** Who the remote filter lets in, in plain words. */
-  remoteNote: string
+  /** Drop jobs that require more years than this (preferred years never count). null: no limit. */
+  maxRequiredYears: number | null
+  places: Record<PlaceKey, boolean>
+  /** Remote jobs open anywhere in the US. */
+  remote: boolean
 }
 
 export type Settings = {
@@ -85,13 +88,21 @@ export type Settings = {
   /** Untouched jobs scoring below this are kept out of the lists. */
   cutoff: number
   filters: Filters
+  /** Untouched open jobs that pass the filters right now (before the score cutoff and aging). */
+  passing: number
+  /** The saved filters aren't the ones the lists were last filtered with: a re-score is due. */
+  filtersPending: boolean
 }
 
 export type SourceInfo = {
+  key: SourceKey
   name: Source
   /** What it reads, in plain words ("61 company job boards"). */
   what: string
+  /** On in Settings: the next run checks it. */
   enabled: boolean
+  /** Active boards (company boards only; null for Indeed). A board source with none has nothing to check. */
+  boards: number | null
   /** Postings found on the last run. */
   found: number
   /** How this source did on the last run. */

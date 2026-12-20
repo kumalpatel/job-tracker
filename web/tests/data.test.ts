@@ -122,15 +122,31 @@ describe("reading", () => {
     expect(sources.find((s) => s.name === "Lever")?.check).toEqual({ state: "failed", checked: 1, failed: 1, problems: [{ name: "Co 2", error: "HTTP 503" }] })
     expect(sources.find((s) => s.name === "Ashby")?.check).toEqual({ state: "unchecked" })
     expect(sources.find((s) => s.name === "Indeed")?.check).toEqual({ state: "ok", checked: 1 })
-    expect(sources.find((s) => s.name === "Workable")).toMatchObject({ enabled: false, found: 0 })
+    // On by default (Settings hasn't turned it off), but it has no boards to check.
+    expect(sources.find((s) => s.name === "Workable")).toMatchObject({ key: "workable", enabled: true, boards: 0, found: 0 })
+    expect(sources.find((s) => s.name === "Indeed")).toMatchObject({ key: "indeed", enabled: true, boards: null })
     expect(sources.find((s) => s.name === "Indeed")?.found).toBe(12)
     const resume = await data.getResume()
     expect(resume.fileName).toBe("resume.md")
     expect(resume.skills).toContain("Python")
   })
 
-  it("uses the default aging rule and cutoff until Settings saves others", async () => {
-    expect(await data.getSettings()).toMatchObject({ aging: { olderAfterDays: 3, hideAfterDays: 14 }, cutoff: 60 })
+  it("uses the default aging rule, cutoff and filters until Settings saves others", async () => {
+    expect(await data.getSettings()).toMatchObject({
+      aging: { olderAfterDays: 3, hideAfterDays: 14 },
+      cutoff: 60,
+      filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true }, remote: true },
+    })
+  })
+
+  it("counts the untouched open jobs that pass the filters", async () => {
+    const c = new DatabaseSync(fx.file)
+    const n = (c.prepare(
+      "SELECT COUNT(*) AS n FROM jobs WHERE status = 'new' AND duplicate_of IS NULL AND excluded_reason IS NULL AND listing_closed_at IS NULL AND role_family IS NOT NULL",
+    ).get() as { n: number }).n
+    c.close()
+    expect(n).toBeGreaterThan(0)
+    expect((await data.getSettings()).passing).toBe(n)
   })
 })
 
@@ -194,6 +210,107 @@ describe("writing", () => {
     expect((await actions.saveSettings({ aging: { olderAfterDays: 5, hideAfterDays: 2 }, cutoff: 123 })).ok).toBe(true)
     expect(await data.getSettings()).toMatchObject({ aging: { olderAfterDays: 5, hideAfterDays: 6 }, cutoff: 100 })
     expect((await actions.saveSettings({ aging: { olderAfterDays: 3, hideAfterDays: 14 }, cutoff: 60 })).ok).toBe(true)
+  })
+})
+
+describe("filters and sources", () => {
+  const defaults = { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true }, remote: true }
+  const stored = (key: string) => {
+    const c = new DatabaseSync(fx.file)
+    const r = c.prepare("SELECT value FROM app_settings WHERE key = ?").get(key) as { value: string } | undefined
+    c.close()
+    return r ? JSON.parse(r.value) : undefined
+  }
+
+  it("saves the filters in the shape Python reads, and reads them back", async () => {
+    const f = { maxRequiredYears: 3, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: false }
+    expect(await actions.saveFilters({ filters: f })).toEqual({ ok: true })
+    expect(stored("filters")).toEqual({ max_required_years: 3, places: { phoenix_metro: true, tucson: false, prescott: true }, remote: false })
+    expect((await data.getSettings()).filters).toEqual(f)
+    expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
+  })
+
+  it("refuses filters that aren't the right shape", async () => {
+    const bad: unknown[] = [
+      undefined,
+      { ...defaults, maxRequiredYears: 31 }, // past what Python accepts
+      { ...defaults, maxRequiredYears: 2.5 },
+      { ...defaults, maxRequiredYears: -1 },
+      { ...defaults, maxRequiredYears: "3" },
+      { ...defaults, remote: "yes" },
+      { ...defaults, places: { phoenix_metro: true, tucson: true } },
+      { ...defaults, places: { phoenix_metro: true, tucson: true, prescott: true, mars: true } },
+    ]
+    for (const filters of bad) expect((await actions.saveFilters({ filters } as never)).ok).toBe(false)
+  })
+
+  it("reads a broken stored value as the defaults, as Python does", async () => {
+    const c = new DatabaseSync(fx.file)
+    c.prepare("INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('filters', '{\"remote\": 1, \"max_required_years\": 99}', 'x')").run()
+    c.prepare("INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('write_counter', '999', 'x')").run()
+    c.close()
+    expect((await data.getSettings()).filters).toEqual(defaults)
+    expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
+  })
+
+  it("says a re-score is due while the saved filters aren't the ones the jobs were filtered with", async () => {
+    const put = (key: string, value: string) => {
+      const c = new DatabaseSync(fx.file)
+      c.prepare("INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, 'x')").run(key, value)
+      c.prepare("UPDATE app_settings SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'write_counter'").run()
+      c.close()
+    }
+    expect((await data.getSettings()).filtersPending).toBe(true) // saved by the tests above, never re-filtered
+    const saved = stored("filters")
+    put("filters_applied", JSON.stringify(JSON.stringify(saved)))
+    expect((await data.getSettings()).filtersPending).toBe(false)
+    expect((await actions.saveFilters({ filters: { ...defaults, remote: false } })).ok).toBe(true)
+    expect((await data.getSettings()).filtersPending).toBe(true)
+    expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
+  })
+
+  it("names the Indeed searches the filters leave", async () => {
+    const indeed = async () => (await data.getSources()).find((s) => s.key === "indeed")?.what
+    expect(await indeed()).toBe("Search: tech roles near Phoenix, and remote in the US")
+    expect((await actions.saveFilters({ filters: { ...defaults, remote: false } })).ok).toBe(true)
+    expect(await indeed()).toBe("Search: tech roles near Phoenix (remote jobs are off)")
+    expect((await actions.saveFilters({ filters: { ...defaults, remote: false, places: { phoenix_metro: false, tucson: true, prescott: true } } })).ok).toBe(true)
+    expect(await indeed()).toBe("Not searched: Phoenix metro and remote jobs are both off")
+    expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
+  })
+
+  it("saves the beacon sent as Settings unloads, only from this app", async () => {
+    const { POST } = await import("@/app/api/settings/filters/route")
+    // Next's request URL says localhost even at 127.0.0.1: the Host header is what the browser asked for.
+    const send = (body: string, headers: Record<string, string>) =>
+      POST(new Request("http://localhost:3000/api/settings/filters", { method: "POST", body, headers: { host: "127.0.0.1:3000", ...headers } }))
+    const f = { ...defaults, remote: false }
+    expect((await send(JSON.stringify({ filters: f }), { origin: "https://evil.example" })).status).toBe(403)
+    expect((await send(JSON.stringify({ filters: f }), {})).status).toBe(403)
+    expect((await send(JSON.stringify({ filters: f }), { origin: "http://127.0.0.1:3000", "sec-fetch-site": "cross-site" })).status).toBe(403)
+    expect((await send(JSON.stringify({ filters: f }), { origin: "http://localhost:3000" })).status).toBe(403) // not the host asked for
+    expect((await send(JSON.stringify({ filters: f }), { origin: "http://evil.example:3000", host: "evil.example:3000" })).status).toBe(403) // rebinding
+    expect((await send(JSON.stringify({ filters: f }), { origin: "null" })).status).toBe(403)
+    expect(stored("filters").remote).toBe(true)
+    expect((await send("not json", { origin: "http://127.0.0.1:3000" })).status).toBe(400)
+    expect((await send(JSON.stringify({ filters: { remote: false } }), { origin: "http://127.0.0.1:3000" })).status).toBe(400)
+    const ok = await send(JSON.stringify({ filters: f }), { origin: "http://127.0.0.1:3000", "sec-fetch-site": "same-origin" })
+    expect(ok.status).toBe(200)
+    expect(stored("filters").remote).toBe(false)
+    expect((await data.getSettings()).filtersPending).toBe(true) // the next visit re-scores it
+    expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
+  })
+
+  it("turns a source off and on, one at a time, and never the last one", async () => {
+    expect(await actions.saveSource({ source: "lever", on: false })).toEqual({ ok: true })
+    expect(stored("sources")).toEqual({ greenhouse: true, lever: false, ashby: true, workable: true, indeed: true })
+    expect((await data.getSources()).find((s) => s.key === "lever")?.enabled).toBe(false)
+    for (const s of ["greenhouse", "ashby", "workable"] as const) expect((await actions.saveSource({ source: s, on: false })).ok).toBe(true)
+    expect(await actions.saveSource({ source: "indeed", on: false })).toEqual({ ok: false, error: "keep at least one source on" })
+    expect(stored("sources").indeed).toBe(true)
+    for (const s of ["greenhouse", "lever", "ashby", "workable"] as const) expect((await actions.saveSource({ source: s, on: true })).ok).toBe(true)
+    expect((await actions.saveSource({ source: "linkedin" as never, on: false })).ok).toBe(false)
+    expect((await actions.saveSource({ source: "lever", on: "no" as never })).ok).toBe(false)
   })
 })
 
