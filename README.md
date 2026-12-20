@@ -1,0 +1,124 @@
+# Job Tracker
+
+A daily, ranked feed of tech jobs to apply to, built for one person and run on your own Mac.
+
+It reads the public job boards of companies that use Greenhouse, Lever, Ashby and Workable, plus Indeed (via JobSpy) for local Phoenix employers that never post on a board. Every posting goes through the same steps: duplicates are merged, your filters are applied (junior to mid level, full-time, Phoenix metro / Tucson / Prescott / Casa Grande & Maricopa or remote in the US), and each job is scored 0–100 against your resume. A dashboard shows the best new matches and keeps track of what you saved, applied to or skipped. A job you've already acted on never comes back as new, even when it's reposted.
+
+No logins, no paid APIs, no LinkedIn. The full rules are in [SPEC.md](SPEC.md); the design is in [DESIGN.md](DESIGN.md).
+
+## Install
+
+You need [uv](https://docs.astral.sh/uv/) (Python 3.12+) and Node.js 22.18 or newer.
+
+```bash
+cd ~/Projects/job-tracker
+uv sync                      # Python packages
+cd web && npm install        # dashboard packages
+```
+
+The first run that scores jobs downloads the scoring model (`all-MiniLM-L6-v2`, about 90 MB) into `~/.cache/huggingface`. After that it loads from the cache without contacting the Hugging Face Hub. If the cache is ever cleared, the next run downloads it again.
+
+## Run it
+
+```bash
+cd web
+npm run dev                  # the dashboard, at http://127.0.0.1:3000
+```
+
+The dashboard listens on 127.0.0.1 only, because it can start runs and change the daily schedule. `npm run build && npm start` runs the production build the same way.
+
+Everything is stored in one SQLite file, `data/job_tracker.db`. The Python side collects and scores; the dashboard reads the same file and saves what you do.
+
+## Refresh and the 7:00 AM daily check
+
+**Refresh** (the circular-arrows button in the top bar) starts a check in the background. While it runs, the icon spins and the text beside it (or its tooltip on smaller screens) shows the stage: "Checking boards · 23 of 79". When it ends, the lists reload where you are and a toast says how it went, for example "Refreshed · 12 new matches". A check takes a few minutes. Only one check runs at a time: a second Refresh tells you one is already going.
+
+**The daily check** runs the same thing at 7:00 AM by your Mac's clock (Arizona time while the Mac is set to America/Phoenix). If the Mac is asleep at 7, it runs when it wakes; if the Mac is off, that day is skipped. Turn it on or off either way:
+
+- In the dashboard: **Settings → Where jobs come from → Check every morning**.
+- In a terminal:
+
+  ```bash
+  uv run python run_feed.py --schedule on       # install the LaunchAgent
+  uv run python run_feed.py --schedule off      # remove it
+  uv run python run_feed.py --schedule status   # is it on?
+  ```
+
+It's a launchd LaunchAgent at `~/Library/LaunchAgents/local.job-tracker.daily.plist`, the only file it writes or removes.
+
+You can also run a check straight from the terminal (the dashboard notices it and reloads when it ends):
+
+```bash
+uv run python run_feed.py                     # a full check of every source that's on
+uv run python run_feed.py --sources indeed    # only some sources, whatever Settings says
+uv run python run_feed.py --dry-run           # collect and count, write nothing
+```
+
+## Settings
+
+Everything in Settings is saved as you change it. The filters, the day boxes and the score cutoff save once the controls are still for a moment, and still save if you reload or close the tab right after a change. The switches save as you flip them.
+
+- **What to look for**
+  - **Most years a job can require:** No limit (the default: a job that asks for many years just scores lower), up to 5, up to 3 or up to 1. With a limit, a job that *requires* more is dropped. Years a job only prefers never drop it.
+  - **Where:** Phoenix metro, Tucson, Prescott and Casa Grande & Maricopa can each be turned on or off, plus **Include remote jobs (US)**. A job passes if it's in a place that's on, or it's remote in the US while remote is on.
+  - **Score cutoff:** untouched jobs scoring below it stay out of the lists. They wait in **Below your cutoff** on New matches, and search still finds them.
+
+  Changing a filter re-scores your stored jobs ("Re-scoring your matches…") without checking the boards again. The "Right now" line shows how many jobs pass before and after.
+- **Untouched jobs:** how many days a new job stays in New matches before it moves to **Older**, and when it's hidden (search still finds it).
+- **Where jobs come from:** a switch for each source (Greenhouse, Lever, Ashby, Workable, Indeed). A source that's off is skipped from the next check on; the jobs it already found stay in your lists. The last source that's on can't be turned off. Each row says how the last check went (how many found, which boards didn't answer). Indeed's row says which searches your filters leave: Phoenix (its 50 miles reach Casa Grande and Maricopa), remote US, or both.
+- **Your resume:** the skills the score uses. Replacing it from the dashboard is coming later; see `--sync-resume` below.
+
+## Re-scoring and the resume
+
+```bash
+uv run python run_feed.py --score-only            # re-apply the filters and re-score the stored jobs; collects nothing
+uv run python run_feed.py --score-only --report   # ...and print the top 10 per role and the top 20 overall
+uv run python run_feed.py --sync-resume           # rebuild data/resume.md from your LaTeX resume, then re-score
+```
+
+- **`--score-only`** is what Settings runs after a filter change. Use it yourself after changing a rule in the code, or after a re-score failed.
+- **`--sync-resume`** reads your LaTeX resume in `~/Projects/resume` (`main.tex` and the files it inputs; `--resume-source` points elsewhere) without changing it. It rebuilds `data/resume.md`, shows the difference and asks before saving. The old file is kept as `data/resume.md.bak`. Then it re-applies the filters and re-scores every job. If nothing changed, it says so and stops. Don't edit `data/resume.md` by hand. Every other run warns in one line when your LaTeX resume is newer than `resume.md`.
+
+Add `-v` / `--verbose` to any command for debug logging, including the scoring model's own lines (Hugging Face requests and warnings), which are hidden otherwise.
+
+## Adding companies
+
+The list of company job boards grows by itself: when an Indeed result's apply link points at a Greenhouse, Lever, Ashby or Workable board, that company's board is added, up to 25 new boards per check.
+
+To add one by hand, put it in `data/companies.yaml`:
+
+```yaml
+companies:
+  - { name: Acme, ats: greenhouse, slug: acme, tags: [arizona] }
+```
+
+- `ats` is `greenhouse`, `lever`, `ashby` or `workable`.
+- The `slug` is the board's name in its URL: `boards.greenhouse.io/acme`, `jobs.lever.co/acme`, `jobs.ashbyhq.com/acme` or `apply.workable.com/acme`.
+- `tags` are optional notes (`arizona`, `remote-friendly`).
+
+The next check adds any company that isn't in the database yet. Editing a company that's already there changes nothing, because the database becomes the record once a board is in it.
+
+Not built yet: adding a company from the dashboard, and the web-search discovery script described in SPEC.md.
+
+## Logs
+
+All in `data/logs/`:
+
+| File | What's in it |
+|---|---|
+| `last-refresh.log` | The last check started from Refresh. Overwritten each time. |
+| `last-rescore.log` | The last re-score started by a Settings change. Overwritten each time. |
+| `daily.log` | Every 7:00 AM daily check, appended. |
+
+Each check ends with a table per source: found, after dedupe, after filters and new. Each check is also recorded in the database (`runs`, `run_sources`), which is where Settings gets "Last checked…" and each source's status.
+
+## Tests
+
+```bash
+uv run pytest                     # Python
+cd web && npm test                # dashboard (Vitest)
+cd web && npm run lint && npm run typecheck
+cd web && npm run screenshots     # every page, light and dark, 1440px and 390px, into web/screenshots/
+```
+
+The tests never touch `data/job_tracker.db`: they build their own databases, and runs are faked.
