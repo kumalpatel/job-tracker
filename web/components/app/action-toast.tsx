@@ -7,6 +7,7 @@
  * - Undo is a real button, and ⌘Z / Ctrl+Z also undoes while an undoable toast is showing.
  * - Dismisses itself after 6s; the timer pauses while hovered or while focus is inside.
  * - Escape dismisses when focus is inside.
+ * - After Undo, focus moves to the job's title, back in its list (the Undo button itself goes away).
  */
 import { AlertTriangle, Check, Info, Undo2, X } from "lucide-react"
 import Link from "next/link"
@@ -17,6 +18,7 @@ import { cn } from "@/lib/utils"
 
 import { isTypingTarget } from "./keys"
 import { useLifecycle, type Action } from "./lifecycle-provider"
+import { focusRestoredJob } from "./page-parts"
 import { press } from "./styles"
 
 const DURATION_MS = 6000
@@ -31,14 +33,20 @@ export function ActionToast({
   link?: (a: Action) => { label: string; href: string } | null
 }) {
   const { toast, dismissToast, undo } = useLifecycle()
+  const region = useRef<HTMLDivElement>(null)
+  // fromToast: the Undo button was used (a click doesn't focus a button in Safari, so it's passed in).
+  const onUndo = (id: number, fromToast: boolean) => {
+    const done = undo(id)
+    if (done) focusRestoredJob(done.jobId, fromToast || region.current?.contains(document.activeElement) ? region.current : null)
+  }
   return (
-    <div role="status" aria-live="polite" aria-atomic="true" className={cn("pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4", className)}>
-      {toast && <TimedToast key={toast.id} action={toast} onDismiss={dismissToast} onUndo={() => undo(toast.id)} link={link?.(toast) ?? null} />}
+    <div ref={region} role="status" aria-live="polite" aria-atomic="true" className={cn("pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4", className)}>
+      {toast && <TimedToast key={toast.id} action={toast} onDismiss={dismissToast} onUndo={(fromToast) => onUndo(toast.id, fromToast)} link={link?.(toast) ?? null} />}
     </div>
   )
 }
 
-function TimedToast({ action, onDismiss, onUndo, link }: { action: Action; onDismiss: () => void; onUndo: () => void; link: { label: string; href: string } | null }) {
+function TimedToast({ action, onDismiss, onUndo, link }: { action: Action; onDismiss: () => void; onUndo: (fromToast: boolean) => void; link: { label: string; href: string } | null }) {
   const [paused, setPaused] = useState({ hover: false, focus: false })
   const remaining = useRef(DURATION_MS)
   const isPaused = paused.hover || paused.focus
@@ -59,7 +67,7 @@ function TimedToast({ action, onDismiss, onUndo, link }: { action: Action; onDis
       if (isTypingTarget(e.target)) return
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
         e.preventDefault()
-        onUndo()
+        onUndo(false)
       }
     }
     window.addEventListener("keydown", onKey)
@@ -71,7 +79,7 @@ function TimedToast({ action, onDismiss, onUndo, link }: { action: Action; onDis
       action={action}
       link={link}
       onDismiss={onDismiss}
-      onUndo={onUndo}
+      onUndo={() => onUndo(true)}
       onMouseEnter={() => setPaused((p) => ({ ...p, hover: true }))}
       onMouseLeave={() => setPaused((p) => ({ ...p, hover: false }))}
       onFocus={() => setPaused((p) => ({ ...p, focus: true }))}
@@ -103,7 +111,7 @@ export function ToastCard({
   return (
     <div
       className={cn(
-        "pointer-events-auto flex w-full max-w-lg animate-in flex-wrap items-start gap-x-3 gap-y-2 rounded-2xl border bg-raised p-3 pl-4 text-raised-foreground shadow-lg fade-in slide-in-from-bottom-2 motion-reduce:animate-none",
+        "pointer-events-auto flex w-full max-w-lg animate-in flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border bg-raised p-3 pl-4 text-raised-foreground shadow-lg fade-in slide-in-from-bottom-2 motion-reduce:animate-none",
         className,
       )}
       onKeyDown={(e) => {
@@ -114,10 +122,10 @@ export function ToastCard({
       }}
       {...events}
     >
-      <span className={cn("mt-0.5 grid size-6 shrink-0 place-items-center rounded-full", failed ? "bg-warning/15 text-warning" : ok ? "bg-success/15 text-success" : "bg-muted text-muted-foreground")} aria-hidden>
+      <span className={cn("grid size-6 shrink-0 place-items-center rounded-full", failed ? "bg-warning/15 text-warning" : ok ? "bg-success/15 text-success" : "bg-muted text-muted-foreground")} aria-hidden>
         <Icon className="size-3.5" strokeWidth={2.5} />
       </span>
-      <div className="min-w-0 flex-1 basis-48 py-0.5">
+      <div className="min-w-0 flex-1 basis-48">
         <p className="text-sm">
           <span className="font-bold">{action.headline}</span>
           <span className="text-muted-foreground"> · {action.where}</span>

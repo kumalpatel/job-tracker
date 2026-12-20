@@ -78,7 +78,7 @@ function TopBar() {
   return (
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
       <div className={cn(shell, "flex h-14 items-center gap-3")}>
-        <Link href={ROUTES.home} className={cn("rounded-md text-lg font-black tracking-tight", focusRing)}>
+        <Link href={ROUTES.home} className={cn("rounded-md text-lg font-black tracking-tight whitespace-nowrap", focusRing)}>
           Job Tracker
         </Link>
         <Suspense fallback={<TopNav pathname={null} />}>
@@ -86,9 +86,16 @@ function TopBar() {
         </Suspense>
         <div className="ml-auto flex items-center gap-1">
           <span className="hidden text-xs text-muted-foreground xl:inline">Last checked {lastRun.time}</span>
-          <Button variant="outline" size="sm" onClick={open} className={cn("ml-2 gap-2 text-muted-foreground", press)} aria-keyshortcuts="Meta+K Control+K /">
+          {/* Looks like a search field; opens the search dialog. Wide from 1280px, natural width at 1024px so the nav fits, icon-only on small phones. */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={open}
+            className={cn("ml-2 gap-2 bg-card font-normal text-muted-foreground sm:w-48 sm:justify-start lg:w-auto xl:w-72", press)}
+            aria-keyshortcuts="Meta+K Control+K /"
+          >
             <Search aria-hidden />
-            <span className="hidden sm:inline">Search</span>
+            <span className="hidden flex-1 text-left sm:inline">Search jobs…</span>
             <span className="sr-only sm:hidden">Search all jobs</span>
             <Kbd className="hidden lg:inline-flex">⌘K</Kbd>
           </Button>
@@ -116,7 +123,7 @@ export function TopLink({ href, label, icon: Icon, active }: { href: string; lab
       href={href}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors hover:bg-muted",
+        "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-semibold whitespace-nowrap transition-colors hover:bg-muted",
         focusRing,
         press,
         active ? "bg-brand/10 text-brand hover:bg-brand/10" : "text-muted-foreground hover:text-foreground",

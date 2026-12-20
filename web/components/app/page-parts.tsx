@@ -94,8 +94,37 @@ export function Empty({ icon: Icon, title, children }: { icon: React.ElementType
 /**
  * After a row leaves its list (Save, Skip, Mark as applied), its button is gone and focus would
  * drop to the page. Call with the row that's leaving: focus moves to the row that takes its place,
- * or to the section heading, or to the page heading.
+ * or to the section heading (its toggle button in a collapsible section), or to the page heading.
  */
+/**
+ * After Undo, the job is back where you are: focus its title link (marked `data-job-link`), or the
+ * toggle of the collapsed section it went back to (marked `data-job-ids`), or the page heading.
+ * `toast` is set when Undo came from the toast (its Undo button just went away): focus moves unless
+ * you moved it after pressing Undo. (A click in Safari doesn't focus the button, so focus may still
+ * be on the row it was on; that counts as unmoved.) From ⌘Z it moves only if focus was lost.
+ */
+export function focusRestoredJob(jobId: string, toast: Element | null) {
+  const atUndo = document.activeElement
+  const free = () => {
+    const active = document.activeElement
+    if (!active || active === document.body || !document.contains(active)) return true
+    return !!toast && (toast.contains(active) || active === atUndo)
+  }
+  // Two frames: the restored row renders on the next commit.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (!free()) return
+      const id = CSS.escape(jobId)
+      const visible = (sel: string) => Array.from(document.querySelectorAll<HTMLElement>(sel)).find((el) => el.getClientRects().length > 0)
+      const target =
+        visible(`main [data-job-link="${id}"]`) ??
+        visible(`main [data-job-ids~="${id}"] h2 button`) ??
+        document.querySelector<HTMLElement>("main h1[tabindex]")
+      target?.focus({ preventScroll: false })
+    }),
+  )
+}
+
 export function keepFocusAfter(row: Element | null | undefined) {
   const list = row?.parentElement
   if (!row || !list) return
@@ -106,7 +135,7 @@ export function keepFocusAfter(row: Element | null | undefined) {
     if (active && active !== document.body && document.contains(active)) return
     const rows = Array.from(list.isConnected ? list.children : [])
     const next = rows[Math.min(index, rows.length - 1)]?.querySelector<HTMLElement>("a[href], button:not([disabled])")
-    const fallback = section?.isConnected ? section.querySelector<HTMLElement>("h2") : null
+    const fallback = section?.isConnected ? section.querySelector<HTMLElement>("h2 button, h2[tabindex]") : null
     ;(next ?? fallback ?? document.querySelector<HTMLElement>("main h1"))?.focus({ preventScroll: false })
   })
 }
