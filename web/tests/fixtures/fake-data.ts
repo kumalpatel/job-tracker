@@ -22,11 +22,11 @@ export const FAKE_SETTINGS: Settings = {
 }
 
 export const FAKE_SOURCES: SourceInfo[] = [
-  { name: "Greenhouse", what: "61 company job boards", enabled: true, found: 58, health: "ok" },
-  { name: "Lever", what: "34 company job boards", enabled: true, found: 31, health: "ok" },
-  { name: "Ashby", what: "22 company job boards", enabled: true, found: 19, health: "ok" },
-  { name: "Workable", what: "25 company job boards", enabled: true, found: 12, health: "slow" },
-  { name: "Indeed", what: "Search: software or data, Phoenix metro", enabled: false, found: 0, health: "ok" },
+  { name: "Greenhouse", what: "61 company job boards", enabled: true, found: 58, check: { state: "ok", checked: 61 } },
+  { name: "Lever", what: "34 company job boards", enabled: true, found: 31, check: { state: "ok", checked: 34 } },
+  { name: "Ashby", what: "22 company job boards", enabled: true, found: 19, check: { state: "ok", checked: 22 } },
+  { name: "Workable", what: "25 company job boards", enabled: true, found: 12, check: { state: "partial", checked: 25, failed: 2, problems: [{ name: "Northwind", error: "HTTP 503" }, { name: "Arroyo Health", error: "timed out" }] } },
+  { name: "Indeed", what: "Search: software or data, Phoenix metro", enabled: false, found: 0, check: { state: "unchecked" } },
 ]
 
 export const FAKE_RESUME: Resume = {

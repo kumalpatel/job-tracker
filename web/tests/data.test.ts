@@ -116,9 +116,12 @@ describe("reading", () => {
   })
 
   it("reads the last run, the sources and the resume", async () => {
-    expect(await data.getLastRun()).toEqual({ date: "2026-12-18", time: "7:00 AM" })
+    expect(await data.getLastRun()).toEqual({ date: "2026-12-18", time: "7:00 AM", status: "ok", error: null })
     const sources = await data.getSources()
-    expect(sources.find((s) => s.name === "Greenhouse")).toMatchObject({ what: "2 company job boards", found: 58, enabled: true })
+    expect(sources.find((s) => s.name === "Greenhouse")).toMatchObject({ what: "2 company job boards", found: 58, enabled: true, check: { state: "ok", checked: 1 } })
+    expect(sources.find((s) => s.name === "Lever")?.check).toEqual({ state: "failed", checked: 1, failed: 1, problems: [{ name: "Co 2", error: "HTTP 503" }] })
+    expect(sources.find((s) => s.name === "Ashby")?.check).toEqual({ state: "unchecked" })
+    expect(sources.find((s) => s.name === "Indeed")?.check).toEqual({ state: "ok", checked: 1 })
     expect(sources.find((s) => s.name === "Workable")).toMatchObject({ enabled: false, found: 0 })
     expect(sources.find((s) => s.name === "Indeed")?.found).toBe(12)
     const resume = await data.getResume()

@@ -94,8 +94,22 @@ export type SourceInfo = {
   enabled: boolean
   /** Postings found on the last run. */
   found: number
-  health: "ok" | "slow"
+  /** How this source did on the last run. */
+  check: SourceCheck
 }
+
+/** One board (or Indeed) that didn't answer on the last run. */
+export type SourceProblem = { name: string; error: string }
+
+export type SourceCheck =
+  /** Every board (or the Indeed search) answered. `checked` boards were read. */
+  | { state: "ok"; checked: number }
+  /** Some boards answered, some didn't. */
+  | { state: "partial"; checked: number; failed: number; problems: SourceProblem[] }
+  /** Nothing from this source answered. */
+  | { state: "failed"; checked: number; failed: number; problems: SourceProblem[] }
+  /** The last run didn't read it (no run yet, or a run limited to other sources). */
+  | { state: "unchecked" }
 
 export type Resume = {
   fileName: string
@@ -111,4 +125,48 @@ export type RunInfo = {
   date: string
   /** Time of the last run, as shown ("7:00 AM"). */
   time: string
+  /** How the last run went. "none" before the first one. Optional: older fixtures leave it out. */
+  status?: "ok" | "partial" | "failed" | "none"
+  /** Why it failed ("interrupted"), when it did. */
+  error?: string | null
+}
+
+/** Where a run is, from data/run-progress.json (written by run_feed.py; see job_tracker/runlock.py). */
+export type RunStage = "starting" | "boards" | "indeed" | "harvest" | "processing" | "scoring"
+export type RunKind = "collect" | "score-only" | "sync-resume"
+
+export type RunState =
+  | {
+      running: true
+      kind: RunKind
+      /** "7:02 AM", in the app's time zone. */
+      startedTime: string
+      startedAt: string
+      stage: RunStage
+      done: number | null
+      total: number | null
+    }
+  | {
+      running: false
+      /** The last run this app knows about, or null if none ever wrote a progress file. */
+      last: {
+        kind: RunKind
+        startedAt: string
+        finishedTime: string | null
+        /** 0 worked, 1 failed, 3 another run was going; null if the process died without saying. */
+        exitCode: number | null
+        /** The run log row it wrote (collect runs only). */
+        runId: number | null
+        /** That row's status: "partial" when some boards didn't answer. */
+        runStatus: "ok" | "partial" | "failed" | null
+        runError: string | null
+      } | null
+    }
+
+/** The daily 7:00 run (a launchd LaunchAgent). */
+export type Schedule = {
+  on: boolean
+  time: string
+  /** The Mac's time zone: launchd's 7:00 is by the Mac's clock, Arizona time only on America/Phoenix. */
+  timeZone?: string | null
 }

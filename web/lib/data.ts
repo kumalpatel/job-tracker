@@ -19,8 +19,9 @@ import { connection } from "next/server"
 
 import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { safeUrl } from "./format"
+import { readSchedule } from "./schedule"
 import { clampAging, clampCutoff, isFamily, isJobId, isStatus } from "./lifecycle"
-import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Settings, Source, SourceInfo, Status, StatusEvent } from "./types"
+import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Schedule, Settings, Source, SourceCheck, SourceInfo, Status, StatusEvent } from "./types"
 
 /** The cache tag on every read; lib/actions.ts expires it after each write. */
 export const JOBS_TAG = "jobs"
@@ -81,6 +82,12 @@ export async function getSources(): Promise<SourceInfo[]> {
 export async function getResume(): Promise<Resume> {
   await connection()
   return cachedResume(dataVersion(), localDay(new Date()))
+}
+
+/** Whether the daily 7:00 run is on. Read from the file system each request (cheap); not cached. */
+export async function getSchedule(): Promise<Schedule> {
+  await connection()
+  return readSchedule()
 }
 
 /** When the daily run last finished (or today, "not yet", before the first one). */
@@ -145,8 +152,12 @@ async function cachedLastRun(version: string, today: string): Promise<RunInfo> {
   cacheTag(JOBS_TAG)
   cacheLife("max")
   void version
-  const r = db().prepare("SELECT finished_at FROM runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get() as { finished_at: string } | undefined
-  return r ? { date: localDay(r.finished_at), time: localTime(r.finished_at) } : { date: today, time: "not yet" }
+  const r = db().prepare("SELECT finished_at, status, error FROM runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get() as
+    | { finished_at: string; status: string; error: string | null }
+    | undefined
+  if (!r) return { date: today, time: "not yet", status: "none", error: null }
+  const status = r.status === "ok" || r.status === "partial" || r.status === "failed" ? r.status : "failed"
+  return { date: localDay(r.finished_at), time: localTime(r.finished_at), status, error: r.error }
 }
 
 /* ---------------- Jobs ---------------- */
@@ -337,30 +348,55 @@ function readSettings(): Settings {
   }
 }
 
+/** How many failing boards a source lists by name; the rest are counted ("and 4 more"). */
+const MAX_PROBLEMS = 3
+
 function readSources(): SourceInfo[] {
   const conn = db()
   const boards = new Map(
     (conn.prepare("SELECT ats, COUNT(*) AS n FROM companies WHERE active = 1 GROUP BY ats").all() as { ats: string; n: number }[]).map((r) => [r.ats, r.n]),
   )
   const last = conn.prepare("SELECT id FROM runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get() as { id: number } | undefined
-  const found = new Map(
-    last
-      ? (conn.prepare("SELECT source, SUM(jobs_found) AS n FROM run_sources WHERE run_id = ? GROUP BY source").all(last.id) as { source: string; n: number }[]).map(
-          (r) => [r.source, r.n],
+  type Row = { source: string; ok: number; jobs_found: number; error: string | null; name: string | null; slug: string | null }
+  const rows = last
+    ? (conn
+        .prepare(
+          `SELECT rs.source, rs.ok, rs.jobs_found, rs.error, c.name, c.slug
+             FROM run_sources rs LEFT JOIN companies c ON c.id = rs.company_id
+            WHERE rs.run_id = ? ORDER BY rs.id`,
         )
-      : [],
-  )
-  const board = (ats: string): SourceInfo => {
-    const n = boards.get(ats) ?? 0
-    return { name: SOURCE_NAME[ats], what: `${n} company job ${n === 1 ? "board" : "boards"}`, enabled: n > 0, found: found.get(ats) ?? 0, health: "ok" }
+        .all(last.id) as Row[])
+    : []
+  const bySource = new Map<string, Row[]>()
+  for (const r of rows) bySource.set(r.source, [...(bySource.get(r.source) ?? []), r])
+
+  const info = (source: string, what: string, enabled: boolean): SourceInfo => {
+    const mine = bySource.get(source) ?? []
+    const found = mine.reduce((n, r) => n + r.jobs_found, 0)
+    return { name: SOURCE_NAME[source], what, enabled, found, check: checkOf(source, mine) }
   }
-  return [
-    board("greenhouse"),
-    board("lever"),
-    board("ashby"),
-    board("workable"),
-    { name: "Indeed", what: "Search: tech roles near Phoenix, and remote in the US", enabled: true, found: found.get("indeed") ?? 0, health: "ok" },
-  ]
+  const board = (ats: string) => {
+    const n = boards.get(ats) ?? 0
+    return info(ats, `${n} company job ${n === 1 ? "board" : "boards"}`, n > 0)
+  }
+  return [board("greenhouse"), board("lever"), board("ashby"), board("workable"), info("indeed", "Search: tech roles near Phoenix, and remote in the US", true)]
+}
+
+function checkOf(source: string, rows: { ok: number; error: string | null; name: string | null; slug: string | null }[]): SourceCheck {
+  if (!rows.length) return { state: "unchecked" }
+  const bad = rows.filter((r) => !r.ok)
+  if (!bad.length) return { state: "ok", checked: rows.length }
+  const problems = bad.slice(0, MAX_PROBLEMS).map((r) => ({
+    name: source === "indeed" ? "Indeed" : (r.name ?? r.slug ?? "A board"),
+    error: plainError(r.error),
+  }))
+  return { state: bad.length === rows.length ? "failed" : "partial", checked: rows.length, failed: bad.length, problems }
+}
+
+/** The run log's error, shortened for the screen ("indeed: all 6 searches returned 0 jobs (blocked?)" → without the prefix). */
+function plainError(error: string | null): string {
+  const text = (error ?? "no answer").replace(/^indeed:\s*/i, "").trim()
+  return text.length > 140 ? `${text.slice(0, 139)}…` : text
 }
 
 /** data/resume.md (next to the database). Skills are the ones the last scoring used. */
