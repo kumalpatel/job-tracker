@@ -135,7 +135,7 @@ Goal: looks like a professional product designer made it — clean, neat, consis
 
 ## Out of scope (v1)
 - Auto-apply of any kind.
-- Resume tailoring and cover letters: specified separately in [TAILORING_SPEC.md](TAILORING_SPEC.md). Phase 1 (the resume, `python -m tailor`) is built (Dec 2026); cover letters are phase 2.
+- Resume tailoring and cover letters: specified separately in [TAILORING_SPEC.md](TAILORING_SPEC.md). Phase 1 (the resume, `python -m tailor`, and the job page's Tailor button) is built (Dec 2026); cover letters are phase 2.
 - LinkedIn, ZipRecruiter, Glassdoor.
 - Cloud hosting, accounts/login, mobile app.
 - Weekly email summary (later).

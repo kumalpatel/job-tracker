@@ -89,6 +89,11 @@ resume/
 ### 5. Feed hook
 - A "Tailor" button on the job page runs the tailor step for that job, shows progress, then links the PDF (both PDFs from phase 2) and shows the match table and any questions.
 - Tailoring is on demand, not run for every job in the feed.
+- **Built (phase 1, Dec 2026):** the job page's Tailored resume section (DESIGN.md, Job page: Tailored resume). It starts `python -m tailor --job <id>` in the background like Refresh, with output in `data/logs/last-tailor.log`. The "match table" it shows is the keyword match (base vs tailored, gained, still missing and why) plus the questions; the requirement-by-requirement table stays in `match.json`. The steps shown are the command's own six (parse, match, write, fact check, build to one page, keyword match and questions), since phase 1 has no cover letter step.
+  - **One at a time:** the whole run holds `data/tailor.lock`; a second run stops at once with exit code 5. It keeps `data/tailor-progress.json` up to date (job, step, rewrite, and at the end the exit code, the folder, and the error's details: the claims the fact check still rejected and its questions for exit 3, the bullets already dropped for exit 4). A "running" file whose process is gone is a run that crashed. A tailor run may go alongside a Refresh; it waits up to 2 minutes for the database instead of 5 seconds, so a collect run's long write doesn't lose it the work at the last step.
+  - **Tailoring again** says first what it will do, worked out the same way as the output step: it replaces the job's unsent resume, or (once you've applied) makes a new copy and leaves the one you sent alone, or replaces a copy made after you applied. When a newer copy exists, the one you sent can still be opened.
+  - **Needs answers:** a chip at the top of the job page while its newest resume has questions. Kept to the job page.
+  - The PDF is served by the dashboard from the job's own folder in `applications/` only, to the dashboard itself (not to other sites).
 
 ## Out of scope (v1)
 Auto-apply or form filling, company research beyond the job post, multiple resume templates, and emailing or uploading anything.
