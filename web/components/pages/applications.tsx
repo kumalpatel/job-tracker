@@ -46,7 +46,7 @@ export function Applications() {
           )
         }
       >
-        {total} sent, and where each one stands. {counts.closed} closed.
+        {total} sent, and where each one stands.{counts.closed > 0 && ` ${counts.closed} closed.`}
       </PageHeader>
 
       <section aria-labelledby="split" className="-mt-4 flex flex-col gap-3">

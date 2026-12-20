@@ -161,6 +161,21 @@ describe("About the job paragraphs", () => {
     expect(toParagraphs("One.\n\nTwo\nlines.")).toEqual(["One.", "Two\nlines."])
     expect(toParagraphs("A one. B two! C three? D four. E five.")).toEqual(["A one. B two! C three?", "D four. E five."])
     expect(toParagraphs("No full stop at the end")).toEqual(["No full stop at the end"])
+    // A full stop inside a word, a number or an abbreviation isn't the end of a sentence.
+    expect(
+      toParagraphs("A framework (e.g. React). Back end (e.g. Node.js). Pay: $95,700.00 - $116,000.00 per year. Acme Inc. hires in the U.S. now. Last one."),
+    ).toEqual(["A framework (e.g. React). Back end (e.g. Node.js). Pay: $95,700.00 - $116,000.00 per year.", "Acme Inc. hires in the U.S. now. Last one."])
+    // A list number stays with its item, even across a paragraph break.
+    expect(toParagraphs("What You'll Do: 1. Design the system. 2. Build it. 3. Ship it. 4. Support it.")).toEqual([
+      "What You'll Do: 1. Design the system. 2. Build it. 3. Ship it.",
+      "4. Support it.",
+    ])
+    expect(toParagraphs("Python, Java, etc. Benefits are good. One. Two.")).toEqual(["Python, Java, etc. Benefits are good. One.", "Two."])
+    // Long run-on text stays fast (each piece is checked once, not the growing sentence).
+    const started = performance.now()
+    expect(toParagraphs("x a. B ".repeat(20000)).length).toBeGreaterThan(0)
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(toParagraphs("Ends with quote.\" Next one! Why? 5 more.")).toEqual(["Ends with quote.\" Next one! Why?", "5 more."])
     expect(toParagraphs("   ")).toEqual([])
   })
 })
