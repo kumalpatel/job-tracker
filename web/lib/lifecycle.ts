@@ -31,7 +31,7 @@ export const STATUS_LABEL: Record<Status, string> = {
 }
 
 export const STATUS_MEANING: Record<Status, string> = {
-  new: "Found by the daily run; you haven't decided yet",
+  new: "You haven't saved or skipped it yet",
   saved: "You plan to apply; not sent yet",
   applied: "Application sent; waiting to hear back",
   interviewing: "At least one interview booked or done",

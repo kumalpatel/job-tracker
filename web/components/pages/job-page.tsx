@@ -50,7 +50,7 @@ export function JobPage({ id, about }: { id: string; about?: string }) {
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-8")}>
       <StepBar stepper={stepper} backFallback={home} nowIn={nowIn} />
 
-      <div className="mt-4 grid items-start gap-6 md:gap-8 lg:grid-cols-12">
+      <div className="mt-4 grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-12">
         <header className="flex flex-col gap-3 lg:col-span-8 lg:row-start-1">
           <div className="flex flex-wrap items-center gap-2">
             <StatusChip job={job} />
@@ -157,19 +157,40 @@ export function toParagraphs(text: string): string[] {
       .split(/\n\s*\n/)
       .map((p) => p.trim())
       .filter(Boolean)
-  const sentences = trimmed.match(/[^.!?]+(?:[.!?]+["')\]]*|$)\s*/g) ?? [trimmed]
+  const sentences = toSentences(trimmed)
   const out: string[] = []
-  for (let i = 0; i < sentences.length; i += SENTENCES_PER_PARAGRAPH) out.push(sentences.slice(i, i + SENTENCES_PER_PARAGRAPH).join("").trim())
+  for (let i = 0; i < sentences.length; i += SENTENCES_PER_PARAGRAPH) out.push(sentences.slice(i, i + SENTENCES_PER_PARAGRAPH).join(" ").trim())
   return out.filter(Boolean)
 }
 
 const SENTENCES_PER_PARAGRAPH = 3
 
+/** Words whose full stop doesn't end a sentence ("e.g. React", "Acme Inc. is"), single initials ("J. Smith", "U.S.")
+ * and list numbers ("What you'll do: 1. Design…", so each number stays with its item).
+ * Not "etc.", which usually does end one ("Python, Java, etc. Benefits include…"). */
+const ABBREVIATION = /(?:\b(?:e\.g|i\.e|vs|approx|incl|inc|ltd|co|corp|llc|jr|sr|dr|mr|mrs|ms|st|no|dept|est|min|max|yrs?)|\b[a-z](?:\.[a-z])*|(?:^|[\s:(])\d{1,2})\.$/i
+
+/**
+ * Run-on text split into sentences: at . ! or ? (and any closing quote or bracket) followed by a
+ * space and a capital letter, a digit or an opening quote. So "Node.js", "$95,700.00" and "(e.g. React)"
+ * stay whole.
+ */
+function toSentences(text: string): string[] {
+  const parts = text.split(/(?<=[.!?]["')\]]*)\s+(?=["'(\[]?[A-Z0-9])/)
+  const out: string[] = []
+  // Only the piece just added is checked (not the whole merged sentence), so long text stays fast.
+  parts.forEach((part, i) => {
+    if (i > 0 && ABBREVIATION.test(parts[i - 1])) out[out.length - 1] += ` ${part}`
+    else out.push(part)
+  })
+  return out
+}
+
 function Paragraphs({ text }: { text: string }) {
   const parts = toParagraphs(text)
   if (!parts.length) return <p className="mt-2 text-muted-foreground">The posting didn&apos;t include a description.</p>
   return (
-    <div className="mt-2 flex flex-col gap-3 text-muted-foreground">
+    <div className="mt-2 flex flex-col gap-3 text-muted-foreground wrap-break-word">
       {parts.map((p, i) => (
         <p key={i} className="whitespace-pre-line">
           {p}
