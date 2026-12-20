@@ -4,7 +4,7 @@
  * Top bar (1024px and up), bottom tab bar (below 1024px), the "Did you apply?" check-in and the
  * action toast. Same on every page.
  */
-import { Bookmark, ChartNoAxesGantt, House, Search, Settings, Sparkles, type LucideIcon } from "lucide-react"
+import { Bookmark, ChartNoAxesGantt, House, RefreshCw, Search, Settings, Sparkles, type LucideIcon } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { Suspense } from "react"
@@ -12,15 +12,18 @@ import { Suspense } from "react"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ProgressIndicator, ProgressRoot, ProgressTrack } from "@/components/ui/progress"
 import { homeOf, isCurrentPage, ROUTES } from "@/lib/routes"
 import { cn } from "@/lib/utils"
 
 import { ActionToast } from "./action-toast"
 import { CheckInPrompt } from "./check-in"
 import { useLifecycle } from "./lifecycle-provider"
+import { useRun } from "./run-provider"
 import { SearchProvider, useSearch } from "./search"
 import { StepMemoryProvider } from "./step-memory"
-import { focusRing, press, shell } from "./styles"
+import { focusRing, press, runBarFill, shell } from "./styles"
 
 export const NAV: { href: string; label: string; short: string; icon: LucideIcon }[] = [
   { href: ROUTES.home, label: "Home", short: "Home", icon: House },
@@ -61,6 +64,7 @@ function Toast({ pathname }: { pathname: string }) {
       // Above the phone tab bar; never over the step bar at the top of a job page.
       className="bottom-20 lg:bottom-6"
       link={(a) => {
+        if (a.link) return isCurrentPage(a.link.href, pathname) ? null : a.link
         // Only after a real move: an Undo puts the job back where you just saw it.
         if (!a.undoable) return null
         const to = homeOf(a.to)
@@ -75,6 +79,7 @@ const isActive = (href: string, pathname: string | null) => !!pathname && (href 
 function TopBar() {
   const { open } = useSearch()
   const { lastRun } = useLifecycle()
+  const { running, progressText } = useRun()
   return (
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
       <div className={cn(shell, "flex h-14 items-center gap-3")}>
@@ -85,24 +90,78 @@ function TopBar() {
           <WithPathname>{(p) => <TopNav pathname={p} />}</WithPathname>
         </Suspense>
         <div className="ml-auto flex items-center gap-1">
-          <span className="hidden text-xs text-muted-foreground xl:inline">Last checked {lastRun.time}</span>
-          {/* Looks like a search field; opens the search dialog. Wide from 1280px, natural width at 1024px so the nav fits, icon-only on small phones. */}
+          <span className="hidden text-xs text-muted-foreground tabular-nums xl:inline">{running ? progressText : `Last checked ${lastRun.time}`}</span>
+          <RefreshButton />
+          {/* Looks like a search field; opens the search dialog. Wide from 1280px (wider from 1536px), natural width at 1024px so the nav fits, icon-only on small phones. */}
           <Button
             variant="outline"
-            size="sm"
             onClick={open}
-            className={cn("ml-2 gap-2 bg-card font-normal text-muted-foreground sm:w-48 sm:justify-start lg:w-auto xl:w-72", press)}
+            className={cn("ml-2 w-9 bg-card px-0 font-normal text-muted-foreground sm:w-48 sm:justify-start sm:px-3 lg:w-auto xl:w-60 2xl:w-72", press)}
             aria-keyshortcuts="Meta+K Control+K /"
           >
             <Search aria-hidden />
             <span className="hidden flex-1 text-left sm:inline">Search jobs…</span>
             <span className="sr-only sm:hidden">Search all jobs</span>
-            <Kbd className="hidden lg:inline-flex">⌘K</Kbd>
+            {/* From 1280px only: at 1024px the nav needs the room. */}
+            <Kbd className="hidden xl:inline-flex">⌘K</Kbd>
           </Button>
           <ThemeToggle />
         </div>
       </div>
+      <RunBar />
     </header>
+  )
+}
+
+/** Runs run_feed.py in the background; while a run is going it spins, and a click says so. */
+function RefreshButton() {
+  const { running, starting, progressText, start } = useRun()
+  const { lastRun } = useLifecycle()
+  const busy = running || starting
+  return (
+    <>
+      {/* Icon-only below 1280px, so the tooltip names it and shows where a run is. */}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button variant="outline" onClick={start} className={cn("ml-2 w-9 bg-card px-0 xl:w-auto xl:px-3", press)} aria-label={busy ? "Refreshing" : "Refresh: check all sources now"} />
+          }
+        >
+          {/*
+            The button is always as wide as "Refreshing…" (an invisible copy sizes it), so it keeps its
+            width when the label changes; the icon and label sit together in the middle of it.
+          */}
+          <span className="grid place-items-center">
+            <span className="invisible col-start-1 row-start-1 hidden items-center gap-2 xl:inline-flex" aria-hidden>
+              <RefreshCw />
+              Refreshing…
+            </span>
+            <span className="col-start-1 row-start-1 inline-flex items-center gap-2">
+              <RefreshCw className={cn(busy && "animate-spin motion-reduce:animate-none")} aria-hidden />
+              <span className="hidden xl:inline">{busy ? "Refreshing…" : "Refresh"}</span>
+            </span>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{busy ? (progressText ?? "Refreshing") : `Refresh · last checked ${lastRun.time}`}</TooltipContent>
+      </Tooltip>
+      {/* Says once that it started; the toast says how it ended. */}
+      <span aria-live="polite" className="sr-only">
+        {busy ? "Refreshing. The lists update when it's done." : ""}
+      </span>
+    </>
+  )
+}
+
+/** A thin bar along the bottom of the top bar while a run is going: how many boards are done, or a slow pulse. */
+function RunBar() {
+  const { running, percent, progressText } = useRun()
+  if (!running) return null
+  return (
+    <ProgressRoot value={percent} aria-label={progressText ?? "Refreshing"} className="absolute inset-x-0 -bottom-px">
+      <ProgressTrack className="h-0.5 rounded-none bg-transparent">
+        <ProgressIndicator className={runBarFill} />
+      </ProgressTrack>
+    </ProgressRoot>
   )
 }
 

@@ -136,7 +136,7 @@ export function StepBar({
       </Link>
       {stepper && list && stepper.index >= 0 && (
         <nav aria-label={`Jobs in ${list.label}`} className="flex w-full items-center justify-between gap-2 sm:w-auto">
-          <Button variant="outline" size="sm" onClick={stepper.goPrev} disabled={!stepper.prevId} className={press} aria-keyshortcuts="ArrowLeft K">
+          <Button variant="outline" onClick={stepper.goPrev} disabled={!stepper.prevId} className={press} aria-keyshortcuts="ArrowLeft K">
             <ChevronLeft aria-hidden />
             Previous
             <Kbd className="hidden md:inline-flex">←</Kbd>
@@ -154,7 +154,7 @@ export function StepBar({
               </span>
             )}
           </span>
-          <Button variant="outline" size="sm" onClick={stepper.goNext} className={press} aria-keyshortcuts="ArrowRight J">
+          <Button variant="outline" onClick={stepper.goNext} className={press} aria-keyshortcuts="ArrowRight J">
             {stepper.nextId ? "Next" : "Finish"}
             <Kbd className="hidden md:inline-flex">→</Kbd>
             <ChevronRight aria-hidden />

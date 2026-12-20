@@ -13,6 +13,7 @@ import { useEffect, useId, useState, useSyncExternalStore } from "react"
 
 import { MatchRow, Meta, MoveBackMenu, TitleLink } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
+import { useNextCheck } from "@/components/app/run-provider"
 import { Block, Empty, keepFocusAfter, PageHeader } from "@/components/app/page-parts"
 import { aboveRowLink, clickableRow, focusRing, press, shell, typeScale } from "@/components/app/styles"
 import { Badge } from "@/components/ui/badge"
@@ -28,7 +29,8 @@ const PAGE = 10
 
 export function NewMatches() {
   const L = useLifecycle()
-  const { lists, aging, cutoff, lastRun } = L
+  const { lists, aging, cutoff } = L
+  const nextCheck = useNextCheck()
   const params = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
@@ -94,7 +96,7 @@ export function NewMatches() {
             </Empty>
           ) : (
             <Empty icon={Sparkles} title="You're caught up">
-              Nothing new left to decide on.{filterNote} The next check runs tomorrow at {lastRun.time}.
+              Nothing new left to decide on.{filterNote} {nextCheck}
             </Empty>
           )}
         </Block>
@@ -152,12 +154,12 @@ function RoleSelect({ value, onChange }: { value: Family | null; onChange: (f: F
   const label = (v: string | null) => (isFamily(v) ? FAMILY_LABEL[v] : "All roles")
   return (
     <Select value={value ?? ALL} onValueChange={(v) => onChange(isFamily(v) ? v : null)}>
-      <SelectTrigger aria-label="Role" className={cn("min-w-40 gap-2 bg-card px-3", focusRing, press)}>
+      <SelectTrigger aria-label="Role" className={cn("min-w-40 bg-card", focusRing, press)}>
         <SelectValue>{(v: string | null) => label(v)}</SelectValue>
       </SelectTrigger>
-      <SelectContent align="end" alignItemWithTrigger={false} className="min-w-56">
+      <SelectContent align="end" alignItemWithTrigger={false} className="w-auto min-w-56">
         {[ALL, ...families].map((f) => (
-          <SelectItem key={f} value={f} className="gap-3 py-1.5 pl-3">
+          <SelectItem key={f} value={f}>
             <span className="flex-1">{label(f)}</span>
             <span className="text-muted-foreground tabular-nums">{newCount(isFamily(f) ? f : null)}</span>
           </SelectItem>

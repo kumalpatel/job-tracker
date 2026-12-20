@@ -5,7 +5,7 @@
  * reference only: no colour switcher. The panels force their theme with the .light / .dark
  * classes, whatever the page's own theme is.
  */
-import { Bookmark, Inbox, Sparkles } from "lucide-react"
+import { Bookmark, EllipsisVertical, Inbox, RefreshCw, Sparkles, Sun } from "lucide-react"
 import { useState } from "react"
 
 import { ToastCard } from "@/components/app/action-toast"
@@ -20,6 +20,7 @@ import { Timeline } from "@/components/app/timeline"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Kbd } from "@/components/ui/kbd"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
@@ -242,7 +243,7 @@ function PanelBody({ theme }: { theme: "light" | "dark" }) {
             <Kbd className="ml-1 bg-brand-foreground/20 text-brand-foreground">S</Kbd>
           </Button>
           <Button variant="outline" size="lg" className={press}>
-            Large
+            Large (same as default)
           </Button>
           <Button variant="outline" size="sm" className={press}>
             Small
@@ -251,6 +252,30 @@ function PanelBody({ theme }: { theme: "light" | "dark" }) {
             Extra small
           </Button>
           <Kbd>⌘K</Kbd>
+        </div>
+        {/* One control size (36px) for every top-bar control, dropdown, ⋯ menu and field. Row buttons stay compact (sm, xs). */}
+        <p className="mt-4 text-xs text-muted-foreground">Controls · all 36px</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button variant="outline" className={cn("bg-card", press)}>
+            <RefreshCw aria-hidden />
+            Refresh
+          </Button>
+          <Select defaultValue="all">
+            <SelectTrigger aria-label={`Sample dropdown (${theme})`} className={cn("min-w-40 bg-card", press)}>
+              <SelectValue>{(v: string | null) => (v === "data" ? "Data" : "All roles")}</SelectValue>
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              <SelectItem value="all">All roles</SelectItem>
+              <SelectItem value="data">Data</SelectItem>
+            </SelectContent>
+          </Select>
+          <Input placeholder="Field" aria-label={`Sample field at control size (${theme})`} className="w-40" />
+          <Button variant="ghost" size="icon" aria-label={`Sample icon button (${theme})`} className={press}>
+            <Sun aria-hidden />
+          </Button>
+          <Button variant="ghost" size="icon" aria-label={`Sample row menu (${theme})`} className={press}>
+            <EllipsisVertical aria-hidden />
+          </Button>
         </div>
         <div className="mt-3">
           <MoreLink label="Show all 53" href="#" />

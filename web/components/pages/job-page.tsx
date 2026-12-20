@@ -362,7 +362,7 @@ function CloseMenu({ job }: { job: Job }) {
         Close…
         <ChevronDown aria-hidden />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-56">
+      <DropdownMenuContent align="start" className="w-auto min-w-56">
         <DropdownMenuGroup>
           <DropdownMenuLabel>Why is it closing?</DropdownMenuLabel>
           {reasons.map((r) => (

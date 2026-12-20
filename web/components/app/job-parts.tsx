@@ -102,8 +102,8 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
         justBack && "bg-brand/5",
       )}
     >
-      <div className="flex min-w-0 flex-1 items-start gap-4">
-        <Score score={job.score} className="w-9 shrink-0 justify-end pt-0.5" />
+      <div className="flex min-w-0 flex-1 items-center gap-4">
+        <Score score={job.score} className="w-9 shrink-0 justify-end" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 className="truncate leading-snug font-bold">
             <TitleLink job={job} from={from} filter={family} stretched />
@@ -266,11 +266,11 @@ export function MoveBackMenu({ job, notInterested, className }: { job: Job; notI
     <DropdownMenu>
       <DropdownMenuTrigger
         ref={trigger}
-        render={<Button variant="ghost" size="icon-sm" className={cn("shrink-0", aboveRowLink, press, className)} aria-label={`More for ${job.title}`} />}
+        render={<Button variant="ghost" size="icon" className={cn("shrink-0", aboveRowLink, press, className)} aria-label={`More for ${job.title}`} />}
       >
         <EllipsisVertical aria-hidden />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
+      <DropdownMenuContent align="end" className="w-auto min-w-56">
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={() => (keepFocusAfter(row()), moveTo(job.id, "new"))}>
             <Undo2 aria-hidden />
