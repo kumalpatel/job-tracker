@@ -19,4 +19,4 @@ web/next-env.d.ts
 
 # OS
 .DS_Store
-.claude/scheduled_task.log
+.claude/scheduled_task.lock
