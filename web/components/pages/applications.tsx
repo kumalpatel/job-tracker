@@ -56,10 +56,15 @@ export function Applications() {
           </h2>
           {only ? (
             <p className="text-sm text-muted-foreground" aria-live="polite">
-              Showing {STATUS_LABEL[only]} only ·{" "}
-              <button type="button" onClick={() => setOnly(null)} className={cn("rounded font-semibold text-foreground underline underline-offset-2", focusRing)}>
-                Show all {total}
-              </button>
+              Showing {STATUS_LABEL[only]} only
+              {total > 0 && (
+                <>
+                  {" · "}
+                  <button type="button" onClick={() => setOnly(null)} className={cn("rounded font-semibold text-foreground underline underline-offset-2", focusRing)}>
+                    Show all {total}
+                  </button>
+                </>
+              )}
             </p>
           ) : (
             <p className="text-sm text-muted-foreground">Pick a stage to see only those</p>
