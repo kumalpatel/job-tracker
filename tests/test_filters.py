@@ -361,20 +361,169 @@ def test_full_time_only(etype, title, excluded):
         (["Remote-North & South America"], False, False),
         (["Remote - CA"], False, False),  # remote, but only in another state
         (["Remote - Must reside in Texas"], False, False),
-        (["Remote - New York, USA"], False, True),
+        (["Remote - New York, USA"], False, False),  # the country after the state doesn't widen it (Dec 2026)
+        (["Remote - Massachusetts, USA", "Remote - New Jersey, USA"], False, False),
+        (["Indiana, USA, Remote", "Kentucky, USA, Remote"], False, False),
+        (["Remote - Arizona, USA", "Remote - California, USA"], False, True),
+        (["San Francisco, New York City, Seattle, Chicago, US-Remote"], False, True),
+        (["Seattle, WA, Remote-US"], False, True),
+        (["Remote (US) - New York"], False, True),
+        (["Remote in US; HQ Austin, TX"], False, True),
+        (["Atlanta, GA preferred, Remote"], False, True),
+        # Global remote counts as US remote (Kumal, Dec 2026); a region like AMER doesn't.
+        (["Remote - Global"], False, True),
+        (["Global Remote"], False, True),
+        (["Remote, Global"], False, True),
+        (["Remote - Worldwide"], False, True),
+        (["Remote - Global", "Remote - EMEA"], False, True),
         (["Remote - AZ", "Remote - CA"], False, True),
         (["Chandler"], False, True),  # bare metro names unique to Arizona
         (["Scottsdale, Onsite"], False, True),
         (["Glendale"], False, False),  # also in CA: needs the state
         (["Chandler, TX"], False, False),
-        (["New York, NY"], True, True),  # the source's remote flag, US-based
+        (["New York, NY"], True, False),  # the source's flag alone isn't enough: the posting must say remote
         (["Toronto, ON, Canada"], True, False),
-        ([], True, True),
+        ([], True, False),
         ([], False, False),
+        (["Remote, KSA"], False, False),  # Saudi Arabia
+        (["Remote, AMER"], False, False),  # a region that includes the US isn't the US
+        (["Americas (EST only)", "EMEA", "APAC"], True, False),
+        (["North America"], True, False),
+        (["NAMER and LatAm", "Denver"], True, False),
+        (["Remote - North America", "Remote - US"], False, True),
+        (["Remote - US or North America"], False, True),
     ],
 )
 def test_location(locations, remote, ok):
     assert (location_problem(locations, remote) is None) is ok
+
+
+SAYS_REMOTE = "This is a fully remote role. You'll write Python."
+
+
+@pytest.mark.parametrize(
+    "locations, remote, description, ok",
+    [
+        # The source's remote flag (Indeed, Ashby, Workable) counts when the description says remote too.
+        (["New York, NY"], True, SAYS_REMOTE, True),
+        ([], True, "Work from home anywhere you like.", True),
+        (["Pella, IA, USA"], True, "Remote preferred.", True),  # "preferred" doesn't negate remote
+        (["Austin, TX, USA"], True, "Build services in Go.", False),
+        (["Austin, TX, USA"], True, "This is not a remote position.", False),
+        (["Austin, TX, USA"], True, "Provide remote support and remote desktop troubleshooting.", False),  # IT work
+        (["Toronto, ON, Canada"], True, SAYS_REMOTE, False),
+        (["Phoenix, AZ"], False, "This role is hybrid, 3 days a week in the office.", True),  # local: hybrid is fine
+        # A remote location, but the description ties the role to an office.
+        (["San Francisco", "US - Remote"], False, "This role is based in our SF or NYC office.", False),
+        (["US - Remote"], False, "We use a hybrid work model of 3 days in the office per week.", False),
+        (["Remote"], False, "This role is hybrid, with 2-3 days a week onsite.", False),
+        (["Remote - US"], False, "You must commute to our Denver office.", False),
+        (["Remote - US"], False, "Two days per week in the office.", False),
+        (["Washington, DC, USA"], True, "Remote friendly. This role is hybrid, with on-site work in DC.", False),
+        # ... unless it also offers US remote.
+        (["San Francisco", "US - Remote"], False, "Work from our SF office on a hybrid schedule or remotely within the United States.", True),
+        # Company boilerplate or other uses of "hybrid" don't tie the role to an office.
+        (["Remote - US"], False, "We operate as a hybrid workplace. Learn about our hybrid working model.", True),
+        (["Remote, USA"], False, "Secure cloud and hybrid environments.", True),
+        (["Remote - US"], False, "For Hybrid Roles: if this role is hybrid, expect office days.", True),
+        (["Remote - US"], False, "This role is not hybrid.", True),
+        (["Remote - US"], False, "Office visits: none. Remote within the US.", True),
+        # Review fixes (Dec 2026).
+        (["SF"], True, "This role is based in our SF office or remotely within the U.S. if preferred.", True),
+        (["Austin, TX, USA"], True, "Remote: No", False),
+        (["Austin, TX, USA"], True, "Remote work is not available for this role.", False),
+        (["Austin, TX, USA"], True, "This position cannot be remote.", False),
+        (["Austin, TX, USA"], True, "Work from home is not an option.", False),
+        (["Austin, TX, USA"], True, "Telework eligible Yes. Remote job No Relocation", False),
+        (["Palo Alto, CA, USA"], True, "What We Offer Work from anywhere in the US! We're digital-first.", True),
+        (["Home, WA, USA"], True, "Relocation Assistance Provided: No #LI-Remote - This is a remote position", True),
+        (["Chicago, IL, USA"], True, "Manage Terraform remote state and remote servers.", False),
+        (["Chicago, IL, USA"], True, "Support end users onsite and remote.", False),
+        (["Chicago, IL, USA"], True, "Provide remote and onsite support.", False),
+        (["Remote - US"], False, "Work 2 days a week in our Phoenix office.", True),  # a Phoenix office is local
+        (["Remote - US"], False, "Expect 5 days in the office per year for offsites.", True),
+        (["Remote - US"], False, "This role is hybrid cloud focused.", True),
+        (["Remote - Global"], False, "Roles posted in New York and San Francisco are hybrid positions with 2-3 days per week in our local offices.", True),
+        (["Remote - US"], False, "Hybrid (3 days/week in office).", False),
+        (["Remote - US"], False, "You'll be required to work onsite 3 days per week.", False),
+        (["Remote - US"], False, "The position is hybrid.", False),
+        (["Remote - US"], False, "Candidates located in or willing to relocate to the Seattle metro area.", False),
+    ],
+)
+def test_remote_reads_the_description(locations, remote, description, ok):
+    assert (location_problem(locations, remote, description) is None) is ok
+
+
+@pytest.mark.parametrize("title", ["QA Engineer (Remote)", "AI Engineer - Remote", "Solutions Engineer - Work at Home"])
+def test_a_remote_title_counts_as_the_posting_saying_remote(title):
+    assert location_problem(["Dallas, TX, USA"], True, "Test our web apps.", title=title) is None
+    assert location_problem(["Dallas, TX, USA"], False, "Test our web apps.", title=title) is not None  # still needs the flag
+
+
+@pytest.mark.parametrize(
+    "title, description, ok",
+    [
+        ("Engineer", "Candidates must reside in MA, NH, RI, ME, VT, or CT.", False),
+        ("Engineer", "Remote (must reside in VA, DC, MD, DE, PA, or NJ)", False),
+        ("Engineer", "This role is open to candidates residing in Washington (WA) or Oregon (OR).", False),
+        ("Developer II - Full Stack (Remote From Anywhere In Colorado)", "Build apps.", False),
+        ("Engineer", "Must be located in the following states: FL, GA, ID, KS, TX, VA).", False),
+        ("Engineer", "Must be located in the following states: AZ, FL, GA.", True),  # includes Arizona
+        ("Engineer", "Candidates must reside in the Phoenix area or Texas.", True),
+        ("Engineer", "Candidates residing in the US except the SF Bay Metro Area and Washington, D.C. Metro Area.", True),
+        ("Engineer", "Candidates must reside within the continental US.", True),
+        ("Engineer", "Applicants from anywhere in the U.S. are welcome.", True),
+        ("Engineer", "Based in Colorado, Hawaii, Illinois or Vermont: $119,600 - $149,500", True),  # a pay zone
+        ("Engineer", "Residing in California: California Applicant Privacy Policy", True),  # a privacy notice
+        ("Engineer", "You do not need to reside in Texas.", True),
+        ("Engineer", "Our company is based in Atlanta.", True),  # company HQ, not a limit
+        ("Engineer", "Candidates residing in the West region of the United States except for New York City Metro.", True),
+        ("Engineer", "This role is open to candidates in San Francisco, CA, and to remote candidates in the United States.", True),
+        ("Engineer", "The salary range applies only to candidates residing in California, Colorado and New York.", True),
+        ("Engineer", "For candidates living within 35 miles of an office (San Francisco, Seattle, New York) we are hybrid.", True),
+        ("Engineer", "Candidates residing in the DC Metro Area preferred.", True),
+        ("Engineer", "Applicants Residing in California: California Applicant Privacy Policy", True),
+        ("Engineer", "This role can be situated anywhere in the Bay Area, Seattle, or New York City.", False),
+        ("Engineer", "We're looking for a developer who must reside in Texas or Ohio.", False),
+        # Review fixes, round 2.
+        ("Engineer", "Must reside in the United States within one of the states listed below: Alabama, Arkansas, Delaware, Wisconsin", False),
+        ("Engineer", "Must reside in the US, specifically in Texas or Oklahoma.", False),
+        ("Engineer", "Must live in one of the following states:\nCA\nNY\nTX\n\nAbout us", False),
+        ("Engineer", "Must live in one of the following states:\n- CA\n- AZ\n- TX", True),
+        ("Engineer", "Due to state compensation laws, candidates must reside in Texas.", False),
+        ("Engineer", "Must be located in Minneapolis, MN or St. Paul, MN.", False),
+        ("Engineer", "CANDIDATES MUST BE BASED IN THE EST OR CST TIME ZONE.", True),
+        ("Engineer", "Candidates residing in the following states are highly encouraged to apply: Texas, Ohio.", True),
+        ("Engineer", "Candidates located in North Carolina will be given strong consideration.", True),
+        ("Engineer", "Candidates residing in Maryland and Washington, DC are also encouraged to apply.", True),
+        ("Engineer", "Candidates may live anywhere in MT or PT Time Zone.", True),
+        ("Engineer", "We are unable to hire candidates who live in the following states: CA, NY, WA.", True),
+        ("Engineer", "Candidates located in New York City will be paid $130,000 - $160,000.", True),
+        ("Engineer", "Employees living in CA, NY, or WA are eligible for state-mandated paid leave.", True),
+        ("Engineer", "Employees located in Boston and New York offices enjoy free lunch.", True),
+        ("Engineer", "Must be located in New York or remote.", True),
+        ("Engineer", "Candidates may be located anywhere in the United States with the following exceptions: Hawaii and Alaska.", True),
+    ],
+)
+def test_state_limits_in_the_title_or_description(title, description, ok):
+    assert (location_problem(["Remote - US"], False, description, title=title) is None) is ok
+
+
+def test_remote_problem_names_the_reason():
+    assert filters.remote_problem(["Austin, TX, USA"], True, "Go services.") == (
+        "remote flag only, the posting never says remote (Austin, TX, USA)"
+    )
+    assert filters.remote_problem(["US - Remote"], False, "This role is based in our SF office.") == (
+        "tied to an office (This role is based in our SF office)"
+    )
+
+
+def test_evaluate_passes_the_description_to_the_location_rule():
+    r = evaluate(
+        title="Software Engineer", employment_type="full_time", locations=["Austin, TX, USA"], remote=True,
+        description="Build services in Go.",
+    )
+    assert r.excluded_reason == "remote flag only, the posting never says remote (Austin, TX, USA)"
 
 
 @pytest.mark.parametrize(

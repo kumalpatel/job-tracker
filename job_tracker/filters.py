@@ -18,8 +18,13 @@ locations, remote flag and description.
    "Tier 3 Support"). Company levels like "L3" are not read (Google's L3 is entry level).
 3. Full-time only: contract, part-time, internship and temporary are excluded. When the source
    gives no type ("unknown"), a title naming one of those excludes it.
-4. Location: a Phoenix-metro city, Tucson or Prescott in Arizona; or remote and not tied to a
-   country outside the US.
+4. Location: a Phoenix-metro city, Tucson or Prescott in Arizona; or remote within the US. Remote
+   means a location entry says remote, or the source's remote flag is set and the description says
+   remote too (any source, Indeed included). It must not be tied to another country or region
+   ("EMEA", "AMER", "North America"); to states other than Arizona, in a location ("Remote - New
+   York, USA") or in the title or description ("must reside in MA, NH ..."); or to an office outside
+   the Phoenix metro in the description ("This role is hybrid", "3 days a week in the office"),
+   unless the description also offers a US-remote option ("or remotely within the United States").
 5. 5+ years: not excluded. The sentence asking for it is stored as a flag.
 """
 
@@ -239,6 +244,39 @@ def not_full_time(employment_type: str, title: str) -> str | None:
     return m.group(0) if m else None
 
 
+# ---------------- Negation ----------------
+
+_NEGATED_BEFORE = re.compile(r"\b(?:no|not|non|without|never|nor|cannot|unable)\b|n't\b", re.IGNORECASE)
+_NEGATED_AFTER = re.compile(
+    r"^[\s:–—-]*(?:none|n/?a|not (?:required|needed|necessary)|is a plus|a plus|preferred|nice to have)\b", re.IGNORECASE
+)
+
+
+def said_match(
+    pattern: re.Pattern[str], text: str, *, after: re.Pattern[str] | None = _NEGATED_AFTER
+) -> re.Match[str] | None:
+    """The first match of the pattern that isn't negated: not "No security clearance required",
+    "not a contract role", "Clearance: None" or "... is a plus". `after=None` skips the check
+    after the match (for "Remote preferred", which still means remote)."""
+    for m in pattern.finditer(text or ""):
+        if not negated(text, m, after=after):
+            return m
+    return None
+
+
+def negated(text: str, m: re.Match[str], *, after: re.Pattern[str] | None = _NEGATED_AFTER) -> bool:
+    """A negation just before the match, back to the start of its clause (a sentence, line, list
+    item or tag; at most 40 characters), or, with `after`, just after it."""
+    start = max([text.rfind(c, 0, m.start()) for c in ".\n;•|#"] + [m.start() - 40]) + 1
+    if _NEGATED_BEFORE.search(text, start, m.start()):
+        return True
+    return after is not None and bool(after.search(text[m.end() : m.end() + 30]))
+
+
+def said(pattern: re.Pattern[str], text: str, *, after: re.Pattern[str] | None = _NEGATED_AFTER) -> bool:
+    return said_match(pattern, text, after=after) is not None
+
+
 # ---------------- Location ----------------
 
 AZ_PLACES = ("phoenix", "gilbert", "mesa", "tempe", "chandler", "scottsdale", "glendale", "peoria", "tucson", "prescott")
@@ -250,7 +288,7 @@ _US_STATES = (
     "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND "
     "OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC"
 ).split()
-_US = re.compile(r"\b(us|usa|u s|u s a|united states|united states of america|north america|amer)\b")
+_US = re.compile(r"\b(us|usa|u s|u s a|united states|united states of america)\b")
 _US_STATE_NAMES = re.compile(
     r"\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|"
     r"illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|"
@@ -258,12 +296,22 @@ _US_STATE_NAMES = re.compile(
     r"north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|"
     r"south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming)\b"
 )
+_US_WIDE_REMOTE = re.compile(
+    r"\b(?:US|USA|U\.S\.?|United States)\s*[-–(]\s*Remote\b|"
+    r"\bRemote\s*(?:[-–(]|in(?: the)?)\s*(?:US|USA|U\.S\.?|United States)\b",
+    re.IGNORECASE,
+)
+"""A US-wide remote marker inside an entry ("..., Chicago, US-Remote", "Seattle, WA, Remote-US"),
+unlike a state with its country after it ("Remote - Massachusetts, USA", "Colorado, USA, Remote")."""
 _REMOTE_DASH_STATE = re.compile(r"\b(?:" + "|".join(_US_STATES) + r")\s*$")
 _US_STATE_ABBR = re.compile(r",\s*(" + "|".join(_US_STATES) + r")\b")
 _NON_US = re.compile(
     r"\b("
     # regions
     r"latam|latin america|south america|central america|emea|apac|apj|europe|eu|asia|africa|middle east|oceania|nordics|dach|benelux|"
+    # regions that include the US but aren't the US: not enough on their own (Kumal, Dec 2026).
+    # "Global" / "Worldwide" are deliberately not here: global remote counts as US remote (Kumal, Dec 2026).
+    r"americas|north america|namer|amer|"
     # Americas
     r"canada|mexico|brazil|argentina|colombia|chile|peru|costa rica|uruguay|paraguay|bolivia|ecuador|"
     r"venezuela|guatemala|panama|dominican republic|puerto rico|jamaica|"
@@ -276,7 +324,7 @@ _NON_US = re.compile(
     r"iceland|switzerland|zurich|austria|vienna|italy|milan|rome|czech|czechia|prague|hungary|budapest|"
     r"greece|athens|turkey|istanbul|cyprus|malta|georgia tbilisi|armenia|"
     # Middle East & Africa
-    r"israel|tel aviv|uae|dubai|abu dhabi|saudi|qatar|egypt|cairo|morocco|nigeria|lagos|kenya|nairobi|"
+    r"israel|tel aviv|uae|dubai|abu dhabi|saudi|ksa|qatar|egypt|cairo|morocco|nigeria|lagos|kenya|nairobi|"
     r"ghana|south africa|cape town|johannesburg|"
     # Asia & Pacific
     r"india|bangalore|bengaluru|hyderabad|pune|chennai|delhi|mumbai|gurgaon|gurugram|noida|pakistan|"
@@ -316,46 +364,218 @@ def _mentions_us(location: str) -> bool:
 
 
 def _remote_only_in_another_state(location: str) -> bool:
-    """"Remote - CA", "Remote - Must reside in Texas": names a US state other than Arizona and does
-    not also say US-wide ("US-Remote, Chicago" and "Remote - New York, USA" still pass)."""
+    """"Remote - CA", "Remote - Must reside in Texas", "Remote - New York, USA": names a US state
+    other than Arizona. The country after the state doesn't widen it (Kumal, Dec 2026); an entry
+    with a US-wide remote marker still passes ("US-Remote, Chicago", "Seattle, WA, Remote-US")."""
     t = _plain(location)
-    if _US.search(t) or _AZ_STATE.search(t) or _AZ_PLACE.search(t):
+    if _AZ_STATE.search(t) or _AZ_PLACE.search(t) or _US_WIDE_REMOTE.search(location):
         return False
+    if re.search(r"\bpreferred\b", t):
+        return False  # "Atlanta, GA preferred, Remote": a preference, not a limit
     return bool(_US_STATE_NAMES.search(t) or _US_STATE_ABBR.search(location) or _REMOTE_DASH_STATE.search(location))
 
 
-def location_problem(locations: Iterable[str], remote: bool) -> str | None:
+def location_problem(
+    locations: Iterable[str], remote: bool, description: str = "", *, title: str = ""
+) -> str | None:
     """None if the job is in the Phoenix metro / Tucson / Prescott, or remote within the US.
     Otherwise a short reason."""
     locs = [loc for loc in locations if loc and loc.strip()]
     if any(is_az_place(loc) for loc in locs):
         return None
+    return remote_problem(locs, remote, description, title=title)
+
+
+def remote_problem(
+    locations: Iterable[str], remote: bool, description: str = "", *, title: str = ""
+) -> str | None:
+    """None if the job is remote within the US (the module docstring, rule 4). Otherwise a short
+    reason. Shared by the location filter and the score's "Remote (US)" boost. The title counts as
+    part of the posting when it says remote ("QA Engineer (Remote)", "... - Work at Home")."""
+    locs = [loc for loc in locations if loc and loc.strip()]
     remote_locs = [loc for loc in locs if _REMOTE.search(_plain(loc))]
-    if remote or remote_locs:
-        # Judge the remote entries; if none says remote (the source's flag did), judge them all.
-        judged = remote_locs or locs
-        foreign = [loc for loc in judged if outside_us(loc)]
-        if judged and len(foreign) == len(judged):
-            return f"remote outside the US ({foreign[0]})"
-        other_state = [loc for loc in judged if _remote_only_in_another_state(loc)]
-        if remote_locs and len(other_state) == len(judged):
-            return f"remote, but only in another state ({other_state[0]})"
-        return None
-    if not locs:
-        return "no location given"
-    return f"not in Phoenix metro or remote ({locs[0]})"
+    if not remote_locs:
+        if not remote:
+            return f"not in Phoenix metro or remote ({locs[0]})" if locs else "no location given"
+        if not said(_DESC_REMOTE, f"{title}\n{description}", after=_REMOTE_DENIED):
+            return "remote flag only, the posting never says remote" + (f" ({locs[0]})" if locs else "")
+    # Judge the remote entries; if none says remote (the source's flag did), judge them all.
+    judged = remote_locs or locs
+    foreign = [loc for loc in judged if outside_us(loc)]
+    if judged and len(foreign) == len(judged):
+        return f"remote outside the US ({foreign[0]})"
+    other_state = [loc for loc in judged if _remote_only_in_another_state(loc)]
+    if remote_locs and len(other_state) == len(judged):
+        return f"remote, but only in another state ({other_state[0]})"
+    if (limit := _state_limit(f"{title}\n{description}")) is not None:
+        return f"remote, but only in another state ({limit})"
+    if (tie := _office_tie(description)) is not None and not said(_US_REMOTE_OPTION, description, after=None):
+        return f"tied to an office ({tie})"
+    return None
+
+
+def _office_tie(description: str) -> str | None:
+    """The first wording that ties this role to an office outside Arizona. A Phoenix-metro office is
+    fine (that's local), and so are rules for other postings ("Roles posted in New York are hybrid")."""
+    for m in _OFFICE_TIE.finditer(description or ""):
+        if negated(description, m):  # "This role is not hybrid"
+            continue
+        sentence_start = max(description.rfind(".", 0, m.start()), description.rfind("\n", 0, m.start()), m.start() - 250) + 1
+        before = description[sentence_start : m.start()]
+        if _OTHER_POSTINGS.search(before) or is_az_place(before + m.group(0) + description[m.end() : m.end() + 40]):
+            continue
+        return m.group(0).strip()
+    return None
+
+
+def _state_limit(text: str) -> str | None:
+    """The wording that limits where you must live to US states other than Arizona ("must reside
+    in MA, NH, RI, ME, VT, or CT", "open to candidates residing in Washington (WA) or Oregon (OR)",
+    "Remote From Anywhere In Colorado"). None when the limit is the whole US ("must reside in the US
+    except Hawaii"), includes Arizona, or is negated. Pay zones ("Based in Colorado ...: $119,600")
+    and privacy notices aren't limits, because they don't say you must live there."""
+    for m in _RESIDE.finditer(text or ""):
+        if negated(text, m):
+            continue
+        sentence_start = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start()), m.start() - 200) + 1
+        if _CONDITIONAL.search(text[sentence_start : m.start()]):
+            continue  # "for candidates living within 35 miles", "the salary range applies only to candidates residing in"
+        rest = text[m.end() : m.end() + 400]
+        if re.search(r"following states|states listed below", m.group(0) + rest[:80], re.IGNORECASE):
+            rest = _list_lines(rest)  # "...the following states:\nCA\nNY" — the list is on the next lines
+        span = _LIMIT_END.split(rest[:200], maxsplit=1)[0]
+        span = _EXCEPT.split(span, maxsplit=1)[0]  # exceptions aren't where you may live
+        plain = _plain(span)
+        if re.match(r"\s*(?:the )?continental\b", plain) or _US_REMOTE_TOO.search(span) or _NOT_A_LIMIT.search(span):
+            continue  # "... DC Metro Area preferred", "... encouraged to apply", "... or remote", "... MT or PT time zone"
+        if re.match(r"[ \t]*[A-Z][\w .]{0,30}:", span):
+            continue  # a label: "Residing in California: California Applicant Privacy Policy"
+        states = set(_US_STATE_NAMES.findall(plain))
+        if not _mostly_capitals(text[sentence_start : m.end()]):  # in ALL-CAPS text "OR" and "IN" are words, not states
+            states |= set(_STATE_TOKEN.findall(span))
+        if not states or "AZ" in states or _AZ_STATE.search(plain) or _AZ_PLACE.search(plain):
+            continue  # no state named (the whole US, a US region), or Arizona is one of them
+        said_text = re.sub(r"\s+", " ", m.group(0) + span).strip(" ,").strip()
+        return said_text + ")" * max(0, said_text.count("(") - said_text.count(")"))
+    return None
+
+
+def _list_lines(text: str) -> str:
+    """A list on the lines after "the following states:", joined into one line ("CA, NY, TX")."""
+    lines = text.split("\n")
+    out = [lines[0]]
+    for line in lines[1:]:
+        item = line.strip(" \t-*•·")
+        if not item or len(item) > 40:
+            break
+        out.append(item)
+    return ", ".join(out)
+
+
+def _mostly_capitals(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return len(letters) >= 8 and sum(c.isupper() for c in letters) > 0.7 * len(letters)
+
+
+_RESIDE = re.compile(
+    r"\b(?:(?:must|required to|need to|needs to|will need to|should)\s+(?:currently\s+)?(?:be\s+)?"
+    r"(?:reside|live|located|based|a resident)\s+(?:in|within|of)|"
+    r"(?:candidates|applicants|employees|individuals|those)\s+(?:who\s+(?:reside|live)|residing|living|located)\s+(?:in|within)|"
+    r"(?:reside|residing|located|live|living)\s+in\s+(?:one\s+of\s+)?the\s+following\s+states\s*:?|"
+    r"(?:open|available|limited|restricted)\s+(?:only\s+)?to\s+(?:residents|candidates|applicants)\s+(?:of|in)|"
+    r"anywhere\s+in(?:\s+the\s+state\s+of)?(?=\s+(?:[A-Z]{2}\b|[A-Z][a-z])))",
+    re.IGNORECASE,
+)
+_CONDITIONAL = re.compile(
+    r"\b(?:for|if|when)\s+$|"
+    r"\b(?:salary|pay|compensation|wage)\s+(?:range|ranges|band|bands|information|zones?)\b[^.]*$|"
+    r"\b(?:applies|apply|applicable)(?: only)? to\b[^.]*$",
+    re.IGNORECASE,
+)
+"""Before the limit wording in the same sentence: a condition or a pay-range note, not a limit.
+A bare pay word doesn't count ("Due to state compensation laws, candidates must reside in Texas")."""
+_NOT_A_LIMIT = re.compile(
+    r"\b(?:preferred|preferably|a plus|ideally|privacy|policy|notice|encouraged|encourage|consideration|considered|"
+    r"welcome|eligible|covered|paid|pay|salary|compensation|benefits?|leave|enjoy|offices?|time ?zones?|"
+    r"business hours|working hours)\b|\$",
+    re.IGNORECASE,
+)
+"""After the limit wording: it's a preference, an invitation, a pay or benefits note, an office or
+a time zone ("MT or PT Time Zone"), not a limit on where you live."""
+_US_REMOTE_TOO = re.compile(
+    r"\bor (?:fully )?remote\b|\bremote (?:candidates |workers |employees )?(?:in|within|across|from) the "
+    r"(?:us|u\.s\.?|usa|united states)\b",
+    re.IGNORECASE,
+)
+"""The same sentence also allows US remote ("San Francisco, CA, and to remote candidates in the United States")."""
+_EXCEPT = re.compile(r"\b(?:except|exceptions?|excluding|other than|outside of)\b", re.IGNORECASE)
+_LIMIT_END = re.compile(
+    r"(?<!\b[A-Z])(?<!\bSt)(?<!\bFt)(?<!\bMt)\.(?:\s|$)|[;\n]|\)(?!\s*(?:,|or\b|and\b))|\s(?:and|but)\s+(?:is|are|must|will)\b"
+)
+_STATE_TOKEN = re.compile(r"(?<![A-Za-z])(?:" + "|".join(_US_STATES) + r")(?![A-Za-z])")
+"""A state's two capital letters ("VA", "(WA)"); case-sensitive, so "or" and "in" aren't Oregon and Indiana."""
+
+
+_N = r"(?:\d|one|two|three|four|five)"
+_DAYS = rf"{_N}(?:\s*(?:-|–|to|or)\s*{_N})?\+?\s*days?"
+_DESC_REMOTE = re.compile(
+    r"(?<!onsite and )(?<!on-site and )(?<!on site and )(?<!onsite or )(?<!on-site or )(?<!onsite/)"
+    r"\b(?:remote(?:ly)?|work (?:from|at) home|wfh|telecommut\w*|work from anywhere|"
+    r"(?:from )?anywhere in the (?:us|u\.s\.|usa|united states)(?!\w))"
+    r"(?![- ](?:support|access|desktop|troubleshooting|assistance|monitoring|sensing|management|tools?|"
+    r"connectivity|sessions?|administration|diagnostics?|control|state|repositor(?:y|ies)|branch(?:es)?|"
+    r"servers?|hosts?|devices?|sites?|locations?|offices?)\b)"
+    r"(?!\s*(?:and|or|/)\s*on[- ]?site\b)",
+    re.IGNORECASE,
+)
+"""The title or description says the job is remote. IT and tech uses ("remote support", "remote
+desktop", "Terraform remote state", "onsite and remote users") don't count."""
+_REMOTE_DENIED = re.compile(
+    r"^[\s:–—-]*(?:(?:work|job|option|position|role)\b[\s:–—-]*)?"
+    r"(?:no\b|n/?a\b|none\b|(?:is|are) not\b|isn't\b|aren't\b|not\b|(?:is |are )?unavailable\b|cannot\b)",
+    re.IGNORECASE,
+)
+"""Right after the word: "Remote: No", "Remote work is not available", "Remote job No". "Remote
+preferred" still means remote, so this replaces the usual _NEGATED_AFTER."""
+_OFFICE_TIE = re.compile(
+    r"\b(?:(?<!if )(?:this|the) (?:role|position|job) is (?:a )?hybrid(?! cloud| infrastructure| environment)|"
+    r"(?:this|the) (?:role|position|job) is (?:based|located) (?:in|at|out of) (?:our|one of our|the) [\w ,]{0,40}offices?|"
+    r"hybrid work model of " + _N + r"|"
+    rf"hybrid \(?\s*{_DAYS}|"
+    rf"{_DAYS} (?:a |per |each |every )week (?:in|at|from) (?:the|our|an|one of our) (?:\w+ )?office|"
+    rf"{_DAYS} (?:in|at) (?:the|our|an|one of our) (?:\w+ )?office (?:a |per |each |every )week|"
+    rf"{_DAYS} ?/ ?(?:wk|week)\b|"
+    rf"{_DAYS} (?:a|per|each|every) week (?:on[- ]?site|in[- ]office|in[- ]person)|"
+    rf"(?:on[- ]?site|in[- ]office|in[- ]person) {_DAYS} (?:a|per|each|every) week|"
+    r"(?:located in|live in|reside in) or (?:be )?(?:willing|able) to relocate to (?:the )?[\w ]{0,30}(?:metro|area|office)|"
+    r"must (?:be able to )?(?:commute|report) (?:daily |in person )?to (?:the|our|an) (?:\w+ )?office)",
+    re.IGNORECASE,
+)
+"""The description ties this role to an office. Only role-specific wording: company boilerplate like
+"we operate as a hybrid workplace", "hybrid cloud" or "5 days in the office per year" doesn't count."""
+_OTHER_POSTINGS = re.compile(
+    r"\b(?:roles|positions|jobs|employees) (?:posted|based|located|hired) in\b|\bfor (?:hybrid|office) roles\b",
+    re.IGNORECASE,
+)
+"""Office rules written for other postings: "Roles posted in New York ... are hybrid"."""
+_US_REMOTE_OPTION = re.compile(
+    r"\b(?:or (?:work )?remotely within the (?:us|u\.s\.|usa|united states)|"
+    r"remote(?:ly)? (?:within|anywhere in|from anywhere in) the (?:us|u\.s\.|usa|united states))(?!\w)",
+    re.IGNORECASE,
+)
+"""An office role that also offers US remote ("work from our SF office or remotely within the U.S.")."""
 
 
 # ---------------- Years of experience ----------------
 
 _NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
-    "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15,
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
 }  # fmt: skip
 _NUM = r"(\d{1,2}|\b(?:" + "|".join(_NUMBER_WORDS) + r")\b)"
 _YEARS = re.compile(
     r"(?<![\d.,$/-])\+?\s*" + _NUM + r"(?![.,]\d)\s*(?:\(\s*\d{1,2}\s*\)\s*)?\+?\s*"
-    r"(?:(?:-|–|—|to|or)\s*\+?" + _NUM + r"\s*\+?\s*)?(?:(?:or more|or greater|plus)\s+)?(?P<unit>years?|yrs?|yoe)\b\s*\+?"
+    r"(?:(?:-|–|—|to|or)\s*\+?" + _NUM + r"\s*(?:\(\s*\d{1,2}\s*\)\s*)?\+?\s*)?(?:(?:or more|or greater|plus)\s+)?(?P<unit>years?|yrs?|yoe)\b\s*\+?"
     r"(?:\s*(?:or (?:more|greater|longer)|minimum|plus)\b)?",
     re.IGNORECASE,
 )
@@ -406,12 +626,19 @@ _ASK_BEFORE = re.compile(
 _DEGREE_AND = re.compile(r"\b(?:degree|diploma|bachelor'?s|master'?s|ph\.?d|ba|bs|ms)\b[^.;\n•]{0,30}\band\s*$", re.IGNORECASE)
 """A degree route: "Bachelor's degree and 3+ years, or Master's and 1+ year"."""
 _NOT_BEFORE = re.compile(
-    r"\b(?:within|after|every|up to|for more than|over the|in the|next|past|last|first|coming|vests? over|"
-    r"over a)\s*$",
+    r"\b(?:within|after|every|up to|for more than|over the|in the|next|past|last|"
+    r"first|coming|vests? over|over a|averages?|averaging)\s*$",
     re.IGNORECASE,
 )
-"""Right before the number: a time limit, a period or a benefit ("within 2 years", "after 5 years",
-"the next 3 years", "vest over 4 years"), not an ask."""
+"""Right before the number: a time limit, a period, a benefit or a team's history ("within 2 years",
+"after 5 years", "the next 3 years", "vest over 4 years", "Our employees average 20+ years"), not
+an ask."""
+_HISTORY_START = re.compile(
+    r"(?:(?:^|[.!?\n•]\s*)(?i:for)|\b(?-i:For)) (?i:over|nearly|almost|about|more than)\s*$"
+)
+"""A sentence that opens with the years is a history ("For over 25 years, we've ...", also a capital
+"For" after a run-on field: "Minimum Age: 55 For over 25 years"); mid-sentence ("built software for
+over 5 years in ...") it's still an ask."""
 _NOT_AFTER = re.compile(
     r"^[\s)+]*(?:ago|old|of age|running(?=\s*[.,;!)]|\s*$)|in a row|straight|of service|of employment|"
     r"(?:with|at) (?:the|our) company|in business(?=\s*[.,;!]|\s+for\b|\s*$)|warranty|of runway|cliff|of (?:company )?history|"
@@ -472,6 +699,7 @@ def years_asks(description: str) -> list[YearsAsk]:
         near = description[max(start, m.start() - 25) : min(end, m.end() + 20)]
         if (
             _NOT_BEFORE.search(before[-25:])
+            or _HISTORY_START.search(description[max(0, m.start() - 40) : m.start()])
             or _NOT_AFTER.match(after)
             or _NOT_AN_ASK.search(near)
             or _stands_in_for_a_degree(description, start, m.start(), m.end(), end)
@@ -598,16 +826,29 @@ def _is_preferred(text: str, start: int, end: int, clause_start: int, clause_end
       neutral heading ("Qualifications") or one naming both ("Required and Preferred") is required.
     """
     tail = re.split(r",|;|\band\b|\bwith\b|\bbut\b", text[end:clause_end], maxsplit=1)[0][:80]
-    if (next_heading := _INLINE_HEADING.search(tail)) is not None:
+    if (next_heading := _INLINE_HEADING.search(tail) or _BARE_HEADING.search(tail)) is not None:
         tail = tail[: next_heading.start()]  # "6-8 years ... Nice to Have: X" — that heading starts the next list
+    tail = _ASIDE.sub(" ", tail)  # "(... fields preferred but not required)" is about something else
     head = text[max(clause_start, start - 30) : start]
-    if _PREFERRED.search(tail) or _PREFERRED.search(head):
+    if _PREFERRED.search(tail) or _PREFERRED_AFTER_COMMA.match(text, end):
         return True
+    # Just before the ask, the last label wins: "Required: Python, Preferred: 5+ years" is preferred;
+    # "Nice to have: ... Minimum Experience 5 Years" is required. "Preferred: minimum 5 years" is preferred
+    # ("minimum" there is a quantity, not a label).
+    preferred_at = max((p.start() for p in _PREFERRED.finditer(head) if not _PREFERS_OTHER.match(head, p.end())), default=-1)
+    required_at = max((r.start() for r in _REQUIRED_LABEL.finditer(head)), default=-1)
+    if preferred_at > required_at:
+        return True
+    if required_at > preferred_at:
+        return False
+    quantity = preferred_at < 0 and _BARE_MINIMUM.search(head) is not None  # "Degree and minimum 5 years"
     line_start = text.rfind("\n", 0, start) + 1
     inline = None
     for inline in _INLINE_HEADING.finditer(text, max(line_start, start - 2000), start):
         pass
     if inline is not None:
+        if quantity and start - inline.end() > 60:
+            return False  # a heading far back in a run-on line doesn't beat "minimum 5 years" at the ask
         return bool(_PREFERRED.search(inline.group(1)) or re.match(r"(?i)nice|bonus", inline.group(1)))
     above = text[max(0, start - 600) : line_start]
     if start > 600:
@@ -619,6 +860,32 @@ def _is_preferred(text: str, start: int, end: int, clause_start: int, clause_end
         # The nearest heading decides; a neutral one ("Qualifications", "What You Bring") means required.
         return bool(_PREFERRED.search(line)) and not _REQUIRED.search(line)
     return False
+
+
+_BARE_HEADING = re.compile(
+    r"\s(?:Nice[- ]to[- ][Hh]ave|Preferred (?:Qualifications|Skills|Experience)|Bonus Points|Desired (?:Skills|Qualifications))\b"
+)
+_PREFERRED_AFTER_COMMA = re.compile(
+    r"[^,;.\n]{0,40},\s*(?:preferred|preferably|a plus|desired|nice to have)\s*(?=[.;,)\n]|$)",
+    re.IGNORECASE,
+)
+"""After the ask, past one comma, ending the clause: "6+ years of experience, preferred." Not
+"..., preferably within the HR domain", which is about the domain."""
+_BARE_MINIMUM = re.compile(r"\b(?:minimum(?: of)?|at least|must have)\s*$", re.IGNORECASE)
+_REQUIRED_LABEL = re.compile(
+    r"\b(?:required|requirements?|must|basic qualifications|what you need|"
+    r"minimum (?:experience|qualifications|requirements|years)\b|^\W*minimum)\b",
+    re.IGNORECASE,
+)
+"""A label that says required, just before the ask. A bare "minimum" counts only when it opens the
+clause ("Minimum 5 years ..."), not after another label ("Preferred: minimum 5 years")."""
+"""A heading run into the text with no colon or line break (Indeed): "... experience Nice to have
+Experience with ...". Capitalised only, so "5+ years, nice to have" isn't one."""
+_ASIDE = re.compile(r"\((?!\s*(?:preferred|preferably|desired|a plus|nice|ideally|bonus|strongly preferred)\b)[^)]*\)?", re.IGNORECASE)
+"""A bracketed aside after the ask, unless the bracket itself says preferred ("3 years (Preferred)")."""
+_PREFERS_OTHER = re.compile(r"\s+(?:with|and|plus|\+)\b")
+"""After a "preferred" before the ask: it belongs to what came before ("Bachelor's Degree preferred
+with 5-8 years ...")."""
 
 
 def _looks_like_heading(line: str) -> bool:
@@ -684,7 +951,7 @@ def evaluate(*, title: str, employment_type: str, locations: Iterable[str], remo
     elif (kind := not_full_time(employment_type, title)) is not None:
         reason = f"not full-time ({kind})"
     else:
-        reason = location_problem(list(locations), remote)
+        reason = location_problem(list(locations), remote, description, title=title)
     flag = years_flag(description)
     return FilterResult(role_family=family, excluded_reason=reason, flags=(flag,) if flag else ())
 

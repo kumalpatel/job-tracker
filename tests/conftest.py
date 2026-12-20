@@ -89,3 +89,34 @@ def _no_real_model(monkeypatch):
     monkeypatch.setattr(resume, "DEFAULT_RESUME_PATH", FIXTURES / "resume.md")
     # ... and never reads the real LaTeX resume in ~/Projects/resume for the out-of-date check.
     monkeypatch.setattr(resume_sync, "DEFAULT_SOURCE", FIXTURES / "no-latex-resume-here")
+
+
+def loosen_one_job(conn) -> int:
+    """Make one feed job look like one an older, looser rule let in: Indeed's remote flag, and no
+    remote wording anywhere. The current filters exclude it. Returns its id."""
+    job_id = conn.execute(
+        "SELECT id FROM jobs WHERE excluded_reason IS NULL AND role_family IS NOT NULL LIMIT 1"
+    ).fetchone()[0]
+    with conn:
+        conn.execute(
+            "UPDATE jobs SET locations = '[\"Austin, TX, USA\"]', remote = 1, title = 'Software Engineer', "
+            "description = 'Build services in Go.' WHERE id = ?",
+            (job_id,),
+        )
+    return job_id
+
+
+def job_state(path, job_id) -> tuple[str | None, int | None]:
+    """(excluded_reason, score) for one job, read from a closed database file."""
+    from job_tracker import db
+
+    c = db.connect(path)
+    try:
+        return tuple(
+            c.execute(
+                "SELECT j.excluded_reason, s.score FROM jobs j LEFT JOIN job_scores s ON s.job_id = j.id WHERE j.id = ?",
+                (job_id,),
+            ).fetchone()
+        )
+    finally:
+        c.close()

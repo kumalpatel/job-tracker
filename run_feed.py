@@ -5,9 +5,9 @@ Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → st
     uv run python run_feed.py                      # every active board + Indeed; store; score; log the run
     uv run python run_feed.py --dry-run            # collect and count; nothing written, nothing scored
     uv run python run_feed.py --sources indeed     # only some sources (comma-separated)
-    uv run python run_feed.py --score-only         # re-score the stored jobs; collect nothing
+    uv run python run_feed.py --score-only         # re-apply the filters, re-score the stored jobs; collect nothing
     uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
-    uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume (asks first), re-score
+    uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume (asks first), re-filter, re-score
 
 Every other run warns in one line when the LaTeX resume changed since data/resume.md was built.
 
@@ -51,12 +51,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help=f"comma-separated subset of {','.join(ALL_SOURCES)} (default: all)",
     )
     p.add_argument("--resume", default=str(resume.DEFAULT_RESUME_PATH), help="resume to score against (default: data/resume.md)")
-    p.add_argument("--score-only", action="store_true", help="score the stored jobs; collect nothing")
+    p.add_argument("--score-only", action="store_true", help="re-apply the filters and score the stored jobs; collect nothing")
     p.add_argument("--report", action="store_true", help="after scoring, print the top 10 per family and top 20 overall")
     p.add_argument(
         "--sync-resume",
         action="store_true",
-        help="rebuild the resume from the LaTeX source, show the diff, ask, then re-score; collect nothing",
+        help="rebuild the resume from the LaTeX source, show the diff, ask, then re-apply the filters and re-score; collect nothing",
     )
     p.add_argument(
         "--resume-source",
@@ -124,7 +124,7 @@ def main(
             log.error("can't open the database %s: %s", args.db, exc)
             return 2
         try:
-            code = _score(conn, args, make_embedder, log)
+            code = _refilter_and_score(conn, args, make_embedder, log)
             if code == 0 and args.report:
                 print("\n".join(score.format_report(conn)))
             return code
@@ -199,15 +199,36 @@ def main(
     return 1 if summary.status == "failed" else score_code
 
 
-def _score(conn: sqlite3.Connection, args: argparse.Namespace, make_embedder, log: logging.Logger) -> int:
-    """Score the stored feed jobs. 0 if it worked, 1 if not. A SIGTERM while scoring stops it with
-    SystemExit (handled by the caller's finally); scores already saved stay, and the run row, closed
-    before scoring, keeps its collection status."""
+def _refilter_and_score(conn: sqlite3.Connection, args: argparse.Namespace, make_embedder, log: logging.Logger) -> int:
+    """Without collecting (--score-only, --sync-resume): re-apply the filters and dedupe links to the
+    stored jobs, so a changed rule takes effect, then score. The resume is loaded first, so a run
+    that can't score leaves the database as it was. 0 if it worked, 1 if not."""
     try:
         cv = resume.load(args.resume)
     except resume.ResumeError as exc:
         log.error("not scoring: %s", exc)
         return 1
+    try:
+        db.reapply_rules(conn)  # one transaction: a failure rolls it all back
+    except Exception:
+        log.exception("not scoring: couldn't re-apply the filters; the jobs are as they were")
+        return 1
+    return _score(conn, args, make_embedder, log, cv=cv)
+
+
+def _score(
+    conn: sqlite3.Connection, args: argparse.Namespace, make_embedder, log: logging.Logger, *, cv: resume.Resume | None = None
+) -> int:
+    """Score the stored feed jobs against `cv` (loaded from args.resume when not given). 0 if it
+    worked, 1 if not. A SIGTERM while scoring stops it with SystemExit (handled by the caller's
+    finally); scores already saved stay, and the run row, closed before scoring, keeps its
+    collection status."""
+    if cv is None:
+        try:
+            cv = resume.load(args.resume)
+        except resume.ResumeError as exc:
+            log.error("not scoring: %s", exc)
+            return 1
     try:
         score.rescore(conn, cv, make_embedder())
     except Exception:
@@ -230,7 +251,8 @@ def _ask(question: str) -> bool:
 
 def _sync_resume(
     args: argparse.Namespace, make_embedder: Callable[[], score.Embedder], confirm: Callable[[str], bool], log: logging.Logger) -> int:
-    """Rebuild the resume from LaTeX, show the diff, ask, write (keeping a .bak), re-score.
+    """Rebuild the resume from LaTeX, show the diff, ask, write (keeping a .bak), re-apply the
+    filters and re-score.
     0 if it's synced (or already was) and scored, 1 if it couldn't or wasn't confirmed."""
     target = Path(args.resume)
     try:
@@ -245,8 +267,13 @@ def _sync_resume(
         return 1
     if new == current:
         target.touch()  # it matches, so the LaTeX no longer counts as newer
-        print(f"{target} is already up to date with {args.resume_source}; nothing to re-score")
+        print(f"{target} is already up to date with {args.resume_source}; nothing to re-filter or re-score")
         return 0
+    try:
+        resume.parse(new)  # one that can't be scored is never written
+    except resume.ResumeError as exc:
+        log.error("resume sync: the rebuilt resume can't be scored (%s); %s is unchanged", exc, target)
+        return 1
     print("\n".join(resume_sync.diff(current, new, f"{target} (current)", f"{args.resume_source} (rebuilt)")))
     if not confirm(f"Overwrite {target}?"):
         print(f"left {target} as it is")
@@ -260,11 +287,14 @@ def _sync_resume(
     try:
         conn = db.connect(args.db)
     except (OSError, sqlite3.Error, RuntimeError) as exc:
-        log.error("can't open the database %s to re-score: %s", args.db, exc)
+        log.error("can't open the database %s to re-score: %s; %s was updated, so run --score-only", args.db, exc, target)
         return 1
     try:
-        code = _score(conn, args, make_embedder, log)
-        if code == 0 and args.report:
+        code = _refilter_and_score(conn, args, make_embedder, log)
+        if code != 0:
+            # A second sync would find the resume up to date and do nothing, so say how to finish.
+            log.error("%s was updated, but the jobs weren't re-filtered and re-scored; run --score-only", target)
+        elif args.report:
             print("\n".join(score.format_report(conn)))
         return code
     finally:
