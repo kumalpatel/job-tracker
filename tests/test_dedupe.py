@@ -180,6 +180,18 @@ def test_a_copy_that_passes_the_filters_is_never_hidden_behind_one_that_fails():
     assert link_records([ats, ind]).duplicate_of == {1: 2}
 
 
+def test_a_daily_copy_is_never_hidden_behind_one_worth_moving_for():
+    """Both pass, but the local or remote copy wins over the one elsewhere in the US (which the
+    ATS preference would otherwise pick), so turning Worth moving for on never empties the daily feed."""
+    ats = rec(1, locations=("Denver, CO", "Phoenix, AZ"), needs_move=True)
+    ind = rec(2, source="indeed", locations=("Phoenix, AZ",))
+    assert link_records([ats, ind]).duplicate_of == {1: 2}
+    # And one worth moving for still wins over a copy that fails.
+    failing = rec(3, locations=("Denver, CO",), passes_filters=False)
+    moving = rec(4, source="indeed", locations=("Denver, CO",), needs_move=True)
+    assert link_records([failing, moving]).duplicate_of == {3: 4}
+
+
 def test_same_city_in_different_states_is_two_jobs():
     assert link_records([rec(1, locations=("Peoria, IL",)), rec(2, locations=("Peoria, AZ",))]).duplicate_of == {}
     assert link_records([rec(1, locations=("Peoria, Illinois",)), rec(2, locations=("Peoria, IL",))]).duplicate_of == {2: 1}

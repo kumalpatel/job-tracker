@@ -239,6 +239,16 @@ def percentiles(values: Sequence[float]) -> list[float]:
     return out
 
 
+def percentile_among(pool: Sequence[float], value: float) -> float:
+    """Where `value` would sit among `pool` (sorted), 0 to 1, without joining it: below all is 0,
+    above all is 1, ties share the middle. An empty pool is 0.5, like a lone value."""
+    if not pool:
+        return 0.5
+    below = bisect.bisect_left(pool, value)
+    equal = bisect.bisect_right(pool, value) - below
+    return (below + equal / 2) / len(pool)
+
+
 # ---------------- Boosts, penalties, flags ----------------
 
 
@@ -290,15 +300,18 @@ class JobRow:
     posted_at: str | None
     first_seen_at: str
     description: str
+    move_for: str | None = None
+    """Set for a Worth moving for job: ranked against the daily pool, with no location boost."""
 
 
 def adjustments(job: JobRow, match: SkillMatch, now: datetime, wanted: Targeting = DEFAULT_TARGETING) -> list[Adjustment]:
-    """Boosts and penalties. Local and remote count only while Settings has that place, or remote, on."""
+    """Boosts and penalties. Local and remote count only while Settings has that place, or remote, on,
+    and never for a Worth moving for job (SPEC.md: scored the same way, without the location boost)."""
     out: list[Adjustment] = []
-    city = next((c for loc in job.locations if (c := filters.local_city(loc, wanted.places))), None)
+    city = None if job.move_for else next((c for loc in job.locations if (c := filters.local_city(loc, wanted.places))), None)
     if city is not None:
         out.append(Adjustment(LOCATION_POINTS, reason=f"Local: {city}"))
-    elif wanted.remote and filters.remote_problem(job.locations, job.remote, job.description, title=job.title, places=wanted.places) is None:
+    elif not job.move_for and wanted.remote and filters.remote_problem(job.locations, job.remote, job.description, title=job.title, places=wanted.places) is None:
         out.append(Adjustment(LOCATION_POINTS, reason="Remote (US)"))
 
     when, word = (job.posted_at, "Posted") if job.posted_at else (job.first_seen_at, "Found")
@@ -426,7 +439,7 @@ class ScoreSummary:
 
 _POOL = """
 SELECT id, title, company, role_family, locations, remote, employment_type, salary_min, salary_max,
-       posted_at, first_seen_at, description
+       posted_at, first_seen_at, description, move_for
 FROM jobs
 WHERE role_family IS NOT NULL AND excluded_reason IS NULL AND duplicate_of IS NULL AND listing_closed_at IS NULL
 ORDER BY id
@@ -448,6 +461,7 @@ def feed_pool(conn: sqlite3.Connection) -> list[JobRow]:
             posted_at=r["posted_at"],
             first_seen_at=r["first_seen_at"],
             description=r["description"] or "",
+            move_for=r["move_for"],
         )
         for r in conn.execute(_POOL)
     ]
@@ -562,10 +576,16 @@ def score_all(
         by_family.setdefault(job.role_family, []).append(job)
     results: list[JobScore] = []
     for family, members in by_family.items():
-        pcts = percentiles([parts[j.id][2] for j in members])
-        for job, pct in zip(members, pcts):
+        # Worth moving for jobs are ranked against the daily feed without joining it, so adding
+        # them never moves a daily job's score (SPEC.md, Worth moving for).
+        daily = [j for j in members if not j.move_for]
+        moving = [j for j in members if j.move_for]
+        pcts = dict(zip((j.id for j in daily), percentiles([parts[j.id][2] for j in daily]) if daily else []))
+        pool = sorted(parts[j.id][2] for j in daily)
+        pcts.update((j.id, percentile_among(pool, parts[j.id][2])) for j in moving)
+        for job in members:
             raw, match, fit = parts[job.id]
-            results.append(combine(job, raw_similarity=raw, match=match, fit=fit, percentile=pct, now=now, wanted=wanted))
+            results.append(combine(job, raw_similarity=raw, match=match, fit=fit, percentile=pcts[job.id], now=now, wanted=wanted))
         summary.per_family[family] = len(members)
 
     scored_at = now.isoformat(timespec="seconds")
@@ -622,7 +642,7 @@ class Ranked:
 def ranked(conn: sqlite3.Connection, *, family: str | None = None, limit: int = 10) -> list[Ranked]:
     sql = (
         "SELECT s.score, j.role_family, j.title, j.company, j.locations, j.remote, s.reasons, s.red_flags "
-        "FROM job_scores s JOIN jobs j ON j.id = s.job_id WHERE s.score IS NOT NULL"
+        "FROM job_scores s JOIN jobs j ON j.id = s.job_id WHERE s.score IS NOT NULL AND j.move_for IS NULL"
         + (" AND j.role_family = ?" if family else "")
         + " ORDER BY s.score DESC, s.fit DESC, j.id LIMIT ?"
     )

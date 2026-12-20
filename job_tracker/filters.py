@@ -35,6 +35,7 @@ rules above, so nothing changes until a setting does.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -365,6 +366,61 @@ _NON_US = re.compile(
 def outside_us(location: str) -> bool:
     """Names a place outside the US and no US place ("Remote - Canada", "Paris"; not "US or Canada")."""
     return bool(_NON_US.search(_plain(location))) and not _mentions_us(location)
+
+
+_CA_PROVINCE = re.compile(r"\b(?:ON|BC|QC|AB|MB|SK|NS|NB|NL|PE|YT|NT|NU)\s*,\s*CA\b")
+"""A Canadian province before "CA" ("Toronto, ON, CA"): CA is Canada there, not California."""
+_US_CITIES = re.compile(
+    r"\b(new york|nyc|brooklyn|san francisco|sf bay area|bay area|south san francisco|oakland|berkeley|"
+    r"san jose|palo alto|mountain view|menlo park|sunnyvale|santa clara|cupertino|redwood city|san mateo|"
+    r"seattle|bellevue|redmond|kirkland|los angeles|santa monica|san diego|irvine|chicago|boston|"
+    r"austin|dallas|houston|denver|boulder|atlanta|miami|washington dc|washington d c|philadelphia|"
+    r"pittsburgh|minneapolis|salt lake city|raleigh|durham|nashville|detroit|portland)\b"
+)
+"""Big US cities that postings often name without a state ("San Francisco", "NYC-Privy")."""
+_DASH_STATE = re.compile(r"[-–—]\s*(?:" + "|".join(_US_STATES) + r")\s*$")
+"""A state after a dash at the end ("Remote - CA", "Hybrid – TX")."""
+
+
+_COUNTRY_CODE_PLACES = {
+    code: re.compile(r"\b(?:" + places + r")\b")
+    for code, places in {
+        "IN": "india|bangalore|bengaluru|hyderabad|pune|chennai|delhi|new delhi|mumbai|gurgaon|gurugram|noida|"
+        "ahmedabad|kolkata|kochi|coimbatore|jaipur|uttar pradesh|karnataka|maharashtra|telangana|tamil nadu|haryana|kerala",
+        "IL": "israel|tel aviv|herzliya|haifa|jerusalem|petah tikva|ramat gan|netanya",
+        "DE": "germany|berlin|munich|hamburg|frankfurt|cologne|stuttgart|dusseldorf|leipzig|dresden",
+        "ID": "indonesia|jakarta|bandung|surabaya|bali",
+        "CO": "colombia|bogota|medellin|cali|barranquilla",
+        "AL": "albania|tirana",
+        "MT": "malta|valletta|sliema",
+        "AR": "argentina|buenos aires|cordoba",
+        "CA": "canada|toronto|vancouver|montreal|ottawa|calgary|edmonton|winnipeg|mississauga|waterloo|"
+        "ontario|quebec|british columbia|alberta|manitoba|nova scotia|saskatchewan",
+    }.items()
+}
+"""Country codes that are also state codes, with that country's places: "Hyderabad, IN" is India,
+"Medellín, CO" Colombia, "Toronto, Ontario, CA" Canada. Only those pairs, so "Dublin, CA",
+"Vienna, VA" and "Paris, TX" stay in the US."""
+_CODE_AT = re.compile(r"(?:,|[-–—])\s*([A-Z]{2})\b")
+
+
+def _ascii_plain(location: str) -> str:
+    return _plain(unicodedata.normalize("NFKD", location).encode("ascii", "ignore").decode())
+
+
+def in_us(location: str) -> bool:
+    """Positively names a place in the US: a state, "US" / "USA", or a big US city
+    (_US_CITIES). Unlike `not outside_us`, a place we don't know ("Baku", "Malmö") isn't the US,
+    and a country code that's also a state code doesn't count next to that country's places
+    (_COUNTRY_CODE_PLACES), unless the location also says US or names a state in full."""
+    if outside_us(location) or _CA_PROVINCE.search(location):
+        return False
+    t = _ascii_plain(location)
+    if not (_US.search(t) or _US_STATE_NAMES.search(t)):
+        for code in _CODE_AT.findall(location):
+            if code in _COUNTRY_CODE_PLACES and _COUNTRY_CODE_PLACES[code].search(t):
+                return False
+    return _mentions_us(location) or bool(_US_CITIES.search(t) or _DASH_STATE.search(location))
 
 
 _AZ_ONLY_PLACE = _city_pattern(_AZ_UNIQUE_PLACES)
@@ -1011,6 +1067,131 @@ def _sentence_around(text: str, start: int, end: int, limit: int = 180) -> str:
     return sentence[:1].upper() + sentence[1:]
 
 
+# ---------------- Worth moving for ----------------
+
+
+MOVE_PROBLEMS = (
+    "not in ",
+    "not remote",
+    "every place and Remote (US) are off",
+    "remote flag only",
+    "remote, but only in another state",
+    "tied to an office",
+)
+"""The location reasons a move would fix: on-site or hybrid somewhere else, a remote flag the
+posting doesn't back up, remote only in another state, or tied to an office elsewhere. Not
+"remote outside the US" or "no location given"."""
+
+
+def _in_arizona(location: str) -> bool:
+    """Names Arizona: the state ("Mesa, AZ", "Arizona, USA") or one of its cities (AZ_PLACES)."""
+    return bool(_AZ_STATE.search(_plain(location)) or az_place_groups(location))
+
+
+def move_location(
+    locations: Iterable[str],
+    remote: bool,
+    description: str = "",
+    *,
+    title: str = "",
+    targeting: Targeting = DEFAULT_TARGETING,
+) -> str | None:
+    """Where you'd move to for a job that fails only on location (location_problem isn't None),
+    as the dashboard shows it after "Move to" ("Boston, MA", "San Francisco", "Colorado"); None if
+    moving wouldn't fix it. The job must positively be in
+    the US (in_us), outside the places Settings lists (a Tucson job while Tucson is off stays
+    out: you turned it off), and fail for a reason a move fixes (MOVE_PROBLEMS). A US-remote job
+    while Remote (US) is off isn't one: it isn't on-site anywhere. Nor is a job tied to an office
+    when the description names an Arizona place (a place you turned off) or no location entry
+    says where the office is. Ignores the worth_moving switch."""
+    locs = [loc for loc in locations if loc and loc.strip()]
+    if any(az_place_groups(loc) & targeting.places for loc in locs):
+        return None  # local after all (location_problem would have passed it)
+    problem = remote_problem(locs, remote, description, title=title, places=targeting.places, remote_on=targeting.remote)
+    if problem is None or not problem.startswith(MOVE_PROBLEMS):
+        return None
+    # Another state: an Arizona place outside the Settings places (Apache Junction, Flagstaff) is
+    # close to home, not a move (Kumal: "another US state").
+    us = [loc for loc in locs if in_us(loc) and not _in_arizona(loc)]
+    if problem.startswith("remote, but only in another state"):
+        # The location ("Remote - CO") or the description's wording ("must reside in MA, NH, RI").
+        where = problem[len("remote, but only in another state (") : -1]
+        if where in locs and where not in us:
+            return None
+        return _place_name(where) if where in locs else _limit_place(where)
+    if problem.startswith("tied to an office"):
+        if az_place_groups(description):
+            return None  # most likely an Arizona office in a place you turned off
+        us = [loc for loc in us if not _REMOTE.search(_plain(loc))]  # "Remote - US" doesn't say where the office is
+    return _place_name(us[0]) if us else None
+
+
+_WORK_MODE = re.compile(r"\b(?:remote|hybrid|on-?site|in[- ]office|office)\b", re.IGNORECASE)
+
+
+_STATE_NAMES = dict(
+    zip(
+        _US_STATES,
+        [
+            name.replace("_", " ")
+            for name in (
+                "Alabama Alaska Arizona Arkansas California Colorado Connecticut Delaware Florida Georgia Hawaii "
+                "Idaho Illinois Indiana Iowa Kansas Kentucky Louisiana Maine Maryland Massachusetts Michigan "
+                "Minnesota Mississippi Missouri Montana Nebraska Nevada New_Hampshire New_Jersey New_Mexico "
+                "New_York North_Carolina North_Dakota Ohio Oklahoma Oregon Pennsylvania Rhode_Island "
+                "South_Carolina South_Dakota Tennessee Texas Utah Vermont Virginia Washington West_Virginia "
+                "Wisconsin Wyoming Washington_DC"
+            ).split()
+        ],
+        strict=True,
+    )
+)
+"""Two-letter states by name, so a chip never says "Move to OK" or "Move to IN"."""
+_COUNTRY_TAIL = re.compile(r"[,\s]+(?:US|USA|U\.S\.A?\.?|United States(?: of America)?)\s*$", re.IGNORECASE)
+_JOINED = re.compile(r"\s+(?:or|and|&)\s+|\s*[|;/]\s*", re.IGNORECASE)
+
+
+def _place_name(location: str) -> str:
+    """The place in a location entry, as the dashboard shows it after "Move to": without how you'd
+    work there ("Hybrid - San Francisco" → "San Francisco", "Denver, CO - Hybrid" → "Denver, CO"),
+    the first US place of several ("Europe or US" → the US part, "San Francisco and New York" →
+    "San Francisco"), without a trailing country ("Haddonfield, NJ, USA" → "Haddonfield, NJ"), and
+    a bare state spelled out ("Remote - OK" → "Oklahoma"). Just the country: "somewhere in the US"."""
+    t = re.sub(r"\([^)]*\)", " ", location)  # "(HQ)", "(hybrid)", "(3 days)", "(Working EST core hours…)"
+    t = _WORK_MODE.sub(" ", t)
+    t = re.sub(r"\b\d{5}(?:-\d{4})?\b", " ", t)  # a ZIP code
+    t = re.sub(r"[,\s]+(?:AMER|AMERICAS|NAMER|North America)\s*$", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s+", " ", t).strip(" -–—,:;|/·")
+    parts = [p.strip(" -–—,:;|/·") for p in _JOINED.split(t) if p.strip(" -–—,:;|/·")]
+    t = next((p for p in parts if in_us(p) or p.upper() in _STATE_NAMES), parts[0] if parts else t)
+    if _US.fullmatch(_plain(t)):
+        return "somewhere in the US"
+    t = _COUNTRY_TAIL.sub("", t).strip(" -–—,")
+    t = re.sub(r"\s*,\s*", ", ", re.sub(r"(?:\s*,\s*){2,}", ", ", t))  # ", ," left by removals
+    t = _STATE_NAMES.get(t.upper(), t) if len(t) == 2 else t
+    return t or location.strip()
+
+
+def _limit_place(wording: str) -> str:
+    """The states a "must live in …" limit names, for the chip: "must reside in MA, NH or RI" →
+    "Massachusetts, New Hampshire or Rhode Island", "Remote From Anywhere In Colorado" →
+    "Colorado". Past three, a count ("one of 15 states"). The wording after "in" if it names none."""
+    # Names on the lowercased text and codes on the text as written: same positions, so in order.
+    found = [(m.start(), m.group(1).title()) for m in _US_STATE_NAMES.finditer(wording.lower())]
+    found += [(m.start(), _STATE_NAMES[m.group(0)]) for m in _STATE_TOKEN.finditer(wording)]
+    names: list[str] = []
+    for _, name in sorted(found):
+        if name not in names and name != "Arizona":
+            names.append(name)
+    if len(names) > 3:
+        return f"one of {len(names)} states"
+    if names:
+        return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    parts = re.split(r"\b(?:in|within)\s+", wording, flags=re.IGNORECASE)
+    tail = parts[-1].strip(" .:;,") if len(parts) > 1 else ""
+    return tail or wording
+
+
 # ---------------- All together ----------------
 
 
@@ -1019,6 +1200,10 @@ class FilterResult:
     role_family: RoleFamily | None
     excluded_reason: str | None
     flags: tuple[str, ...] = field(default=())
+    move_for: str | None = None
+    """Set when the job fails only on location and a move would fix it: where you'd move to
+    (move_location). With the Worth moving for switch on it passes (excluded_reason is None);
+    off, it's excluded, and move_for stays so a saved one keeps its chip."""
 
 
 def evaluate(
@@ -1035,6 +1220,7 @@ def evaluate(
     classified = _classify(title)
     family = classified.family
     reason: str | None = None
+    move: str | None = None
     if family is None:
         reason = (
             "embedded or firmware role" if classified.embedded
@@ -1048,9 +1234,18 @@ def evaluate(
     elif (limit := targeting.max_required_years) is not None and (asked := required_years(description)) is not None and asked > limit:
         reason = f"requires {asked}+ years (your limit in Settings is {limit})"
     else:
-        reason = location_problem(list(locations), remote, description, title=title, targeting=targeting)
+        locs = list(locations)
+        reason = location_problem(locs, remote, description, title=title, targeting=targeting)
+        if reason is not None and (where := move_location(locs, remote, description, title=title, targeting=targeting)):
+            # Stored whatever the switch says, so a job you saved keeps its "Move to …" while the
+            # list is off; the switch decides only whether an untouched one passes.
+            move = where
+            if targeting.worth_moving:
+                reason = None
+            else:
+                reason += " · Worth moving for is off in Settings"
     flag = years_flag(description)
-    return FilterResult(role_family=family, excluded_reason=reason, flags=(flag,) if flag else ())
+    return FilterResult(role_family=family, excluded_reason=reason, flags=(flag,) if flag else (), move_for=move)
 
 
 def _plain(text: str) -> str:

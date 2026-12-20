@@ -3,12 +3,12 @@
 The dashboard writes two JSON values to `app_settings`:
 
 - `filters`: {"max_required_years": null | int, "places": {"phoenix_metro": bool, "tucson": bool,
-  "prescott": bool, "casa_grande_maricopa": bool}, "remote": bool}
+  "prescott": bool, "casa_grande_maricopa": bool}, "remote": bool, "worth_moving": bool}
 - `sources`: {"greenhouse": bool, "lever": bool, "ashby": bool, "workable": bool, "indeed": bool}
 
 A missing key, or a value that isn't what it should be, means the default, which is exactly what
 the run did before Settings could change it: no limit on years asked (they only lower the score),
-every place, remote in the US, every source. A place missing from a saved value is on, so a place
+every place, remote in the US, the Worth moving for list on, every source. A place missing from a saved value is on, so a place
 added later starts on. A value that can't be read is logged once and the default used, so a bad
 write never stops a run.
 """
@@ -48,6 +48,9 @@ class Targeting:
     """Drop a job that *requires* more years than this (preferred years never count). None: no limit."""
     places: frozenset[str] = field(default_factory=lambda: frozenset(PLACE_KEYS))
     remote: bool = True
+    worth_moving: bool = True
+    """Keep a job that fails only on location because it's somewhere else in the US, as "Worth
+    moving for" (filters.move_for), instead of excluding it."""
 
     @property
     def phoenix_metro(self) -> bool:
@@ -114,7 +117,12 @@ def parse_filters(raw: object) -> Targeting:
         log.warning("Settings: places isn't an object (%r); using all places", places_raw)
         places_raw = None
     places = frozenset(k for k in PLACE_KEYS if _bool((places_raw or {}).get(k), True, f"place {k}"))
-    return Targeting(max_required_years=years, places=places, remote=_bool(raw.get("remote"), True, "remote"))
+    return Targeting(
+        max_required_years=years,
+        places=places,
+        remote=_bool(raw.get("remote"), True, "remote"),
+        worth_moving=_bool(raw.get("worth_moving"), True, "worth_moving"),
+    )
 
 
 def parse_sources(raw: object) -> tuple[str, ...]:

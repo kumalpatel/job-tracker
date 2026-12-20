@@ -335,6 +335,18 @@ ALTER TABLE status_history ADD COLUMN action_id TEXT;
 CREATE INDEX status_history_action ON status_history(action_id);
 """
 
+_SCHEMA_V7 = """
+-- Set when a job passes only as "Worth moving for" (filters.move_location): where you'd move to.
+-- NULL for every other job. excluded_reason stays NULL for these: they pass.
+ALTER TABLE jobs ADD COLUMN move_for TEXT;
+-- Every stored filter result is from before the list existed: mark them stale, so the dashboard
+-- re-filters and re-scores once (filters_applied no longer matches filters), and a run that
+-- comes first fixes it anyway.
+INSERT INTO app_settings (key, value, updated_at)
+VALUES ('filters_applied', '"(before Worth moving for)"', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -350,6 +362,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V4),
     Migration(_SCHEMA_V5),
     Migration(_SCHEMA_V6),
+    Migration(_SCHEMA_V7),
 )
 
 
@@ -805,9 +818,10 @@ def reapply_rules(conn: sqlite3.Connection) -> None:
     in the dashboard meanwhile can leave a repost link a run behind; the next run fixes it. Don't call
     it inside another `with conn:`: sqlite3 transactions don't nest."""
     changes, used = _filter_changes(conn)
-    reasons = {job_id: reason for _, reason, _, job_id in changes}
+    results = {job_id: (reason, move) for _, reason, _, move, job_id in changes}
     records = [
-        replace(r, passes_filters=reasons[r.id] is None) if r.id in reasons else r for r in _records(conn)
+        replace(r, passes_filters=results[r.id][0] is None, needs_move=results[r.id][1] is not None) if r.id in results else r
+        for r in _records(conn)
     ]
     links = dedupe.link_records(records)
     link_changes = _link_changes(conn, links)
@@ -904,6 +918,7 @@ def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
         SELECT j.id, j.source, j.ats, j.external_id, j.company, j.title, j.locations, j.remote,
                COALESCE(sl.target, j.apply_url) AS apply_url,
                j.status, j.status_changed_at, j.first_seen_at, j.posted_at, j.listing_closed_at, j.excluded_reason,
+               j.move_for,
                c.slug AS company_slug,
                (SELECT MIN(h.changed_at) FROM status_history h WHERE h.job_id = j.id AND h.status != 'new') AS acted_at
         FROM jobs j LEFT JOIN companies c ON c.id = j.company_id
@@ -929,6 +944,7 @@ def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
             posted_at=r["posted_at"],
             company_slug=r["company_slug"] if r["ats"] else None,
             passes_filters=r["excluded_reason"] is None,
+            needs_move=r["move_for"] is not None,
             acted_at=r["acted_at"],
         )
         for r in rows
@@ -942,8 +958,8 @@ def apply_dedupe(conn: sqlite3.Connection) -> dedupe.Links:
     return links
 
 
-FilterChange = tuple[str | None, str | None, str, int]
-"""(role_family, excluded_reason, flags JSON, job id) for a job whose filter result changed."""
+FilterChange = tuple[str | None, str | None, str, str | None, int]
+"""(role_family, excluded_reason, flags JSON, move_for, job id) for a job whose filter result changed."""
 
 
 def _filter_changes(conn: sqlite3.Connection) -> tuple[list[FilterChange], str]:
@@ -952,8 +968,8 @@ def _filter_changes(conn: sqlite3.Connection) -> tuple[list[FilterChange], str]:
     used = targeting.raw(conn, targeting.FILTERS_KEY)
     wanted = targeting.parse_filters(targeting.decode(used, targeting.FILTERS_KEY))
     rows = conn.execute(
-        "SELECT id, title, employment_type, locations, remote, description, role_family, excluded_reason, flags "
-        "FROM jobs"
+        "SELECT id, title, employment_type, locations, remote, description, role_family, excluded_reason, flags, "
+        "move_for FROM jobs"
     ).fetchall()
     changes: list[FilterChange] = []
     for r in rows:
@@ -966,13 +982,14 @@ def _filter_changes(conn: sqlite3.Connection) -> tuple[list[FilterChange], str]:
             targeting=wanted,
         )
         flags = json.dumps(list(result.flags))
-        if (r["role_family"], r["excluded_reason"], r["flags"]) != (result.role_family, result.excluded_reason, flags):
-            changes.append((result.role_family, result.excluded_reason, flags, r["id"]))
+        new = (result.role_family, result.excluded_reason, flags, result.move_for)
+        if (r["role_family"], r["excluded_reason"], r["flags"], r["move_for"]) != new:
+            changes.append((*new, r["id"]))
     return changes, used or ""
 
 
 def _write_filters(conn: sqlite3.Connection, changes: list[FilterChange], used: str) -> None:
-    conn.executemany("UPDATE jobs SET role_family = ?, excluded_reason = ?, flags = ? WHERE id = ?", changes)
+    conn.executemany("UPDATE jobs SET role_family = ?, excluded_reason = ?, flags = ?, move_for = ? WHERE id = ?", changes)
     # Which filters the stored results follow: the dashboard re-scores while this differs from
     # `filters` (a change it saved whose re-score never ran, e.g. the tab closed while it waited).
     conn.execute(
@@ -983,7 +1000,7 @@ def _write_filters(conn: sqlite3.Connection, changes: list[FilterChange], used: 
 
 
 def apply_filters(conn: sqlite3.Connection) -> None:
-    """Recompute role_family, excluded_reason and flags for every job, with what Settings says to
+    """Recompute role_family, excluded_reason, flags and move_for for every job, with what Settings says to
     look for. Writes only changed rows, and records which filters it used (targeting.APPLIED_KEY)."""
     _write_filters(conn, *_filter_changes(conn))
 
@@ -1004,15 +1021,16 @@ def _store_stage_counts(conn: sqlite3.Connection, run_id: int) -> list[StageCoun
     """Per source, over the jobs seen this run:
     found         every posting collected,
     after_dedupe  minus duplicates of another record (reposts stay: they are shown, with a label),
-    after_filters minus those the filters exclude,
-    new           first found this run with feed_state 'new' (job_feed_state): what the feed marks New."""
+    after_filters minus those the filters exclude, and those kept only as Worth moving for,
+    new           first found this run with feed_state 'new' (job_feed_state), not Worth moving for:
+                  what the feed marks New."""
     rows = conn.execute(
         """
         SELECT source,
                COUNT(*) AS found,
                SUM(duplicate_of IS NULL) AS after_dedupe,
-               SUM(duplicate_of IS NULL AND excluded_reason IS NULL) AS after_filters,
-               SUM(f.feed_state = 'new' AND first_seen_run_id = :run) AS new
+               SUM(duplicate_of IS NULL AND excluded_reason IS NULL AND move_for IS NULL) AS after_filters,
+               SUM(f.feed_state = 'new' AND move_for IS NULL AND first_seen_run_id = :run) AS new
         FROM jobs JOIN job_feed_state f USING (id) WHERE last_seen_run_id = :run
         GROUP BY source
         """,

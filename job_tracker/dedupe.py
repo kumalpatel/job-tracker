@@ -212,6 +212,9 @@ class Record:
     """The board slug of the company row an ATS job came from."""
     passes_filters: bool = True
     """A copy that passes the filters is preferred as canonical, so it never hides behind one that fails."""
+    needs_move: bool = False
+    """It passes only as Worth moving for (jobs.move_for). A copy in the daily feed is preferred over
+    it, so a local or remote copy never hides behind one elsewhere in the US."""
     acted_at: str | None = None
     """When you first acted on it (first non-new status). Stays put when you later move it along
     (applied → interviewing), so the 90-day window and the order of acted records don't shift."""
@@ -309,7 +312,7 @@ def _rank(p: _Prepared) -> tuple:
         0 if r.acted else 1,
         acted_at.timestamp() if acted_at else 0.0,
         0 if r.listing_open else 1,
-        0 if r.passes_filters else 1,
+        0 if r.passes_filters and not r.needs_move else 1 if r.passes_filters else 2,
         0 if r.ats else 1,
         parse_timestamp(r.first_seen_at).timestamp() if parse_timestamp(r.first_seen_at) else 0.0,
         r.id,

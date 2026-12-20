@@ -99,7 +99,7 @@ def loosen_one_job(conn) -> int:
     ).fetchone()[0]
     with conn:
         conn.execute(
-            "UPDATE jobs SET locations = '[\"Austin, TX, USA\"]', remote = 1, title = 'Software Engineer', "
+            "UPDATE jobs SET locations = '[\"Toronto, ON, Canada\"]', remote = 1, title = 'Software Engineer', "
             "description = 'Build services in Go.' WHERE id = ?",
             (job_id,),
         )
