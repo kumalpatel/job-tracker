@@ -79,7 +79,7 @@ const isActive = (href: string, pathname: string | null) => !!pathname && (href 
 function TopBar() {
   const { open } = useSearch()
   const { lastRun } = useLifecycle()
-  const { running, progressText } = useRun()
+  const { running, starting, progressText } = useRun()
   return (
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
       <div className={cn(shell, "flex h-14 items-center gap-3")}>
@@ -89,14 +89,15 @@ function TopBar() {
         <Suspense fallback={<TopNav pathname={null} />}>
           <WithPathname>{(p) => <TopNav pathname={p} />}</WithPathname>
         </Suspense>
-        <div className="ml-auto flex items-center gap-1">
-          <span className="hidden text-xs text-muted-foreground tabular-nums xl:inline">{running ? progressText : `Last checked ${lastRun.time}`}</span>
+        <div className="ml-auto flex min-w-0 items-center gap-1">
+          {/* From 1280px. One line, centred on the controls; a long run stage is cut with "…" at 1280–1535px (the tooltip has it all). */}
+          <span className="hidden min-w-0 truncate text-sm text-muted-foreground tabular-nums xl:block">{running || starting ? (progressText ?? "Starting the check") : `Checked ${lastRun.time}`}</span>
           <RefreshButton />
-          {/* Looks like a search field; opens the search dialog. Wide from 1280px (wider from 1536px), natural width at 1024px so the nav fits, icon-only on small phones. */}
+          {/* Looks like a search field; opens the search dialog. 192px from 1280px and 288px from 1536px, natural width at 1024px so the nav fits, icon-only on small phones. */}
           <Button
             variant="outline"
             onClick={open}
-            className={cn("ml-2 w-9 bg-card px-0 font-normal text-muted-foreground sm:w-48 sm:justify-start sm:px-3 lg:w-auto xl:w-60 2xl:w-72", press)}
+            className={cn("ml-2 w-9 bg-card px-0 font-normal text-muted-foreground sm:w-48 sm:justify-start sm:px-3 lg:w-auto xl:w-48 2xl:w-72", press)}
             aria-keyshortcuts="Meta+K Control+K /"
           >
             <Search aria-hidden />
@@ -120,11 +121,11 @@ function RefreshButton() {
   const busy = running || starting
   return (
     <>
-      {/* Icon-only below 1280px, so the tooltip names it and shows where a run is. */}
+      {/* Icon-only below 1536px, so the tooltip names it and shows where a run is. */}
       <Tooltip>
         <TooltipTrigger
           render={
-            <Button variant="outline" onClick={start} className={cn("ml-2 w-9 bg-card px-0 xl:w-auto xl:px-3", press)} aria-label={busy ? "Refreshing" : "Refresh: check all sources now"} />
+            <Button variant="outline" onClick={start} className={cn("ml-2 w-9 bg-card px-0 2xl:w-auto 2xl:px-3", press)} aria-label={busy ? "Refreshing" : "Refresh: check all sources now"} />
           }
         >
           {/*
@@ -132,13 +133,13 @@ function RefreshButton() {
             width when the label changes; the icon and label sit together in the middle of it.
           */}
           <span className="grid place-items-center">
-            <span className="invisible col-start-1 row-start-1 hidden items-center gap-2 xl:inline-flex" aria-hidden>
+            <span className="invisible col-start-1 row-start-1 hidden items-center gap-2 2xl:inline-flex" aria-hidden>
               <RefreshCw />
               Refreshing…
             </span>
             <span className="col-start-1 row-start-1 inline-flex items-center gap-2">
               <RefreshCw className={cn(busy && "animate-spin motion-reduce:animate-none")} aria-hidden />
-              <span className="hidden xl:inline">{busy ? "Refreshing…" : "Refresh"}</span>
+              <span className="hidden 2xl:inline">{busy ? "Refreshing…" : "Refresh"}</span>
             </span>
           </span>
         </TooltipTrigger>
