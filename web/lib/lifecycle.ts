@@ -168,8 +168,15 @@ export function freshPhrase(rule: Pick<AgingRule, "olderAfterDays">) {
 
 /* ---------------- What an action says ---------------- */
 
-/** "Saved" + "moved to To apply", "Skipped" + "hidden from New matches", and so on. */
-export function wording(to: Status, from: Status): { headline: string; where: string } {
+/** Where an untouched job lives: New matches, or Worth moving for when it needs a move (Job.moveFor). */
+export const MOVING_PLACE = "Worth moving for"
+export const placeOf = (status: Status, moving = false) => (moving && status === "new" ? MOVING_PLACE : PLACE[status])
+
+/**
+ * "Saved" + "moved to To apply", "Skipped" + "hidden from New matches", and so on. `moving`: the job
+ * is a Worth moving for one, so New is that list ("Skipped · hidden from Worth moving for").
+ */
+export function wording(to: Status, from: Status, moving = false): { headline: string; where: string } {
   switch (to) {
     case "saved":
       return isApplication(from) || from === "closed"
@@ -186,9 +193,9 @@ export function wording(to: Status, from: Status): { headline: string; where: st
     case "closed":
       return { headline: "Closed", where: `moved to ${PLACE.closed}` }
     case "skipped":
-      return { headline: "Skipped", where: from === "new" ? `hidden from ${PLACE.new}` : `moved to ${PLACE.skipped}` }
+      return { headline: "Skipped", where: from === "new" ? `hidden from ${placeOf("new", moving)}` : `moved to ${PLACE.skipped}` }
     case "new":
-      return { headline: "Moved back", where: `now in ${PLACE.new}` }
+      return { headline: "Moved back", where: `now in ${placeOf("new", moving)}` }
   }
 }
 
@@ -226,7 +233,11 @@ export function applyBlocked(job: Pick<Job, "status" | "repostOf">): { headline:
 /* ---------------- Lists ---------------- */
 
 export type Lists = {
-  /** Untouched new jobs inside the "older after" window, at or above the cutoff. Best match first. */
+  /**
+   * Untouched new jobs inside the "older after" window, at or above the cutoff. Best match first.
+   * New matches, Older, Below your cutoff and Skipped hold only jobs that don't need a move; the
+   * moving* lists are the same for Worth moving for jobs (Job.moveFor).
+   */
   newMatches: Job[]
   /** Untouched new jobs past "older after" but before "hide after", at or above the cutoff. Best match first. */
   older: Job[]
@@ -242,6 +253,11 @@ export type Lists = {
   closed: Job[]
   /** Most recently skipped first. */
   skipped: Job[]
+  /** Worth moving for: the same as newMatches, older, belowCutoff and skipped, for jobs that need a move. */
+  moving: Job[]
+  movingOlder: Job[]
+  movingBelow: Job[]
+  movingSkipped: Job[]
   /** New or saved jobs whose posting you opened but never marked applied. Most recent first. */
   openedNotApplied: Job[]
 }
@@ -251,6 +267,9 @@ export type Counts = Record<Status, number> & {
   older: number
   hidden: number
   belowCutoff: number
+  moving: number
+  movingOlder: number
+  movingBelow: number
   applications: number
   openedNotApplied: number
 }
@@ -273,17 +292,24 @@ export function buildLists(jobs: Job[], { aging, cutoff, today, opened = {}, rec
   const byLatest = (a: Job, b: Job) => latest(b).localeCompare(latest(a)) || (recency.get(b.id) ?? -1) - (recency.get(a.id) ?? -1)
   const untouched = jobs.filter((j) => j.status === "new")
   const bucket = (j: Job) => ageBucket(j.foundOn, aging, today)
+  const near = untouched.filter((j) => !j.moveFor)
+  const away = untouched.filter((j) => !!j.moveFor)
+  const skipped = jobs.filter((j) => j.status === "skipped").sort(byLatest)
   return {
-    newMatches: untouched.filter((j) => bucket(j) === "fresh" && j.score >= cutoff).sort(byScore),
-    older: untouched.filter((j) => bucket(j) === "older" && j.score >= cutoff).sort(byScore),
-    belowCutoff: untouched.filter((j) => bucket(j) !== "hidden" && j.score < cutoff).sort(byScore),
+    newMatches: near.filter((j) => bucket(j) === "fresh" && j.score >= cutoff).sort(byScore),
+    older: near.filter((j) => bucket(j) === "older" && j.score >= cutoff).sort(byScore),
+    belowCutoff: near.filter((j) => bucket(j) !== "hidden" && j.score < cutoff).sort(byScore),
     hidden: untouched.filter((j) => bucket(j) === "hidden").sort(byScore),
+    moving: away.filter((j) => bucket(j) === "fresh" && j.score >= cutoff).sort(byScore),
+    movingOlder: away.filter((j) => bucket(j) === "older" && j.score >= cutoff).sort(byScore),
+    movingBelow: away.filter((j) => bucket(j) !== "hidden" && j.score < cutoff).sort(byScore),
     toApply: jobs
       .filter((j) => j.status === "saved")
       .sort((a, b) => (dateOf(b.history, "saved") ?? "").localeCompare(dateOf(a.history, "saved") ?? "") || byLatest(a, b)),
     applications: jobs.filter((j) => isApplication(j.status)).sort((a, b) => STAGE_ORDER[a.status] - STAGE_ORDER[b.status] || byLatest(a, b)),
     closed: jobs.filter((j) => j.status === "closed").sort(byLatest),
-    skipped: jobs.filter((j) => j.status === "skipped").sort(byLatest),
+    skipped: skipped.filter((j) => !j.moveFor),
+    movingSkipped: skipped.filter((j) => !!j.moveFor),
     openedNotApplied: jobs.filter((j) => opened[j.id] && awaitsAnswer(j.status)).sort((a, b) => opened[b.id].date.localeCompare(opened[a.id].date)),
   }
 }
@@ -301,6 +327,9 @@ export function countsOf(jobs: Job[], lists: Lists): Counts {
     older: lists.older.length,
     hidden: lists.hidden.length,
     belowCutoff: lists.belowCutoff.length,
+    moving: lists.moving.length,
+    movingOlder: lists.movingOlder.length,
+    movingBelow: lists.movingBelow.length,
     applications: lists.applications.length,
     openedNotApplied: lists.openedNotApplied.length,
   }
@@ -318,13 +347,26 @@ export function searchJobs(jobs: Job[], query: string): Job[] {
 /* ---------------- Stepping through a list on the job page ---------------- */
 
 /** The list a job page was opened from. Carried in the URL (?from=new). */
-export type From = "new" | "older" | "below" | "skipped" | "to-apply" | "applications" | "closed"
-export const FROMS: From[] = ["new", "older", "below", "skipped", "to-apply", "applications", "closed"]
+export type From =
+  | "new"
+  | "older"
+  | "below"
+  | "skipped"
+  | "moving"
+  | "moving-older"
+  | "moving-below"
+  | "moving-skipped"
+  | "to-apply"
+  | "applications"
+  | "closed"
+export const FROMS: From[] = ["new", "older", "below", "skipped", "moving", "moving-older", "moving-below", "moving-skipped", "to-apply", "applications", "closed"]
+/** The Worth moving for page's lists (its main list and side column). */
+export const MOVING_FROMS: From[] = ["moving", "moving-older", "moving-below", "moving-skipped"]
 export const isFrom = (v: string | null | undefined): v is From => !!v && (FROMS as string[]).includes(v)
 export const isFamily = (v: string | null | undefined): v is Family => !!v && (FAMILIES as readonly string[]).includes(v)
 
-/** Lists on New matches that the Role filter applies to: the main list and the whole side column. */
-export const FILTERABLE: From[] = ["new", "older", "below", "skipped"]
+/** Lists the Role filter applies to: New matches and Worth moving for, each with its whole side column. */
+export const FILTERABLE: From[] = ["new", "older", "below", "skipped", ...MOVING_FROMS]
 
 export const isStage = (v: string | null | undefined): v is ApplicationStage => !!v && (APPLICATION_STAGES as readonly string[]).includes(v)
 
@@ -344,8 +386,12 @@ export function statusesOf(from: From, filter?: ListFilter | null): Status[] {
     case "new":
     case "older":
     case "below":
+    case "moving":
+    case "moving-older":
+    case "moving-below":
       return ["new"]
     case "skipped":
+    case "moving-skipped":
       return ["skipped"]
     case "to-apply":
       return ["saved"]
@@ -374,6 +420,14 @@ export function listFor(from: From, lists: Lists, filter?: ListFilter | null): J
       return lists.belowCutoff.filter(inFamily)
     case "skipped":
       return lists.skipped.filter(inFamily)
+    case "moving":
+      return lists.moving.filter(inFamily)
+    case "moving-older":
+      return lists.movingOlder.filter(inFamily)
+    case "moving-below":
+      return lists.movingBelow.filter(inFamily)
+    case "moving-skipped":
+      return lists.movingSkipped.filter(inFamily)
     case "to-apply":
       return lists.toApply
     case "applications":

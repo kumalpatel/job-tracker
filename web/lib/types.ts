@@ -62,6 +62,11 @@ export type Job = {
   next?: string
   /** When status is closed: why. */
   closedReason?: string
+  /**
+   * Set for a job that passes only as "Worth moving for": where you'd move to ("Boston, MA",
+   * "Remote - CO"). Untouched, it lives on /moving instead of New matches.
+   */
+  moveFor?: string
   /** The company's own posting page (http/https only; null when the source gave none or an unsafe one). */
   url: string | null
 }
@@ -81,6 +86,8 @@ export type Filters = {
   places: Record<PlaceKey, boolean>
   /** Remote jobs open anywhere in the US. */
   remote: boolean
+  /** Keep jobs elsewhere in the US that fail only on location, in their own Worth moving for list. */
+  worthMoving: boolean
 }
 
 export type Settings = {
@@ -90,6 +97,8 @@ export type Settings = {
   filters: Filters
   /** Untouched open jobs that pass the filters right now (before the score cutoff and aging). */
   passing: number
+  /** Of those, how many are Worth moving for ones (not counted in `passing`). */
+  movingPassing: number
   /** The saved filters aren't the ones the lists were last filtered with: a re-score is due. */
   filtersPending: boolean
 }

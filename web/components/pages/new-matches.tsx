@@ -5,13 +5,16 @@
  * (?family=ai_ml), so a job page opened from here steps through the same filtered list and Back
  * returns to it. Side column: Older, Below your cutoff and Skipped (collapsed, narrowed by the same
  * filter), each a header button with a count badge.
+ *
+ * Worth moving for (/moving) is the same page over the jobs that need a move (Job.moveFor), with
+ * its own words and its own side column (DESIGN.md, Worth moving for).
  */
-import { ChevronDown, Sparkles } from "lucide-react"
+import { ChevronDown, Luggage, Settings as SettingsIcon, Sparkles } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useEffect, useId, useState, useSyncExternalStore } from "react"
 
-import { MatchRow, Meta, MoveBackMenu, TitleLink } from "@/components/app/job-parts"
+import { MatchRow, Meta, MoveBackMenu, MoveChip, TitleLink } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { useNextCheck } from "@/components/app/run-provider"
 import { Block, Empty, keepFocusAfter, PageHeader } from "@/components/app/page-parts"
@@ -20,16 +23,89 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { plural } from "@/lib/format"
-import { FAMILIES, FAMILY_LABEL, freshPhrase, isFamily, isLockedRepost, type From } from "@/lib/lifecycle"
+import { FAMILIES, FAMILY_LABEL, freshPhrase, isFamily, isLockedRepost, MOVING_PLACE, type From, type Lists } from "@/lib/lifecycle"
 import { ROUTES } from "@/lib/routes"
 import type { Family, Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 const PAGE = 10
 
+type Kind = "new" | "moving"
+
+/** What differs between New matches and Worth moving for: their lists, list keys and words. */
+const KINDS: Record<
+  Kind,
+  {
+    title: string
+    route: string
+    from: { main: From; older: From; below: From; skipped: From }
+    lists: (l: Lists) => { fresh: Job[]; older: Job[]; below: Job[]; skipped: Job[] }
+    icon: typeof Sparkles
+    /** After "12 jobs (in AI & ML)": where they are. */
+    where: string
+    /** After "…that you haven't saved or skipped.": one job, then several. */
+    needs: [string, string]
+    emptyFamily: (family: string) => string
+    emptyText: string
+    belowNote: string
+  }
+> = {
+  new: {
+    title: "New matches",
+    route: ROUTES.newMatches,
+    from: { main: "new", older: "older", below: "below", skipped: "skipped" },
+    lists: (l) => ({ fresh: l.newMatches, older: l.older, below: l.belowCutoff, skipped: l.skipped }),
+    icon: Sparkles,
+    where: "",
+    needs: ["", ""],
+    emptyFamily: (f) => `No new ${f} matches right now.`,
+    emptyText: "Nothing new left to decide on.",
+    belowNote: "",
+  },
+  moving: {
+    title: MOVING_PLACE,
+    route: ROUTES.moving,
+    from: { main: "moving", older: "moving-older", below: "moving-below", skipped: "moving-skipped" },
+    lists: (l) => ({ fresh: l.moving, older: l.movingOlder, below: l.movingBelow, skipped: l.movingSkipped }),
+    icon: Luggage,
+    where: " elsewhere in the US",
+    needs: [" It needs a move.", " Each needs a move."],
+    emptyFamily: (f) => `No ${f} jobs worth moving for right now.`,
+    emptyText: "Nothing elsewhere in the US left to decide on.",
+    belowNote: " These scores have no local or remote boost.",
+  },
+}
+
 export function NewMatches() {
+  return <MatchesPage kind="new" />
+}
+
+/** Worth moving for: the New matches page over jobs that need a move. A calm page while its switch is off. */
+export function WorthMoving({ on }: { on: boolean }) {
+  if (!on) return <MovingOff />
+  return <MatchesPage kind="moving" />
+}
+
+function MovingOff() {
+  return (
+    <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
+      <PageHeader title={MOVING_PLACE} />
+      <Empty icon={Luggage} title={`${MOVING_PLACE} is off`}>
+        Turn it on in Settings to see jobs elsewhere in the US that would need a move.
+        <Link href={`${ROUTES.settings}#moving`} className={cn(buttonVariants({ variant: "outline" }), "mt-3", press)}>
+          <SettingsIcon aria-hidden />
+          Open Settings
+        </Link>
+      </Empty>
+    </main>
+  )
+}
+
+function MatchesPage({ kind }: { kind: Kind }) {
+  const K = KINDS[kind]
   const L = useLifecycle()
-  const { lists, aging, cutoff } = L
+  const { aging, cutoff } = L
+  const lists = K.lists(L.lists)
   const nextCheck = useNextCheck()
   const params = useSearchParams()
   const router = useRouter()
@@ -50,18 +126,19 @@ export function NewMatches() {
   }, [unknownFamily, pathname, router])
 
   const inFamily = (j: Job) => !family || j.family === family
-  const fresh = lists.newMatches.filter(inFamily)
+  const fresh = lists.fresh.filter(inFamily)
   const older = lists.older.filter(inFamily)
-  const below = lists.belowCutoff.filter(inFamily)
+  const below = lists.below.filter(inFamily)
   const visible = fresh.slice(0, count)
   const left = fresh.length - visible.length
   const filterNote = family ? ` ${FAMILY_LABEL[family]} roles only.` : ""
 
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="New matches" aside={<RoleSelect value={family} onChange={setFamily} />}>
+      <PageHeader title={K.title} aside={<RoleSelect kind={kind} value={family} onChange={setFamily} />}>
         {plural(fresh.length, "job")}
-        {family ? ` in ${FAMILY_LABEL[family]}` : ""} {freshPhrase(aging)} that you haven&apos;t saved or skipped. Best match first.
+        {family ? ` in ${FAMILY_LABEL[family]}` : ""}
+        {K.where} {freshPhrase(aging)} that you haven&apos;t saved or skipped.{K.needs[fresh.length === 1 ? 0 : 1]} Best match first.
       </PageHeader>
 
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-12">
@@ -75,7 +152,7 @@ export function NewMatches() {
             <>
               <ol className="flex flex-col divide-y border-t">
                 {visible.map((j) => (
-                  <MatchRow key={j.id} job={j} from="new" family={family} />
+                  <MatchRow key={j.id} job={j} from={K.from.main} family={family} />
                 ))}
               </ol>
               {left > 0 && (
@@ -89,14 +166,15 @@ export function NewMatches() {
               )}
             </>
           ) : family ? (
-            <Empty icon={Sparkles} title={`No new ${FAMILY_LABEL[family]} matches right now.`}>
-              <Link href={ROUTES.newMatches} replace scroll={false} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-2", press)}>
+            <Empty icon={K.icon} title={K.emptyFamily(FAMILY_LABEL[family])}>
+              <Link href={K.route} replace scroll={false} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-2", press)}>
                 Show all roles
               </Link>
             </Empty>
           ) : (
-            <Empty icon={Sparkles} title="You're caught up">
-              Nothing new left to decide on.{filterNote} {nextCheck}
+            <Empty icon={K.icon} title="You're caught up">
+              {K.emptyText}
+              {filterNote} {nextCheck}
             </Empty>
           )}
         </Block>
@@ -111,7 +189,7 @@ export function NewMatches() {
           >
             <ol className="flex flex-col divide-y border-t">
               {older.map((j) => (
-                <CompactRow key={j.id} job={j} from="older" family={family} />
+                <CompactRow key={j.id} job={j} from={K.from.older} family={family} />
               ))}
             </ol>
           </Collapsible>
@@ -119,7 +197,7 @@ export function NewMatches() {
           <Collapsible
             id="below"
             title="Below your cutoff"
-            note={`Scored under ${cutoff}, so they're kept out of the list. Change the cutoff in Settings.${filterNote}`}
+            note={`Scored under ${cutoff}, so they're kept out of the list.${K.belowNote} Change the cutoff in Settings.${filterNote}`}
             jobIds={below.map((j) => j.id)}
             emptyText={`Nothing scored under ${cutoff}.`}
             extra={
@@ -130,12 +208,12 @@ export function NewMatches() {
           >
             <ol className="flex flex-col divide-y border-t">
               {below.map((j) => (
-                <CompactRow key={j.id} job={j} from="below" family={family} />
+                <CompactRow key={j.id} job={j} from={K.from.below} family={family} />
               ))}
             </ol>
           </Collapsible>
 
-          <Skipped family={family} />
+          <Skipped jobs={lists.skipped} from={K.from.skipped} family={family} />
         </div>
       </div>
     </main>
@@ -146,10 +224,10 @@ export function NewMatches() {
  * The Role filter: All roles plus the 11 families, each with its count of new matches. A family is
  * listed only when it has something in New matches or the side column (or it's the one chosen).
  */
-function RoleSelect({ value, onChange }: { value: Family | null; onChange: (f: Family | null) => void }) {
-  const { lists } = useLifecycle()
-  const newCount = (f: Family | null) => lists.newMatches.filter((j) => !f || j.family === f).length
-  const present = new Set([...lists.newMatches, ...lists.older, ...lists.belowCutoff, ...lists.skipped].map((j) => j.family))
+function RoleSelect({ kind, value, onChange }: { kind: Kind; value: Family | null; onChange: (f: Family | null) => void }) {
+  const lists = KINDS[kind].lists(useLifecycle().lists)
+  const newCount = (f: Family | null) => lists.fresh.filter((j) => !f || j.family === f).length
+  const present = new Set([...lists.fresh, ...lists.older, ...lists.below, ...lists.skipped].map((j) => j.family))
   const families = FAMILIES.filter((f) => f === value || present.has(f))
   const label = (v: string | null) => (isFamily(v) ? FAMILY_LABEL[v] : "All roles")
   return (
@@ -254,6 +332,7 @@ function CompactRow({ job, from, family }: { job: Job; from: From; family: Famil
         <p className="text-xs text-muted-foreground">
           Score {job.score} · {ageNote(job)}
         </p>
+        <MoveChip job={job} className="mt-1.5" />
       </div>
       <div className="flex gap-2">
         {!isLockedRepost(job) && (
@@ -271,9 +350,8 @@ function CompactRow({ job, from, family }: { job: Job; from: From; family: Famil
   )
 }
 
-function Skipped({ family }: { family: Family | null }) {
-  const { lists } = useLifecycle()
-  const skipped = lists.skipped.filter((j) => !family || j.family === family)
+function Skipped({ jobs, from, family }: { jobs: Job[]; from: From; family: Family | null }) {
+  const skipped = jobs.filter((j) => !family || j.family === family)
   return (
     <Collapsible
       id="skipped"
@@ -287,7 +365,7 @@ function Skipped({ family }: { family: Family | null }) {
           <li key={j.id} className={cn("group/row flex items-center gap-3 px-5 py-3", clickableRow)}>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-bold">
-                <TitleLink job={j} from="skipped" filter={family} stretched />
+                <TitleLink job={j} from={from} filter={family} stretched />
               </p>
               <p className="truncate text-xs text-muted-foreground">{j.company}</p>
             </div>

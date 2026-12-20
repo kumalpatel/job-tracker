@@ -165,7 +165,7 @@ export function StepBar({
   )
 }
 
-const DECIDING: From[] = ["new", "older", "below"]
+const DECIDING: From[] = ["new", "older", "below", "moving", "moving-older", "moving-below"]
 
 /** "That's all 53": the calm end of a pass through a list. */
 export function DoneState({ stepper }: { stepper: Stepper | null }) {

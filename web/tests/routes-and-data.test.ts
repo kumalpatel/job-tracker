@@ -35,6 +35,18 @@ describe("routes", () => {
     expect(homeOf("interviewing").href).toBe("/applications?stage=interviewing")
     expect(homeOf("skipped").href).toBe("/new#skipped")
   })
+
+  it("has its own links for Worth moving for and its side column", () => {
+    expect(jobHref("abc", "moving", "data")).toBe("/job/abc?from=moving&family=data")
+    expect(jobHref("abc", "moving-skipped", "qa")).toBe("/job/abc?from=moving-skipped&family=qa")
+    expect(fromLink("moving", "data")).toEqual({ label: "Worth moving for · Data", href: "/moving?family=data" })
+    expect(fromLink("moving-older")).toEqual({ label: "Worth moving for · Older", href: "/moving#older" })
+    expect(fromLink("moving-below", "web")).toEqual({ label: "Worth moving for · Below your cutoff · Web", href: "/moving?family=web#below" })
+    expect(fromLink("moving-skipped")).toEqual({ label: "Worth moving for · Skipped", href: "/moving#skipped" })
+    expect(homeOf("new", true)).toEqual({ label: "Worth moving for", href: "/moving" })
+    expect(homeOf("skipped", true).href).toBe("/moving#skipped")
+    expect(homeOf("saved", true).href).toBe("/to-apply")
+  })
 })
 
 describe("safeUrl", () => {

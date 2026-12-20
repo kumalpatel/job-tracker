@@ -179,3 +179,55 @@ describe("About the job paragraphs", () => {
     expect(toParagraphs("   ")).toEqual([])
   })
 })
+
+describe("Worth moving for", () => {
+  const away = (over: Partial<Job> & { id: string }) => job({ moveFor: "Boston, MA", location: "Boston, MA", ...over })
+  const jobs = [
+    job({ id: "near", score: 90 }),
+    job({ id: "near-skipped", status: "skipped", history: [{ status: "skipped", date: TODAY }] }),
+    away({ id: "away-high", score: 88 }),
+    away({ id: "away-data", score: 70, family: "data" }),
+    away({ id: "away-low", score: 40 }),
+    away({ id: "away-older", score: 75, foundOn: "2026-12-12" }),
+    away({ id: "away-hidden", score: 95, foundOn: "2026-11-01" }),
+    away({ id: "away-skipped", status: "skipped", history: [{ status: "skipped", date: TODAY }] }),
+    away({ id: "away-saved", status: "saved", history: [{ status: "saved", date: TODAY }] }),
+  ]
+  const lists = buildLists(jobs, { aging: RULE, cutoff: 60, today: TODAY })
+
+  it("keeps jobs that need a move out of New matches and its side column", () => {
+    expect(lists.newMatches.map((j) => j.id)).toEqual(["near"])
+    expect(lists.older).toEqual([])
+    expect(lists.belowCutoff).toEqual([])
+    expect(lists.skipped.map((j) => j.id)).toEqual(["near-skipped"])
+  })
+
+  it("gives them their own lists, with the same cutoff and aging", () => {
+    expect(lists.moving.map((j) => j.id)).toEqual(["away-high", "away-data"])
+    expect(lists.movingOlder.map((j) => j.id)).toEqual(["away-older"])
+    expect(lists.movingBelow.map((j) => j.id)).toEqual(["away-low"])
+    expect(lists.movingSkipped.map((j) => j.id)).toEqual(["away-skipped"])
+    expect(lists.hidden.map((j) => j.id)).toEqual(["away-hidden"]) // search still finds it
+  })
+
+  it("sends a saved one to To apply like any other", () => {
+    expect(lists.toApply.map((j) => j.id)).toEqual(["away-saved"])
+  })
+
+  it("steps through its lists, with the Role filter", () => {
+    expect(listFor("moving", lists).map((j) => j.id)).toEqual(["away-high", "away-data"])
+    expect(listFor("moving", lists, "data").map((j) => j.id)).toEqual(["away-data"])
+    expect(listFor("moving-older", lists).map((j) => j.id)).toEqual(["away-older"])
+    expect(listFor("moving-below", lists).map((j) => j.id)).toEqual(["away-low"])
+    expect(listFor("moving-skipped", lists).map((j) => j.id)).toEqual(["away-skipped"])
+    expect(statusesOf("moving")).toEqual(["new"])
+    expect(statusesOf("moving-skipped")).toEqual(["skipped"])
+  })
+
+  it("names its list in what an action says", () => {
+    expect(wording("skipped", "new", true)).toEqual({ headline: "Skipped", where: "hidden from Worth moving for" })
+    expect(wording("new", "saved", true)).toEqual({ headline: "Moved back", where: "now in Worth moving for" })
+    expect(wording("saved", "new", true)).toEqual({ headline: "Saved", where: "moved to To apply" })
+    expect(wording("new", "skipped")).toEqual({ headline: "Moved back", where: "now in New matches" })
+  })
+})

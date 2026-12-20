@@ -236,7 +236,7 @@ describe("writing", () => {
 })
 
 describe("filters and sources", () => {
-  const defaults = { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true, casa_grande_maricopa: true }, remote: true }
+  const defaults = { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true, casa_grande_maricopa: true }, remote: true, worthMoving: true }
   const stored = (key: string) => {
     const c = new DatabaseSync(fx.file)
     const r = c.prepare("SELECT value FROM app_settings WHERE key = ?").get(key) as { value: string } | undefined
@@ -245,9 +245,14 @@ describe("filters and sources", () => {
   }
 
   it("saves the filters in the shape Python reads, and reads them back", async () => {
-    const f = { maxRequiredYears: 3, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false }
+    const f = { maxRequiredYears: 3, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false, worthMoving: false }
     expect(await actions.saveFilters({ filters: f })).toEqual({ ok: true })
-    expect(stored("filters")).toEqual({ max_required_years: 3, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true }, remote: false })
+    expect(stored("filters")).toEqual({
+      max_required_years: 3,
+      places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: true },
+      remote: false,
+      worth_moving: false,
+    })
     expect((await data.getSettings()).filters).toEqual(f)
     expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
   })
@@ -260,18 +265,24 @@ describe("filters and sources", () => {
       { ...defaults, maxRequiredYears: -1 },
       { ...defaults, maxRequiredYears: "3" },
       { ...defaults, remote: "yes" },
+      { ...defaults, worthMoving: "yes" },
       { ...defaults, places: { phoenix_metro: "yes" } },
       { ...defaults, places: { phoenix_metro: true, tucson: true, prescott: true, mars: true } },
     ]
     for (const filters of bad) expect((await actions.saveFilters({ filters } as never)).ok).toBe(false)
   })
 
-  it("saves a change from a page loaded before Casa Grande & Maricopa, keeping that place as stored", async () => {
-    const off = { ...defaults, places: { ...defaults.places, casa_grande_maricopa: false } }
+  it("saves a change from a page loaded before Casa Grande & Maricopa and Worth moving for, keeping those as stored", async () => {
+    const off = { ...defaults, places: { ...defaults.places, casa_grande_maricopa: false }, worthMoving: false }
     expect((await actions.saveFilters({ filters: off })).ok).toBe(true)
-    const oldTab = { ...defaults, remote: false, places: { phoenix_metro: true, tucson: false, prescott: true } }
+    const oldTab = { maxRequiredYears: null, remote: false, places: { phoenix_metro: true, tucson: false, prescott: true } }
     expect((await actions.saveFilters({ filters: oldTab } as never)).ok).toBe(true)
-    expect(stored("filters")).toEqual({ max_required_years: null, places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: false }, remote: false })
+    expect(stored("filters")).toEqual({
+      max_required_years: null,
+      places: { phoenix_metro: true, tucson: false, prescott: true, casa_grande_maricopa: false },
+      remote: false,
+      worth_moving: false,
+    })
     expect((await actions.saveFilters({ filters: defaults })).ok).toBe(true)
   })
 

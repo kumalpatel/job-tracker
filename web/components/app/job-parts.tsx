@@ -1,14 +1,14 @@
 "use client"
 
 /** The pieces a job is shown with in lists: meta line, title link, chips, rows and actions. */
-import { AlertTriangle, Bookmark, Check, EllipsisVertical, ExternalLink, History, Undo2, X } from "lucide-react"
+import { AlertTriangle, Bookmark, Check, EllipsisVertical, ExternalLink, History, MapPin, Undo2, X } from "lucide-react"
 import Link from "next/link"
 import { useRef } from "react"
 
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { safeUrl, salaryText } from "@/lib/format"
-import { dateOf, isLockedRepost, repostLabel, type From, type ListFilter } from "@/lib/lifecycle"
+import { dateOf, isLockedRepost, placeOf, repostLabel, type From, type ListFilter } from "@/lib/lifecycle"
 import { jobHref } from "@/lib/routes"
 import type { Family, Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -75,6 +75,20 @@ export function RepostChip({ job }: { job: Pick<Job, "repostOf"> }) {
   )
 }
 
+/**
+ * "Move to Boston, MA": on a Worth moving for job, where you'd move to. One wording for every case
+ * (on-site, hybrid, tied to an office, remote only in another state). Stays on after it's saved.
+ */
+export function MoveChip({ job, className }: { job: Pick<Job, "moveFor">; className?: string }) {
+  if (!job.moveFor) return null
+  return (
+    <span className={cn(chip, "max-w-full min-w-0 shrink gap-1 bg-muted text-foreground", className)} title={`Move to ${job.moveFor}`}>
+      <MapPin className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="truncate">Move to {job.moveFor}</span>
+    </span>
+  )
+}
+
 /** The first red flag in its actual words, with a count of the rest. */
 export function FlagNote({ job, className }: { job: Pick<Job, "flags">; className?: string }) {
   const flags = job.flags.filter((f) => f !== "No salary listed")
@@ -111,6 +125,7 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
           <Meta job={job} />
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <span className="text-xs text-muted-foreground">{ageNote(job)}</span>
+            <MoveChip job={job} />
             <RepostChip job={job} />
             {/* Above the row link, so its tooltip (every flag) still shows on hover. */}
             <FlagNote job={job} className={aboveRowLink} />
@@ -254,7 +269,8 @@ export function ToApplyRow({ job, from }: { job: Job; from: From }) {
 }
 
 /**
- * The ⋯ menu on a saved or skipped row: "Move back to New matches", plus "Not interested · skip it"
+ * The ⋯ menu on a saved or skipped row: "Move back to New matches" (or Worth moving for, for a job
+ * that needs a move), plus "Not interested · skip it"
  * on a saved job. Focus moves to the next row after the job leaves the list.
  */
 export function MoveBackMenu({ job, notInterested, className }: { job: Job; notInterested?: boolean; className?: string }) {
@@ -274,7 +290,7 @@ export function MoveBackMenu({ job, notInterested, className }: { job: Job; notI
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={() => (keepFocusAfter(row()), moveTo(job.id, "new"))}>
             <Undo2 aria-hidden />
-            Move back to New matches
+            Move back to {placeOf("new", !!job.moveFor)}
           </DropdownMenuItem>
           {notInterested && (
             <DropdownMenuItem onClick={() => (keepFocusAfter(row()), skip(job.id))}>
