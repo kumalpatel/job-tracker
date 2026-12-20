@@ -1,0 +1,332 @@
+import "server-only"
+
+/**
+ * The job page's Tailor button: starting `python -m tailor --job <id>` in the background, reading
+ * where it is, and reading a job's tailored resume folder.
+ *
+ * Python owns "one tailor run at a time": the run holds data/tailor.lock and keeps
+ * data/tailor-progress.json up to date (tailor/progress.py), the same way Refresh works with
+ * run_feed.py. A "running" file whose process is gone is a run that crashed. A run this server just
+ * started counts as going before Python has written its file, and an exit that happened before it
+ * could (bad arguments, exit 2; another run holding the lock, exit 5) is read from the process.
+ *
+ * Output goes to data/logs/last-tailor.log (overwritten each time). The run is detached, so it
+ * carries on if the dev server restarts or you leave the page.
+ */
+import { execFileSync, spawn } from "node:child_process"
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs"
+import path from "node:path"
+
+import { db, dbPath, localDay, localTime, utcNow } from "./db"
+import { isAlive, projectDir, uvCommand } from "./run"
+import { parseQuestions, MISSING_ORDER, type MissingStatus, type Tailored, type TailoredResume, type TailorFailure, type TailorPlan, type TailorRunState } from "./tailor-shared"
+
+const SENT_STATUSES = ["applied", "interviewing", "offer"]
+
+export const tailorProgressFile = () => path.join(path.dirname(dbPath()), "tailor-progress.json")
+export const tailorLog = () => path.join(path.dirname(dbPath()), "logs", "last-tailor.log")
+export const applicationsRoot = () => path.join(projectDir(), "applications")
+
+type Spawned = { pid: number; at: string; jobId: string; exited: boolean; code: number | null; /** The progress file as it was at the spawn. */ fileStamp: string }
+const holder = globalThis as unknown as { __jobTrackerTailor?: Spawned }
+
+/** A live pid that is really a tailor process (after a reboot, a stale pid may be something else). */
+export function isTailor(pid: unknown): boolean {
+  if (!isAlive(pid)) return false
+  try {
+    const command = execFileSync("/bin/ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 })
+    return /-m tailor\b/.test(command)
+  } catch (e) {
+    return (e as { status?: number }).status !== 1
+  }
+}
+
+const str = (v: unknown) => (typeof v === "string" && v ? v : null)
+const int = (v: unknown) => (typeof v === "number" && Number.isInteger(v) ? v : null)
+const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
+const timeOf = (iso: string | null) => (iso && !Number.isNaN(Date.parse(iso)) ? localTime(iso) : null)
+const idOf = (v: unknown) => {
+  const n = int(v)
+  return n !== null && n > 0 ? String(n) : null
+}
+
+const stampOf = (p: Record<string, unknown> | null) => JSON.stringify([p?.started_at ?? null, p?.updated_at ?? null, p?.state ?? null])
+
+function readJson(file: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(readFileSync(/*turbopackIgnore: true*/ file, "utf8"))
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null
+  } catch {
+    return null
+  }
+}
+
+/** The log's last "tailor: …" line, for an error the progress file doesn't describe. */
+function lastLogLine(): string {
+  try {
+    const lines = readFileSync(/*turbopackIgnore: true*/ tailorLog(), "utf8").split("\n").map((l) => l.trim()).filter(Boolean)
+    return [...lines].reverse().find((l) => l.startsWith("tailor:")) ?? lines.at(-1) ?? ""
+  } catch {
+    return ""
+  }
+}
+
+function failureOf(raw: unknown, exitCode: number | null): TailorFailure | null {
+  if (exitCode === 0) return null
+  const e = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const kind = exitCode === null ? "crashed" : exitCode === 3 ? "fact_check" : exitCode === 4 ? "too_long" : exitCode === 5 ? "busy" : "error"
+  const failures = Array.isArray(e.failures)
+    ? e.failures.flatMap((f) => {
+        const x = f && typeof f === "object" ? (f as Record<string, unknown>) : null
+        return x ? [{ claimId: str(x.claim_id) ?? "", text: str(x.text) ?? "", problem: str(x.problem) ?? "" }] : []
+      })
+    : []
+  let message = str(e.message) ?? ""
+  if (kind === "error") {
+    // The first line is the one that says what went wrong; the rest is in the log.
+    message = message.split("\n")[0] || lastLogLine().replace(/^tailor:\s*(error:\s*)?/, "")
+  }
+  return { kind, message, failures, questions: strings(e.questions), dropped: strings(e.dropped) }
+}
+
+/** Where tailoring stands: a run going (with its step), or how the last one ended. */
+export function readTailorState(): TailorRunState {
+  const p = readJson(tailorProgressFile())
+  const startedAt = str(p?.started_at)
+  // A live `python -m tailor` is running however long it has taken (it holds the lock, so it
+  // would turn a new start away anyway); a dead or reused pid is a crash.
+  if (p?.state === "running" && startedAt && isTailor(p.pid)) {
+    const step = int(p.step) ?? 0
+    return {
+      running: true,
+      jobId: idOf(p.job_id),
+      company: str(p.company),
+      title: str(p.title),
+      step: Math.max(0, Math.min(6, step)),
+      rewrite: int(p.rewrite),
+      startedAt: startedAt!,
+      startedTime: timeOf(startedAt) ?? "",
+    }
+  }
+  const spawned = holder.__jobTrackerTailor
+  const spawnedNewer = !!spawned && (!startedAt || Date.parse(startedAt) < Date.parse(spawned.at))
+  if (spawned && spawnedNewer && !spawned.exited && isAlive(spawned.pid)) {
+    return { running: true, jobId: spawned.jobId, company: null, title: null, step: 0, rewrite: null, startedAt: spawned.at, startedTime: timeOf(spawned.at) ?? "" }
+  }
+  // It ended before Python wrote its file (exit 2, or 5: another run held the lock). Only while
+  // the file is as it was at the spawn: if another run has written it since (the one that held
+  // the lock), that run's outcome is the news.
+  if (spawned && spawnedNewer && spawned.exited && stampOf(p) === spawned.fileStamp) {
+    const job = spawned.jobId ? jobName(spawned.jobId) : null
+    return {
+      running: false,
+      last: {
+        jobId: spawned.jobId,
+        company: job?.company ?? null,
+        title: job?.title ?? null,
+        startedAt: spawned.at,
+        finishedTime: null,
+        exitCode: spawned.code,
+        failure: spawned.code === 0 ? null : failureOf({ message: lastLogLine() }, spawned.code),
+      },
+    }
+  }
+  if (!p || !startedAt) return { running: false, last: null }
+  const crashed = p.state === "running"
+  const exitCode = crashed ? null : int(p.exit_code)
+  return {
+    running: false,
+    last: {
+      jobId: idOf(p.job_id),
+      company: str(p.company),
+      title: str(p.title),
+      startedAt,
+      finishedTime: crashed ? null : timeOf(str(p.finished_at)),
+      exitCode,
+      failure: failureOf(p.error, exitCode),
+    },
+  }
+}
+
+function jobName(id: string): { company: string; title: string } | null {
+  try {
+    return (db().prepare("SELECT company, title FROM jobs WHERE id = ?").get(Number(id)) as { company: string; title: string } | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
+export type StartTailorResult = { ok: true; state: TailorRunState } | { ok: false; busy: true; state: TailorRunState } | { ok: false; busy: false; error: string }
+
+let starting: Promise<StartTailorResult> | null = null
+
+/** Start `python -m tailor --job <id>` in the background, unless a tailor run is already going. */
+export function startTailor(jobId: string): Promise<StartTailorResult> {
+  if (starting) return starting.then((r) => (r.ok ? { ok: false, busy: true, state: readTailorState() } : r))
+  starting = spawnTailor(jobId).finally(() => {
+    starting = null
+  })
+  return starting
+}
+
+async function spawnTailor(jobId: string): Promise<StartTailorResult> {
+  const before = readTailorState()
+  if (before.running) return { ok: false, busy: true, state: before }
+  const fileStamp = stampOf(readJson(tailorProgressFile()))
+  const project = projectDir()
+  const log = tailorLog()
+  let out: number
+  try {
+    mkdirSync(/*turbopackIgnore: true*/ path.dirname(log), { recursive: true })
+    out = openSync(/*turbopackIgnore: true*/ log, "w")
+  } catch (e) {
+    return { ok: false, busy: false, error: `couldn't write ${path.relative(project, log)}: ${(e as Error).message}` }
+  }
+  try {
+    const child = spawn(/*turbopackIgnore: true*/ uvCommand(), ["run", "--project", project, "python", "-m", "tailor", "--job", jobId, "--db", dbPath()], {
+      cwd: project,
+      detached: true,
+      stdio: ["ignore", out, out],
+      env: process.env,
+    })
+    const started = await new Promise<{ ok: true } | { ok: false; error: string }>((resolve) => {
+      child.once("spawn", () => resolve({ ok: true }))
+      child.once("error", (e: NodeJS.ErrnoException) =>
+        resolve({ ok: false, error: e.code === "ENOENT" ? `couldn't find ${uvCommand()} (set JOB_TRACKER_UV to its full path)` : e.message }),
+      )
+    })
+    if (!started.ok || child.pid === undefined) return { ok: false, busy: false, error: started.ok ? "tailoring didn't start" : started.error }
+    const record: Spawned = { pid: child.pid, at: utcNow(), jobId, exited: false, code: null, fileStamp }
+    holder.__jobTrackerTailor = record
+    child.once("exit", (code) => {
+      record.exited = true
+      record.code = code
+    })
+    child.unref()
+    return { ok: true, state: readTailorState() }
+  } finally {
+    closeSync(out)
+  }
+}
+
+/* ---------------- a job's tailored resume ---------------- */
+
+type Row = { id: number; folder: string; created_at: string; updated_at: string; needs_answers: number; sent_at: string | null }
+
+/** When the job was first applied (or later); "" if it is but the history doesn't say; null if never. Mirrors output.applied_at. */
+function appliedAt(jobId: number): string | null {
+  const conn = db()
+  const row = conn
+    .prepare("SELECT MIN(changed_at) AS at FROM status_history WHERE job_id = ? AND status IN ('applied', 'interviewing', 'offer')")
+    .get(jobId) as { at: string | null } | undefined
+  if (row?.at) return row.at
+  const s = conn.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as { status: string } | undefined
+  return s && SENT_STATUSES.includes(s.status) ? "" : null
+}
+
+/**
+ * A folder as tailor stores it (relative to the project, or absolute), resolved, but only if it's
+ * directly inside applications/. Anything else is never read or served.
+ */
+export function folderPath(stored: string): string | null {
+  const root = applicationsRoot()
+  const full = path.resolve(root, "..", stored)
+  if (path.dirname(full) !== root) return null
+  try {
+    // Symlinks could point anywhere: the real path must still be inside the real root.
+    const real = realpathSync(/*turbopackIgnore: true*/ full)
+    return path.dirname(real) === realpathSync(/*turbopackIgnore: true*/ root) ? real : null
+  } catch {
+    return full // missing on disk: callers check existsSync
+  }
+}
+
+const isMissingStatus = (v: unknown): v is MissingStatus => typeof v === "string" && (MISSING_ORDER as string[]).includes(v)
+
+function readResume(row: Row, sent: boolean): TailoredResume {
+  const dir = folderPath(row.folder)
+  const present = !!dir && existsSync(/*turbopackIgnore: true*/ path.join(dir, "resume.pdf"))
+  let keywords: TailoredResume["keywords"] = null
+  let questions: TailoredResume["questions"] = []
+  if (dir && present) {
+    const km = readJson(path.join(dir, "keyword_match.json"))
+    const score = (v: unknown) => {
+      const s = (v as { score?: unknown } | null)?.score
+      return typeof s === "number" ? Math.round(s) : null
+    }
+    const base = score(km?.base)
+    const tailored = score(km?.tailored)
+    if (km && base !== null && tailored !== null) {
+      const missing = Array.isArray(km.still_missing)
+        ? km.still_missing.flatMap((m) => {
+            const x = m as { term?: unknown; status?: unknown } | null
+            return x && typeof x.term === "string" && isMissingStatus(x.status) ? [{ term: x.term, status: x.status }] : []
+          })
+        : []
+      keywords = { base, tailored, gained: strings(km.gained), missing }
+    }
+    try {
+      questions = parseQuestions(readFileSync(/*turbopackIgnore: true*/ path.join(dir, "questions.md"), "utf8"))
+    } catch {
+      questions = []
+    }
+  }
+  return {
+    id: row.id,
+    folder: path.basename(row.folder),
+    madeOn: localDay(row.updated_at),
+    madeTime: localTime(row.updated_at),
+    present,
+    sent,
+    needsAnswers: row.needs_answers === 1,
+    keywords,
+    questions,
+  }
+}
+
+/**
+ * Which folders are "what I sent" and what tailoring again would do, worked out the same way
+ * tailor/output.py choose_folder does before it writes anything. Pure, so it's tested on its own.
+ */
+export function planFor(rows: Pick<Row, "created_at" | "sent_at">[], applied: string | null): { sent: boolean[]; plan: TailorPlan } {
+  const anySent = rows.some((r) => r.sent_at !== null)
+  const sent = rows.map((r) => r.sent_at !== null || (applied !== null && (applied ? r.created_at <= applied : !anySent)))
+  const unsent = sent.some((s) => !s)
+  if (applied === null) {
+    // Not applied now, but a folder may still be sent (applied, tailored again, then the status undone).
+    if (unsent) return { sent, plan: { kind: "replace" } }
+    return { sent, plan: rows.length ? { kind: "new-copy", appliedOn: null } : { kind: "first" } }
+  }
+  if (unsent) return { sent, plan: { kind: "replace-copy" } }
+  return { sent, plan: { kind: "new-copy", appliedOn: applied ? localDay(applied) : null } }
+}
+
+/** The job's newest tailored resume (and the one you sent, if a newer copy exists), and what tailoring again does. */
+export function readTailored(jobId: string): Tailored {
+  const id = Number(jobId)
+  const all = db()
+    .prepare("SELECT id, folder, created_at, updated_at, needs_answers, sent_at FROM applications WHERE job_id = ? ORDER BY updated_at DESC, id DESC")
+    .all(id) as Row[]
+  // Only folders directly inside applications/ (tailor replaces nothing else, and the app reads nothing else).
+  const rows = all.filter((r) => folderPath(r.folder) !== null)
+  const { sent, plan } = planFor(rows, appliedAt(id))
+  if (rows.length === 0) return { latest: null, sent: null, plan }
+  const latest = readResume(rows[0], sent[0])
+  const sentIndex = latest.sent ? -1 : sent.indexOf(true)
+  return { latest, sent: sentIndex >= 0 ? readResume(rows[sentIndex], true) : null, plan }
+}
+
+/** The resume.pdf of an applications row, or null if it isn't one this app may serve. */
+export function resumePdfPath(applicationId: number): string | null {
+  const row = db().prepare("SELECT folder FROM applications WHERE id = ?").get(applicationId) as { folder: string } | undefined
+  if (!row) return null
+  const dir = folderPath(row.folder)
+  if (!dir) return null
+  const pdf = path.join(dir, "resume.pdf")
+  try {
+    const real = realpathSync(/*turbopackIgnore: true*/ pdf)
+    return path.dirname(real) === dir ? real : null
+  } catch {
+    return null
+  }
+}

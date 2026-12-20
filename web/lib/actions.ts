@@ -11,13 +11,16 @@
 import type { DatabaseSync } from "node:sqlite"
 
 import { updateTag } from "next/cache"
+import { headers } from "next/headers"
 
 import { JOBS_TAG } from "./data"
-import { bumpWriteCounter, inTransaction, localDay, utcNow } from "./db"
+import { bumpWriteCounter, inTransaction, jobExists, localDay, utcNow } from "./db"
 import { isSourceKey, parseSources, SOURCE_KEYS } from "./filters"
 import { storeFilters, storeLists } from "./settings-store"
 import { awaitsAnswer, isJobId, isStatus } from "./lifecycle"
 import { startRun } from "./run"
+import { onThisComputer } from "./same-origin"
+import { startTailor, type StartTailorResult } from "./tailor"
 import { readSchedule, setSchedule } from "./schedule"
 import type { AgingRule, Filters, RunState, Schedule, SourceKey, Status } from "./types"
 
@@ -267,4 +270,21 @@ export async function setDailyRun(on: unknown): Promise<DailyRunResult> {
   const result = await setSchedule(on)
   if (!result.ok) console.error("[actions] daily run:", result.error)
   return result // not cached, and the page applies it itself: no need to expire anything
+}
+
+/* ---------------- Tailor (the job page) ---------------- */
+
+/** Start `python -m tailor --job <id>` in the background, unless a tailor run is already going (then says so). */
+export async function startTailoring(jobId: unknown): Promise<StartTailorResult> {
+  // It starts a Claude run on your plan: only from the dashboard on this computer (not a page
+  // whose name points at 127.0.0.1, which Next's own Origin check lets through).
+  if (!onThisComputer(await headers())) return { ok: false, busy: false, error: "not from this app" }
+  if (!isJobId(jobId)) return { ok: false, busy: false, error: "that isn't a job" }
+  try {
+    if (!jobExists(jobId)) return { ok: false, busy: false, error: "this job isn't in the database" }
+    return await startTailor(jobId)
+  } catch (e) {
+    console.error("[actions] tailoring didn't start:", e)
+    return { ok: false, busy: false, error: "tailoring didn't start" }
+  }
 }

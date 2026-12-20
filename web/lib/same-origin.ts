@@ -34,3 +34,22 @@ export async function jsonBody(req: Request): Promise<unknown | null> {
     return null
   }
 }
+
+/**
+ * Is this a read or start the dashboard itself (or Kumal typing the address) made? For the tailor
+ * routes and action, which carry personal data or start a Claude run: the Host must be this
+ * computer (so a site whose name points at 127.0.0.1 is refused), and another site's embed or
+ * fetch (Sec-Fetch-Site cross-site or same-site) is refused. A request with no Sec-Fetch-Site
+ * (an older browser, curl) is allowed: the host check still applies.
+ */
+export function onThisComputer(headers: Headers): boolean {
+  const site = headers.get("sec-fetch-site")
+  if (site !== null && site !== "same-origin" && site !== "none") return false
+  let hostname = ""
+  try {
+    hostname = new URL(`http://${headers.get("host") ?? ""}`).hostname
+  } catch {
+    return false
+  }
+  return LOOPBACK.has(hostname)
+}
