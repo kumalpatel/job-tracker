@@ -68,7 +68,7 @@ export function TitleLink({
 export function RepostChip({ job }: { job: Pick<Job, "repostOf"> }) {
   if (!job.repostOf) return null
   return (
-    <span className={cn(chip, "gap-1 bg-warning/15 text-warning")}>
+    <span className={cn(chip, "gap-1 bg-warning/10 text-warning")}>
       <History className="size-3.5" aria-hidden />
       {repostLabel(job.repostOf)}
     </span>
