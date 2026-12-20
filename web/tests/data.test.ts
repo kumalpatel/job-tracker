@@ -211,6 +211,28 @@ describe("writing", () => {
     expect(await data.getSettings()).toMatchObject({ aging: { olderAfterDays: 5, hideAfterDays: 6 }, cutoff: 100 })
     expect((await actions.saveSettings({ aging: { olderAfterDays: 3, hideAfterDays: 14 }, cutoff: 60 })).ok).toBe(true)
   })
+
+  it("saves the aging rule and cutoff sent as a beacon as the page unloads, only from this app", async () => {
+    const { POST } = await import("@/app/api/settings/lists/route")
+    const send = (body: string, headers: Record<string, string>) =>
+      POST(new Request("http://localhost:3000/api/settings/lists", { method: "POST", body, headers: { host: "127.0.0.1:3000", ...headers } }))
+    const change = JSON.stringify({ aging: { olderAfterDays: 4, hideAfterDays: 21 }, cutoff: 45 })
+    expect((await send(change, { origin: "https://evil.example" })).status).toBe(403)
+    expect((await send(change, {})).status).toBe(403)
+    expect((await send(change, { origin: "http://127.0.0.1:3000", "sec-fetch-site": "cross-site" })).status).toBe(403)
+    expect((await send(change, { origin: "http://evil.example:3000", host: "evil.example:3000" })).status).toBe(403) // rebinding
+    expect(await data.getSettings()).toMatchObject({ aging: { olderAfterDays: 3, hideAfterDays: 14 }, cutoff: 60 })
+    expect((await send("not json", { origin: "http://127.0.0.1:3000" })).status).toBe(400)
+    expect((await send(JSON.stringify({ cutoff: "high" }), { origin: "http://127.0.0.1:3000" })).status).toBe(400)
+    expect((await send("[1,2]", { origin: "http://127.0.0.1:3000" })).status).toBe(400)
+    expect((await send(JSON.stringify({ aging: { olderAfterDays: 4 } }), { origin: "http://127.0.0.1:3000" })).status).toBe(400)
+    expect((await send(change, { origin: "http://127.0.0.1:3000", "sec-fetch-site": "same-origin" })).status).toBe(200)
+    expect(await data.getSettings()).toMatchObject({ aging: { olderAfterDays: 4, hideAfterDays: 21 }, cutoff: 45 })
+    // Kept sane, like the action.
+    expect((await send(JSON.stringify({ cutoff: 140 }), { origin: "http://127.0.0.1:3000" })).status).toBe(200)
+    expect((await data.getSettings()).cutoff).toBe(100)
+    expect((await actions.saveSettings({ aging: { olderAfterDays: 3, hideAfterDays: 14 }, cutoff: 60 })).ok).toBe(true)
+  })
 })
 
 describe("filters and sources", () => {

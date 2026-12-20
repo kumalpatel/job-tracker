@@ -25,7 +25,8 @@ import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { Toggle } from "@/components/ui/toggle"
 import type { WriteResult } from "@/lib/actions"
-import { PLACE_KEYS, PLACE_LABEL, sameFilters, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
+import { isFiltersInput, PLACE_KEYS, withPlacesFrom, PLACE_LABEL, sameFilters, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
+import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
 import type { Filters, Resume, SourceInfo, SourceKey } from "@/lib/types"
@@ -86,7 +87,7 @@ export function SettingsPage({
         </div>
         <div className="flex flex-col gap-6 md:gap-8">
           <Untouched />
-          <Card id="sources" title="Where jobs come from" note="The daily check reads these job boards.">
+          <Card id="sources" title="Where jobs come from" note="Each check reads these job boards.">
             <SourcesList initial={sources} save={writes?.saveSource} />
           </Card>
         </div>
@@ -333,7 +334,8 @@ function FiltersForm({
       clearTimeout(timer.current)
       timer.current = null
       const body = JSON.stringify({ filters: latest.current })
-      if (!navigator.sendBeacon?.("/api/settings/filters", new Blob([body], { type: "text/plain" }))) flushRef.current()
+      if (navigator.sendBeacon?.("/api/settings/filters", new Blob([body], { type: "text/plain" }))) rememberUnsent("filters", latest.current)
+      else flushRef.current()
     }
     window.addEventListener("pagehide", onHide)
     return () => {
@@ -343,6 +345,7 @@ function FiltersForm({
   }, [save])
 
   const change = (patch: Partial<Filters>) => {
+    forgetUnsent("filters") // a change remembered from an earlier unload is older than this one
     const next = { ...filters, ...patch, places: { ...filters.places, ...patch.places } }
     setFilters(next)
     if (before === null || (!rescoring && !waiting && !pending && !saving)) setBefore(passing)
@@ -351,6 +354,21 @@ function FiltersForm({
     if (timer.current) clearTimeout(timer.current)
     timer.current = setTimeout(flush, FILTERS_DEBOUNCE_MS)
   }
+
+  // The page before this one sent a change as it unloaded, and this one may have rendered first:
+  // show it and save it the normal way (lib/unsent).
+  const changeRef = useRef(change)
+  useEffect(() => {
+    changeRef.current = change
+  })
+  useEffect(() => {
+    const unsent = takeUnsent("filters")
+    if (!save || !isFiltersInput(unsent)) return
+    const full = withPlacesFrom(unsent, initial)
+    if (!sameFilters(full, initial)) changeRef.current(full)
+    // Once, on the first load only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const busy = rescoring || waiting || saving || pending
   const jobs = (n: number) => (n === 1 ? "job passes" : "jobs pass")

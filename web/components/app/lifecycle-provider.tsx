@@ -41,6 +41,7 @@ import {
   type Lists,
 } from "@/lib/lifecycle"
 import type { AgingRule, Job, RunInfo, Status } from "@/lib/types"
+import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 
 type JobState = Pick<Job, "status" | "history" | "closedReason">
 
@@ -214,12 +215,14 @@ export function LifecycleProvider({
   /** Actions whose write failed: the database never had them, so undoing them needs no write. */
   const failedKeys = useRef(new Set<string>())
 
+  // Leaving: a settings change still waiting for its pause is sent now, not dropped. (Strict Mode in
+  // dev runs this straight after mounting too, which matters when a remembered change was just queued.)
+  const flushSettingsRef = useRef<() => void>(() => {})
   useEffect(() => {
     const t = timers.current
-    const s = settingsTimer
     return () => {
       t.forEach(clearTimeout)
-      if (s.current) clearTimeout(s.current)
+      flushSettingsRef.current()
     }
   }, [])
 
@@ -491,32 +494,68 @@ export function LifecycleProvider({
     [markApplied, note, writeOpened, setCheckInId, writes, send],
   )
 
-  /** Sends the settings now, if a change is waiting. */
-  const flushSettings = useCallback(() => {
-    if (!writes || !settingsTimer.current) return
+  /** Takes the settings change waiting for its pause, if there is one: stops the timer and drops
+   * its pending count (whatever sends it next counts itself). */
+  const takeQueuedSettings = useCallback(() => {
+    if (!settingsTimer.current) return false
     clearTimeout(settingsTimer.current)
     settingsTimer.current = null
     const left = (pending.current.get("settings") ?? 1) - 1
     if (left > 0) pending.current.set("settings", left)
     else pending.current.delete("settings")
+    return true
+  }, [])
+
+  /** Sends the settings now, if a change is waiting. */
+  const flushSettings = useCallback(() => {
+    if (!writes || !takeQueuedSettings()) return
     send("settings", () => writes.saveSettings(settingsRef.current), (error) =>
       setToast({ id: nextId.current++, kind: "failed", jobId: "", from: "new", to: "new", headline: "Couldn't save settings", where: error, detail: "Your change shows until you reload", undoable: false }),
     )
-  }, [writes, send])
+  }, [writes, send, takeQueuedSettings])
+  useEffect(() => {
+    flushSettingsRef.current = flushSettings
+  }, [flushSettings])
 
   /** Saves the aging rule and cutoff once they've been still for a moment (a slider fires many times). */
   const queueSettings = useCallback(() => {
     if (!writes) return
+    forgetUnsent("lists") // a change remembered from an earlier unload is older than this one
     if (settingsTimer.current) clearTimeout(settingsTimer.current)
     else pending.current.set("settings", (pending.current.get("settings") ?? 0) + 1)
     settingsTimer.current = setTimeout(flushSettings, SETTINGS_DEBOUNCE_MS)
   }, [writes, flushSettings])
 
-  // Leaving or reloading the page right after a change: send it now rather than lose it.
+  // Reloading or closing the tab right after a change: the page unloads, which cancels a server
+  // action's request, so the change goes as a beacon (app/api/settings/lists) instead.
   useEffect(() => {
-    window.addEventListener("pagehide", flushSettings)
-    return () => window.removeEventListener("pagehide", flushSettings)
-  }, [flushSettings])
+    const onHide = () => {
+      if (!writes || !settingsTimer.current) return
+      const body = JSON.stringify(settingsRef.current)
+      if (!navigator.sendBeacon?.("/api/settings/lists", new Blob([body], { type: "text/plain" }))) return flushSettings()
+      takeQueuedSettings()
+      rememberUnsent("lists", settingsRef.current)
+    }
+    window.addEventListener("pagehide", onHide)
+    return () => window.removeEventListener("pagehide", onHide)
+  }, [writes, flushSettings, takeQueuedSettings])
+
+  // The page before this one sent a change as it unloaded, and this one may have rendered first.
+  useEffect(() => {
+    const unsent = takeUnsent("lists") as { aging?: AgingRule; cutoff?: number } | undefined
+    if (!unsent || !writes) return
+    const { aging: a, cutoff: c } = settingsRef.current
+    const agingOk = unsent.aging && Number.isFinite(unsent.aging.olderAfterDays) && Number.isFinite(unsent.aging.hideAfterDays)
+    const cutoffOk = typeof unsent.cutoff === "number" && Number.isFinite(unsent.cutoff)
+    const next = { aging: agingOk ? clampAging(unsent.aging!, a) : a, cutoff: cutoffOk ? clampCutoff(unsent.cutoff!) : c }
+    if (JSON.stringify(next) === JSON.stringify({ aging: a, cutoff: c })) return // the beacon got there first
+    settingsRef.current = next
+    setAgingState(next.aging)
+    setCutoffState(next.cutoff)
+    queueSettings()
+    // Once, on the first load only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const setAging = useCallback(
     (rule: Partial<AgingRule>) => {
