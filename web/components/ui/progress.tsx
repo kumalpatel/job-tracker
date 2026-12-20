@@ -24,11 +24,6 @@ function Progress({
   )
 }
 
-/** The root without the built-in track, for a custom track (the top bar's 2px line). */
-function ProgressRoot({ className, ...props }: ProgressPrimitive.Root.Props) {
-  return <ProgressPrimitive.Root data-slot="progress" className={className} {...props} />
-}
-
 function ProgressTrack({ className, ...props }: ProgressPrimitive.Track.Props) {
   return (
     <ProgressPrimitive.Track
@@ -80,7 +75,6 @@ function ProgressValue({ className, ...props }: ProgressPrimitive.Value.Props) {
 
 export {
   Progress,
-  ProgressRoot,
   ProgressTrack,
   ProgressIndicator,
   ProgressLabel,

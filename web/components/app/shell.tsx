@@ -13,7 +13,6 @@ import { ThemeToggle } from "@/components/theme-toggle"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { ProgressIndicator, ProgressRoot, ProgressTrack } from "@/components/ui/progress"
 import { homeOf, isCurrentPage, ROUTES } from "@/lib/routes"
 import { cn } from "@/lib/utils"
 
@@ -23,7 +22,7 @@ import { useLifecycle } from "./lifecycle-provider"
 import { useRun, useRunProgress } from "./run-provider"
 import { SearchProvider, useSearch } from "./search"
 import { StepMemoryProvider } from "./step-memory"
-import { focusRing, press, runBarFill, shell } from "./styles"
+import { focusRing, press, shell } from "./styles"
 
 export const NAV: { href: string; label: string; short: string; icon: LucideIcon }[] = [
   { href: ROUTES.home, label: "Home", short: "Home", icon: House },
@@ -107,7 +106,6 @@ function TopBar() {
           <ThemeToggle />
         </div>
       </div>
-      <RunBar />
     </header>
   )
 }
@@ -168,25 +166,6 @@ function RefreshButton() {
         {busy ? "Refreshing. The lists update when it's done." : ""}
       </span>
     </>
-  )
-}
-
-/**
- * A thin bar along the bottom of the top bar while a run is going: how many boards are done, or a
- * slow pulse. The fill glides to each new count over one poll, so it fills steadily instead of
- * jumping every 2s. Counting and pulsing are separate fills (keyed), so switching between them never
- * slides the bar backwards.
- */
-function RunBar() {
-  const { running } = useRun()
-  const { percent, progressText } = useRunProgress()
-  if (!running) return null
-  return (
-    <ProgressRoot value={percent} aria-label={progressText ?? "Refreshing"} className="absolute inset-x-0 -bottom-px">
-      <ProgressTrack className="h-0.5 rounded-none bg-transparent">
-        <ProgressIndicator key={percent === null ? "pulse" : "count"} className={runBarFill} />
-      </ProgressTrack>
-    </ProgressRoot>
   )
 }
 
