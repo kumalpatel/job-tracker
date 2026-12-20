@@ -83,6 +83,10 @@ Add `-v` / `--verbose` to any command for debug logging, including the scoring m
 
 ## Tailoring a resume for one job
 
+**From the dashboard:** open a job and use **Tailor resume** in its Tailored resume section. It runs the command below in the background (about 2 minutes), shows which of the 6 steps it's on, and keeps going if you leave the page; a toast says when it's done. Then the section shows the PDF (it opens in a new tab), the keyword match base vs tailored, and the questions from `questions.md`; a **Needs answers** chip at the top of the page marks a job whose resume has questions. Before you tailor again it says whether that replaces the current resume or, because you already applied, makes a new copy and leaves the one you sent alone. Only one tailor run goes at a time (it can run alongside a Refresh), and there's no Stop button.
+
+**From the terminal:**
+
 ```bash
 uv run python -m tailor --job 10765                 # a job id from the feed
 uv run python -m tailor --job https://…/jobs/123    # a posting URL (linked to the job if the URL is in the feed)
@@ -98,7 +102,7 @@ Phase 1 of [TAILORING_SPEC.md](TAILORING_SPEC.md): the resume only, no cover let
 
 Each job gets `applications/<date>-<company>-<role>/` (kept out of Git): `resume.yaml` (the picks file), `resume.pdf`, `match.json` (each requirement → evidence or gap, and what the fact check caught), `keyword_match.json` (base vs tailored) and `questions.md` when needed. The folder is linked to the job's record (the `applications` table). Tailoring the same job again replaces its folder, until you mark the job applied: from then on that folder is what you sent and is never touched, and tailoring makes a new one.
 
-Exit codes: 0 done, 1 error, 2 bad arguments, 3 the fact check still failed after 2 rewrites, 4 won't fit on one page. The LaTeX for each build is in `~/Projects/resume/build/tailor-<folder>/`.
+Exit codes: 0 done, 1 error, 2 bad arguments, 3 the fact check still failed after 2 rewrites, 4 won't fit on one page, 5 another tailor run is already going. A run holds `data/tailor.lock` the whole time and keeps `data/tailor-progress.json` up to date (the step, and how it ended with what the fact check caught or what was dropped), which is how the dashboard follows it, whoever started it. The LaTeX for each build is in `~/Projects/resume/build/tailor-<folder>/`.
 
 ## Adding companies
 
@@ -128,6 +132,7 @@ All in `data/logs/`:
 | `last-refresh.log` | The last check started from Refresh. Overwritten each time. |
 | `last-rescore.log` | The last re-score started by a Settings change. Overwritten each time. |
 | `daily.log` | Every 7:00 AM daily check, appended. |
+| `last-tailor.log` | The last tailor run started from a job page. Overwritten each time. |
 
 Each check ends with a table per source: found, after dedupe, after filters and new. Each check is also recorded in the database (`runs`, `run_sources`), which is where Settings gets "Last checked…" and each source's status.
 
