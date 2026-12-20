@@ -227,3 +227,26 @@ def test_cli_sigterm_handler_is_restored(tmp_path, companies_file):
     before = signal.getsignal(signal.SIGTERM)
     cli.main(["--db", str(tmp_path / "s.db"), "--companies", str(companies_file)], fetcher_factory=fixture_fetcher, indeed_fn=None)
     assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_run_reports_progress_and_run_id(conn):
+    seen: list[tuple] = []
+    ids: list[int] = []
+    summary = run_feed(conn, FakeFetcher({"jobs": []}), progress=lambda *a: seen.append(a), on_run_id=ids.append)
+    assert ids == [summary.run_id]
+    boards = [s for s in seen if s[0] == "boards"]
+    assert boards and boards[0][1] == 0 and all(s[2] == len(boards) for s in boards)
+    assert seen[-1] == ("processing", None, None)
+
+
+def test_cli_run_leaves_a_finished_progress_file(tmp_path, companies_file):
+    from job_tracker import runlock
+
+    dbfile = tmp_path / "p.db"
+    code = cli.main(["--db", str(dbfile), "--companies", str(companies_file), "--resume", str(tmp_path / "none.md")],
+                    fetcher_factory=fixture_fetcher, indeed_fn=None)
+    state = runlock.read_progress(runlock.progress_path(dbfile))
+    assert state["state"] == "finished"
+    assert state["exit_code"] == code
+    assert state["run_id"] == 1
+    assert state["kind"] == "collect"
