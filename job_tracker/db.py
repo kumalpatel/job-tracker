@@ -349,7 +349,7 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 
 
 _SCHEMA_V8 = """
--- One row per tailored resume (TAILORING SPEC.md §4): the job's output folder under applications/,
+-- One row per tailored resume (TAILORING_SPEC.md §4): the job's output folder under applications/,
 -- so the job page can open it. sent_at is set when the job was already applied (or further) the
 -- next time it's tailored: that folder is "what I sent" and is never written again; tailoring
 -- after that makes a new folder. Only jobs in the database get a row (a pasted file doesn't).

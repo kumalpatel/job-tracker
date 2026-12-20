@@ -16,7 +16,7 @@ from .claude import Runner, TailorError, ask
 from .jobinput import Job
 
 FACT_CHECK_REWRITES = 2
-"""TAILORING SPEC.md §4.5: a failure means a rewrite, max 2 tries, then stop and report."""
+"""TAILORING_SPEC.md §4.5: a failure means a rewrite, max 2 tries, then stop and report."""
 
 
 class FactCheckFailed(TailorError):
