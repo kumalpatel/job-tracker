@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { LifecycleProvider, type LifecycleWrites } from "@/components/app/lifecycle-provider"
+import { describeRun, finishedNotice, percentOf, RunProvider } from "@/components/app/run-provider"
 import { Shell } from "@/components/app/shell"
 import { Applications } from "@/components/pages/applications"
 import { Home } from "@/components/pages/home"
@@ -10,15 +11,16 @@ import { NewMatches } from "@/components/pages/new-matches"
 import { SettingsPage } from "@/components/pages/settings"
 import { Styleguide } from "@/components/pages/styleguide"
 import { ToApply } from "@/components/pages/to-apply"
-import type { Job, Resume, RunInfo, Settings, SourceInfo } from "@/lib/types"
+import { formatLongDate } from "@/lib/format"
+import type { Job, Resume, RunInfo, RunState, Settings, SourceInfo } from "@/lib/types"
 
 import { FAKE_JOBS, FAKE_RESUME, FAKE_RUN, FAKE_SETTINGS, FAKE_SOURCES, FAKE_TODAY } from "./fixtures/fake-data"
 
-const nav = vi.hoisted(() => ({ pathname: "/", search: "", push: vi.fn(), replace: vi.fn() }))
+const nav = vi.hoisted(() => ({ pathname: "/", search: "", push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }))
 vi.mock("next/navigation", () => ({
   usePathname: () => nav.pathname,
   useSearchParams: () => new URLSearchParams(nav.search),
-  useRouter: () => ({ push: nav.push, replace: nav.replace, back: vi.fn(), prefetch: vi.fn() }),
+  useRouter: () => ({ push: nav.push, replace: nav.replace, refresh: nav.refresh, back: vi.fn(), prefetch: vi.fn() }),
 }))
 
 let jobs: Job[], settings: Settings, today: string, lastRun: RunInfo, sources: SourceInfo[], resume: Resume
@@ -40,12 +42,14 @@ beforeEach(() => {
   nav.replace.mockReset()
 })
 
-function renderApp(page: React.ReactNode, pathname = "/", search = "", writes?: LifecycleWrites) {
+function renderApp(page: React.ReactNode, pathname = "/", search = "", writes?: LifecycleWrites, list: Job[] = jobs) {
   nav.pathname = pathname
   nav.search = search
   return render(
-    <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} writes={writes}>
-      <Shell>{page}</Shell>
+    <LifecycleProvider jobs={list} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} writes={writes}>
+      <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={list}>
+        <Shell>{page}</Shell>
+      </RunProvider>
     </LifecycleProvider>,
   )
 }
@@ -212,10 +216,201 @@ describe("Settings", () => {
     })
     expect(screen.getAllByText(/Not used yet/)).toHaveLength(2)
     expect(screen.queryByText("Kinds of role")).not.toBeInTheDocument()
-    for (const sw of screen.getAllByRole("switch")) expect(sw).toHaveAttribute("aria-disabled", "true")
+    for (const sw of screen.getAllByRole("switch", { name: /^Check .+ every morning$/ })) expect(sw).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByRole("switch", { name: "Check every morning" })).not.toHaveAttribute("aria-disabled", "true")
     const hide = screen.getByLabelText("Hide after")
     fireEvent.change(hide, { target: { value: "20" } })
     fireEvent.blur(hide)
     await vi.waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ aging: { olderAfterDays: 3, hideAfterDays: 20 } })), { timeout: 2000 })
+  })
+})
+
+describe("Refresh", () => {
+  type Finished = Extract<RunState, { running: false }>
+  const idle: Finished = { running: false, last: null }
+  const going: RunState = { running: true, kind: "collect", startedAt: "2026-12-18T14:02:00+00:00", startedTime: "7:02 AM", stage: "boards", done: 23, total: 79 }
+  const done = (over: Partial<NonNullable<Finished["last"]>> = {}): Finished => ({
+    running: false,
+    last: { kind: "collect", startedAt: going.startedAt, finishedTime: "7:09 AM", exitCode: 0, runId: 5, runStatus: "ok", runError: null, ...over },
+  })
+
+  function setup({ first = idle as RunState, schedule = { on: true, time: "7:00 AM" } } = {}) {
+    let next: RunState = first
+    const read = vi.fn(async () => next)
+    const startRefresh = vi.fn(async () => ({ ok: true as const, state: going }))
+    const setDailyRun = vi.fn(async (on: boolean) => ({ ok: true as const, schedule: { on, time: "7:00 AM" }, warning: null }))
+    const tree = (list: Job[]) => (
+      <LifecycleProvider jobs={list} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+        <RunProvider schedule={schedule} jobs={list} writes={{ startRefresh, setDailyRun }} read={read}>
+          <Shell>
+            <SettingsPage filters={settings.filters} sources={sources} resume={resume} />
+          </Shell>
+        </RunProvider>
+      </LifecycleProvider>
+    )
+    nav.pathname = "/settings"
+    const view = render(tree(jobs))
+    return { read, startRefresh, setDailyRun, rerender: (list: Job[]) => view.rerender(tree(list)), finish: (s: RunState) => (next = s) }
+  }
+  const focus = () => act(() => void window.dispatchEvent(new Event("focus")))
+  const refreshButton = () => screen.getByRole("button", { name: /^Refresh/ })
+
+  it("starts a run, shows its progress, and reports new matches when it's done", async () => {
+    const t = setup()
+    await vi.waitFor(() => expect(t.read).toHaveBeenCalled())
+    fireEvent.click(refreshButton())
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Refreshing" })).toBeInTheDocument())
+    expect(t.startRefresh).toHaveBeenCalledTimes(1)
+    expect((await screen.findAllByText(/Checking boards · 23 of 79/)).length).toBeGreaterThan(0)
+
+    t.finish(done())
+    await focus()
+    await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
+    // The fresh page data brings one new job that lands in New matches.
+    const fresh: Job = { ...structuredClone(jobs.find((j) => j.status === "new" && j.score >= 90 && !j.repostOf)!), id: "999", title: "Brand New Role" }
+    act(() => t.rerender([...jobs, fresh]))
+    const toast = await screen.findByRole("status")
+    await vi.waitFor(() => expect(toast).toHaveTextContent("Refreshed · 1 new match"))
+    expect(within(toast).getByRole("link", { name: "Open New matches" })).toHaveAttribute("href", "/new")
+  })
+
+  it("says a run is already going instead of starting another", async () => {
+    const t = setup({ first: going })
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Refreshing" })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole("button", { name: "Refreshing" }))
+    expect(await screen.findByRole("status")).toHaveTextContent("Already refreshing · started at 7:02 AM")
+    fireEvent.click(screen.getByRole("button", { name: /Checking…/ }))
+    expect(t.startRefresh).not.toHaveBeenCalled()
+  })
+
+  it("says so when the run fails", async () => {
+    const t = setup({ first: going })
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Refreshing" })).toBeInTheDocument())
+    t.finish(done({ exitCode: 1, runStatus: "failed", runError: "interrupted" }))
+    await focus()
+    await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The check didn't finish · the run was stopped before it finished"))
+  })
+
+  it("turns the daily check off and says so", async () => {
+    const t = setup()
+    fireEvent.click(screen.getByRole("switch", { name: "Check every morning" }))
+    await vi.waitFor(() => expect(t.setDailyRun).toHaveBeenCalledWith(false))
+    await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Daily check off · use Refresh to check"))
+    expect(screen.getByText(/Off: nothing checks on its own/)).toBeInTheDocument()
+  })
+
+  it("shows how each source did on the last check", () => {
+    setup()
+    expect(screen.getByText(/2 of 25 boards didn't answer/)).toBeInTheDocument()
+    expect(screen.getByText("Northwind: HTTP 503")).toBeInTheDocument()
+    expect(screen.getByText(/all 61 boards answered/)).toBeInTheDocument()
+    expect(screen.queryByText(/Coming later: checking/)).not.toBeInTheDocument()
+  })
+})
+
+describe("run wording", () => {
+  it("names each stage", () => {
+    const base = { running: true as const, kind: "collect" as const, startedAt: "", startedTime: "", done: null, total: null }
+    expect(describeRun({ ...base, stage: "indeed" })).toBe("Searching Indeed")
+    expect(describeRun({ ...base, stage: "scoring" })).toBe("Scoring matches")
+    expect(describeRun({ ...base, stage: "boards", done: 90, total: 79 })).toBe("Checking boards · 79 of 79")
+    expect(describeRun({ ...base, kind: "score-only", stage: "scoring" })).toBe("Re-scoring your matches")
+    expect(describeRun({ running: false, last: null })).toBeNull()
+    expect(percentOf({ ...base, stage: "boards", done: 20, total: 80 })).toBe(25)
+    expect(percentOf({ ...base, stage: "indeed" })).toBeNull()
+  })
+
+  it("words the end of a run", () => {
+    const last = { kind: "collect" as const, startedAt: "x", finishedTime: "7:09 AM", exitCode: 0, runId: 1, runStatus: "partial" as const, runError: null }
+    expect(finishedNotice(last, 0)).toMatchObject({
+      kind: "refreshed",
+      where: "no new matches",
+      detail: "Some boards didn't answer · see Settings",
+      link: { label: "Open Settings", href: "/settings#sources" },
+    })
+    expect(finishedNotice(last, 0, false).headline).toBe("Check finished")
+    expect(finishedNotice({ ...last, exitCode: null }, null)).toMatchObject({ kind: "failed", where: "the run stopped unexpectedly" })
+    expect(finishedNotice({ ...last, kind: "score-only", runStatus: null }, 3)).toMatchObject({ headline: "Re-scored", link: null })
+  })
+})
+
+describe("Refresh races", () => {
+  it("follows the run that won the start, reloads, and doesn't claim it never started", async () => {
+    const other: RunState = { running: true, kind: "collect", startedAt: "2026-12-18T14:00:00+00:00", startedTime: "7:00 AM", stage: "indeed", done: null, total: null }
+    const spawned: RunState = { running: true, kind: "collect", startedAt: "2026-12-18T14:00:05+00:00", startedTime: "7:00 AM", stage: "starting", done: null, total: null }
+    let next: RunState = { running: false, last: null }
+    const read = vi.fn(async () => next)
+    const startRefresh = vi.fn(async () => ({ ok: true as const, state: spawned }))
+    const setDailyRun = vi.fn()
+    nav.pathname = "/settings"
+    render(
+      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+        <RunProvider schedule={{ on: false, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh, setDailyRun }} read={read}>
+          <Shell>
+            <SettingsPage filters={settings.filters} sources={sources} resume={resume} />
+          </Shell>
+        </RunProvider>
+      </LifecycleProvider>,
+    )
+    await vi.waitFor(() => expect(read).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole("button", { name: /^Refresh/ }))
+    await vi.waitFor(() => expect(startRefresh).toHaveBeenCalled())
+    next = other // the daily run took the lock first; ours exited
+    await act(async () => void window.dispatchEvent(new Event("focus")))
+    await screen.findAllByText(/Searching Indeed/)
+    nav.refresh.mockReset()
+    next = { running: false, last: { kind: "collect", startedAt: other.startedAt, finishedTime: "7:08 AM", exitCode: 0, runId: 6, runStatus: "ok", runError: null } }
+    await act(async () => void window.dispatchEvent(new Event("focus")))
+    await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
+    expect(screen.queryByText(/didn't start/)).not.toBeInTheDocument()
+  })
+})
+
+describe("A run nobody watched", () => {
+  it("is still reported when it started and finished between two reads (the 7am run, tab left open)", async () => {
+    const yesterday = { kind: "collect" as const, startedAt: "2026-12-17T14:00:00+00:00", finishedTime: "7:08 AM", exitCode: 0, runId: 4, runStatus: "ok" as const, runError: null }
+    let next: RunState = { running: false, last: yesterday }
+    const read = vi.fn(async () => next)
+    nav.pathname = "/settings"
+    nav.refresh.mockReset()
+    render(
+      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+        <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={{ startRefresh: vi.fn(), setDailyRun: vi.fn() }} read={read}>
+          <Shell>
+            <SettingsPage filters={settings.filters} sources={sources} resume={resume} />
+          </Shell>
+        </RunProvider>
+      </LifecycleProvider>,
+    )
+    await vi.waitFor(() => expect(read).toHaveBeenCalled())
+    expect(nav.refresh).not.toHaveBeenCalled() // an old finished run on load isn't news
+    next = { running: false, last: { ...yesterday, startedAt: "2026-12-18T14:00:00+00:00", runId: 5 } }
+    await act(async () => void window.dispatchEvent(new Event("focus")))
+    await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
+  })
+})
+
+describe("Home", () => {
+  it("dates the heading without the last-checked time (that sits by Refresh)", () => {
+    renderApp(<Home />)
+    const dateLine = screen.getByText(formatLongDate(today))
+    expect(dateLine.textContent).toBe(formatLongDate(today))
+    expect(dateLine.textContent).not.toMatch(/checked/i)
+  })
+
+  it("links to every application", () => {
+    renderApp(<Home />)
+    const block = screen.getByRole("region", { name: "Where your applications stand" })
+    expect(within(block).getByRole("link", { name: /^See all \d+/ })).toBeInTheDocument()
+    expect(within(block).getByText(/furthest along/)).toBeInTheDocument()
+  })
+
+  it("hides See all and the count note when there are no applications", () => {
+    const none = jobs.filter((j) => j.status === "new" || j.status === "saved" || j.status === "skipped")
+    renderApp(<Home />, "/", "", undefined, none)
+    const block = screen.getByRole("region", { name: "Where your applications stand" })
+    expect(within(block).getByText("No applications yet")).toBeInTheDocument()
+    expect(within(block).queryByRole("link", { name: /See all/ })).toBeNull()
+    expect(within(block).queryByText(/furthest along/)).toBeNull()
   })
 })

@@ -64,8 +64,8 @@ function Card({ job }: { job: Job }) {
           </p>
           <p className="text-sm text-muted-foreground">{salaryText(job.salary)}</p>
         </div>
-        <Score score={job.score} />
-        <MoveBackMenu job={job} notInterested className="-mt-1 -mr-2" />
+        <Score score={job.score} className="self-center" />
+        <MoveBackMenu job={job} notInterested className="-mr-2 self-center" />
       </div>
 
       <p className="text-sm">

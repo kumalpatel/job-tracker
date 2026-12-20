@@ -85,8 +85,8 @@ export function Empty({ icon: Icon, title, children }: { icon: React.ElementType
       <span className="grid size-11 place-items-center rounded-2xl bg-muted text-muted-foreground">
         <Icon className="size-5" aria-hidden />
       </span>
-      <p className="font-bold">{title}</p>
-      {children && <div className="max-w-sm text-sm text-muted-foreground">{children}</div>}
+      <p className="font-bold text-balance">{title}</p>
+      {children && <div className="max-w-sm text-sm text-balance text-muted-foreground">{children}</div>}
     </div>
   )
 }

@@ -9,6 +9,7 @@ import Link from "next/link"
 
 import { MatchRow, ToApplyRow } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
+import { useNextCheck } from "@/components/app/run-provider"
 import { Block, Empty, PageHeader } from "@/components/app/page-parts"
 import { focusRing, shell, STATUS_STYLE, typeScale } from "@/components/app/styles"
 import { Timeline } from "@/components/app/timeline"
@@ -23,13 +24,14 @@ const TOP_APPLICATIONS = 6
 
 export function Home() {
   const L = useLifecycle()
-  const { lists, counts, lastRun } = L
+  const { lists, counts } = L
+  const nextCheck = useNextCheck()
   const nextInterview = lists.applications.find((j) => j.status === "interviewing" && j.next)?.next
   const active = lists.applications
 
   return (
     <main className={cn(shell, "flex flex-1 flex-col gap-6 pt-6 pb-16 md:gap-8 md:pt-10")}>
-      <PageHeader title="Today" className="pb-0 md:pb-0" eyebrow={`${formatLongDate(L.today)} · checked at ${lastRun.time}`}>
+      <PageHeader title="Today" className="pb-0 md:pb-0" eyebrow={formatLongDate(L.today)}>
         {counts.newMatches} new {counts.newMatches === 1 ? "match" : "matches"} to decide on, {counts.saved} to apply to
         {nextInterview ? (
           <>
@@ -58,7 +60,7 @@ export function Home() {
             </ol>
           ) : (
             <Empty icon={Sparkles} title="You're caught up">
-              Every new match has been saved or skipped. The next check runs tomorrow at {lastRun.time}.
+              Every new match has been saved or skipped. {nextCheck}
             </Empty>
           )}
         </Block>
@@ -87,8 +89,8 @@ export function Home() {
       <Block
         id="stand"
         title="Where your applications stand"
-        note={`Your ${Math.min(TOP_APPLICATIONS, active.length)} furthest along, over the last 6 weeks`}
-        more={{ label: `See all ${counts.applications}`, href: ROUTES.applications }}
+        note={counts.applications > 0 ? `Your ${Math.min(TOP_APPLICATIONS, active.length)} furthest along, over the last 6 weeks` : undefined}
+        more={counts.applications > 0 ? { label: `See all ${counts.applications}`, href: ROUTES.applications } : undefined}
       >
         {active.length ? (
           <div className="border-t">

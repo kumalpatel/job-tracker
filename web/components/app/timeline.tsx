@@ -85,22 +85,25 @@ export function TimelineFrame({ children }: { children: React.ReactNode }) {
   }
   return (
     <Ctx.Provider value={{ range, width, today }}>
-      <div className="flex items-end gap-4 border-b px-5 pt-3 md:px-6" aria-hidden>
-        <span className={cn(LABEL_COL, "hidden pb-1.5 text-xs font-bold text-muted-foreground md:block")}>Job and where it stands</span>
-        <span ref={ref} className="relative h-8 w-full md:flex-1">
-          <span className="absolute bottom-1.5 left-0 text-xs font-semibold text-muted-foreground">{formatDate(isoFromDay(range.start))}</span>
+      {/* Every label sits on one centre line, with the same space above and below it. */}
+      <div className="flex items-center gap-4 border-b px-5 py-2 md:px-6" aria-hidden>
+        <span className={cn(LABEL_COL, "hidden text-xs font-bold text-muted-foreground md:block")}>Job and where it stands</span>
+        <span ref={ref} className="relative h-6 w-full md:flex-1">
+          <span className="absolute inset-y-0 left-0 flex items-center text-xs font-semibold text-muted-foreground">{formatDate(isoFromDay(range.start))}</span>
           {months
             .filter((m) => pct(m.day) > 12 && pct(m.day) < 82)
             .map((m) => (
               <span
                 key={m.day}
-                className="absolute inset-y-0 flex items-end border-l pb-1.5 pl-1.5 text-xs font-semibold text-muted-foreground"
+                className="absolute inset-y-0 flex items-center border-l pl-1.5 text-xs font-semibold text-muted-foreground"
                 style={{ left: `${pct(m.day)}%` }}
               >
                 {m.label}
               </span>
             ))}
-          <span className="absolute bottom-1 right-0 rounded-full bg-brand px-2 py-0.5 text-xs font-bold text-brand-foreground">Today</span>
+          <span className="absolute inset-y-0 right-0 flex items-center">
+            <span className="rounded-full bg-brand px-2 py-0.5 text-xs font-bold text-brand-foreground">Today</span>
+          </span>
         </span>
       </div>
       {children}
