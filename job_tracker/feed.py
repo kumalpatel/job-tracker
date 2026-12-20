@@ -39,6 +39,8 @@ log = logging.getLogger(__name__)
 
 CollectFn = Callable[[str, str, Fetcher, str | None], list[NormalizedJob]]
 IndeedFn = Callable[[], IndeedResult]
+ProgressFn = Callable[[str, "int | None", "int | None"], None]
+"""(stage, done, total): told where a run is, for the dashboard's Refresh button (see runlock)."""
 RunStatus = Literal["running", "ok", "partial", "failed"]
 
 ALL_SOURCES: tuple[str, ...] = (*ATS_NAMES, "indeed")
@@ -98,19 +100,26 @@ def run_feed(
     indeed_fn: IndeedFn | None = None,
     sources: Collection[str] = ALL_SOURCES,
     now: Callable[[], str] = db.utc_now,
+    progress: ProgressFn | None = None,
+    on_run_id: Callable[[int], None] | None = None,
 ) -> RunSummary:
     _check_sources(sources)
+    tell = progress or (lambda stage, done, total: None)
     companies = [c for c in db.active_companies(conn) if c.ats in sources]
     run_id = db.start_run(conn, now=now())
+    if on_run_id is not None:
+        on_run_id(run_id)
     summary = RunSummary(run_id=run_id, status="running")
     log.info("run %s: checking %d companies%s", run_id, len(companies), " + Indeed" if _wants_indeed(indeed_fn, sources) else "")
     fatal: str | None = None
     try:
-        for company in companies:
+        for i, company in enumerate(companies):
+            tell("boards", i, len(companies))
             jobs, error, http_status, duration_ms, started = _collect_board(company, fetcher, collect_fn, now)
             _store_board(conn, summary, company, jobs, error, http_status, duration_ms, started)
 
         if _wants_indeed(indeed_fn, sources):
+            tell("indeed", None, None)
             result = _run_indeed(conn, summary, indeed_fn, now)
             known = db.short_link_targets(conn, (j.apply_url for j in result.jobs if is_short_link(j.apply_url)))
             looked_up = _resolve_short_links(summary, result.jobs, fetcher, known)
@@ -118,8 +127,10 @@ def run_feed(
                 if remember_short_link(status, target):
                     db.save_short_link(conn, url, target, http_status=status, now=now())
             jobs = _with_resolved_links(result.jobs, {**known, **{u: t for u, (_, t) in looked_up.items()}})
+            tell("harvest", None, None)
             _harvest(conn, summary, jobs, fetcher, collect_fn, sources, now)
 
+        tell("processing", None, None)
         summary.stages = db.process_run(conn, run_id, now=now())
     except BaseException as exc:  # includes KeyboardInterrupt: still close the run row
         fatal = (

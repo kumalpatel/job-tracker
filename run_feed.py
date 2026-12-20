@@ -8,6 +8,9 @@ Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → st
     uv run python run_feed.py --score-only         # re-apply the filters, re-score the stored jobs; collect nothing
     uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
     uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume (asks first), re-filter, re-score
+    uv run python run_feed.py --schedule on|off|status  # the daily 7:00 run (launchd)
+
+Only one command that writes runs at a time: a second one stops at once with exit code 3.
 
 Every other run warns in one line when the LaTeX resume changed since data/resume.md was built.
 
@@ -24,7 +27,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from job_tracker import db, resume, resume_sync, score
+from job_tracker import db, resume, resume_sync, runlock, schedule, score
 from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
@@ -63,8 +66,28 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=str(resume_sync.DEFAULT_SOURCE),
         help="LaTeX resume folder with main.tex (default: ~/Projects/resume); only read, never changed",
     )
+    p.add_argument(
+        "--schedule",
+        choices=("on", "off", "status"),
+        help="turn the daily 7:00 run (a launchd LaunchAgent) on or off, or show whether it's on; runs nothing else",
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     return p.parse_args(argv)
+
+
+def _schedule(action: str, db_path: str) -> int:
+    """--schedule on|off|status. 0 if it worked, 1 if not."""
+    try:
+        if action == "on":
+            for warning in schedule.turn_on(db_path=Path(db_path)):
+                print(f"warning: {warning}", file=sys.stderr)
+        elif action == "off":
+            schedule.turn_off()
+    except (schedule.ScheduleError, OSError) as exc:
+        print(f"schedule: {exc}", file=sys.stderr)
+        return 1
+    print(f"daily run {schedule.status().describe()}")
+    return 0
 
 
 def _raise_system_exit(signum, frame):
@@ -96,6 +119,8 @@ def main(
     confirm: Callable[[str], bool] | None = None,
 ) -> int:
     args = parse_args(argv)
+    if args.schedule:
+        return _schedule(args.schedule, args.db)
     if args.dry_run and (args.score_only or args.report):
         print("--dry-run writes nothing, so it can't score or report; leave it out", file=sys.stderr)
         return 2
@@ -111,9 +136,49 @@ def main(
         logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request is noise
     log = logging.getLogger("run_feed")
     make_embedder = embedder_factory or score.default_embedder
+    run = lambda progress: _run(args, log, make_embedder, confirm, fetcher_factory, indeed_fn, progress)  # noqa: E731
 
+    if args.dry_run:
+        return run(None)  # writes nothing, so it needs no lock
     if args.sync_resume:
+        # Takes the lock itself, only after you've answered, so a prompt left open blocks nothing.
         return _sync_resume(args, make_embedder, confirm or _ask, log)
+    kind: runlock.Kind = "score-only" if args.score_only else "collect"
+    return _locked(args, log, kind, run)
+
+
+def _locked(args: argparse.Namespace, log: logging.Logger, kind: runlock.Kind, body: Callable[[runlock.Progress], int]) -> int:
+    """Run `body` holding the run lock. BUSY if another run holds it. A SIGTERM (launchd, the UI)
+    becomes SystemExit, so the progress file still says how it ended."""
+    previous = signal.signal(signal.SIGTERM, _raise_system_exit)
+    try:
+        with runlock.hold(args.db, kind) as progress:
+            code = body(progress)
+            progress.finish(code)
+            return code
+    except runlock.RunBusy as exc:
+        log.error("%s", exc)
+        return BUSY
+    except runlock.LockError as exc:
+        log.error("can't open the database %s: %s", args.db, exc)
+        return 2
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+BUSY = 3
+"""Exit code when another run holds the lock."""
+
+
+def _run(
+    args: argparse.Namespace,
+    log: logging.Logger,
+    make_embedder: Callable[[], score.Embedder],
+    confirm: Callable[[str], bool] | None,
+    fetcher_factory: Callable[[], PoliteFetcher],
+    indeed_fn: IndeedFn | None,
+    progress: runlock.Progress | None,
+) -> int:
     if warning := resume_sync.staleness(args.resume_source, args.resume):
         log.warning("%s", warning)
 
@@ -124,7 +189,7 @@ def main(
             log.error("can't open the database %s: %s", args.db, exc)
             return 2
         try:
-            code = _refilter_and_score(conn, args, make_embedder, log)
+            code = _refilter_and_score(conn, args, make_embedder, log, progress)
             if code == 0 and args.report:
                 print("\n".join(score.format_report(conn)))
             return code
@@ -166,8 +231,15 @@ def main(
                         slug,
                         args.companies,
                     )
-                summary = run_feed(conn, fetcher, indeed_fn=indeed_fn, sources=args.sources)
-        score_code = _score(conn, args, make_embedder, log) if conn is not None else 0
+                summary = run_feed(
+                    conn,
+                    fetcher,
+                    indeed_fn=indeed_fn,
+                    sources=args.sources,
+                    progress=progress.stage if progress else None,
+                    on_run_id=progress.run_id if progress else None,
+                )
+        score_code = _score(conn, args, make_embedder, log, progress) if conn is not None else 0
         report = score.format_report(conn) if conn is not None and score_code == 0 and args.report else []
     finally:
         signal.signal(signal.SIGTERM, previous)
@@ -199,7 +271,9 @@ def main(
     return 1 if summary.status == "failed" else score_code
 
 
-def _refilter_and_score(conn: sqlite3.Connection, args: argparse.Namespace, make_embedder, log: logging.Logger) -> int:
+def _refilter_and_score(
+    conn: sqlite3.Connection, args: argparse.Namespace, make_embedder, log: logging.Logger, progress: runlock.Progress | None
+) -> int:
     """Without collecting (--score-only, --sync-resume): re-apply the filters and dedupe links to the
     stored jobs, so a changed rule takes effect, then score. The resume is loaded first, so a run
     that can't score leaves the database as it was. 0 if it worked, 1 if not."""
@@ -208,16 +282,24 @@ def _refilter_and_score(conn: sqlite3.Connection, args: argparse.Namespace, make
     except resume.ResumeError as exc:
         log.error("not scoring: %s", exc)
         return 1
+    if progress:
+        progress.stage("processing")
     try:
         db.reapply_rules(conn)  # one transaction: a failure rolls it all back
     except Exception:
         log.exception("not scoring: couldn't re-apply the filters; the jobs are as they were")
         return 1
-    return _score(conn, args, make_embedder, log, cv=cv)
+    return _score(conn, args, make_embedder, log, progress, cv=cv)
 
 
 def _score(
-    conn: sqlite3.Connection, args: argparse.Namespace, make_embedder, log: logging.Logger, *, cv: resume.Resume | None = None
+    conn: sqlite3.Connection,
+    args: argparse.Namespace,
+    make_embedder,
+    log: logging.Logger,
+    progress: runlock.Progress | None,
+    *,
+    cv: resume.Resume | None = None,
 ) -> int:
     """Score the stored feed jobs against `cv` (loaded from args.resume when not given). 0 if it
     worked, 1 if not. A SIGTERM while scoring stops it with SystemExit (handled by the caller's
@@ -229,6 +311,8 @@ def _score(
         except resume.ResumeError as exc:
             log.error("not scoring: %s", exc)
             return 1
+    if progress:
+        progress.stage("scoring")
     try:
         score.rescore(conn, cv, make_embedder())
     except Exception:
@@ -250,9 +334,15 @@ def _ask(question: str) -> bool:
 
 
 def _sync_resume(
-    args: argparse.Namespace, make_embedder: Callable[[], score.Embedder], confirm: Callable[[str], bool], log: logging.Logger) -> int:
-    """Rebuild the resume from LaTeX, show the diff, ask, write (keeping a .bak), re-apply the
-    filters and re-score.
+    args: argparse.Namespace,
+    make_embedder: Callable[[], score.Embedder],
+    confirm: Callable[[str], bool],
+    log: logging.Logger,
+) -> int:
+    """Rebuild the resume from LaTeX, show the diff, ask, then (holding the run lock) write it,
+    keeping a .bak, re-apply the filters and re-score. The lock is taken after the answer, so a
+    prompt left open never blocks Refresh or the daily run; if a run is going by then, nothing is
+    written (BUSY).
     0 if it's synced (or already was) and scored, 1 if it couldn't or wasn't confirmed."""
     target = Path(args.resume)
     try:
@@ -278,6 +368,15 @@ def _sync_resume(
     if not confirm(f"Overwrite {target}?"):
         print(f"left {target} as it is")
         return 1
+    code = _locked(args, log, "sync-resume", lambda progress: _write_and_rescore(args, make_embedder, log, progress, target, new))
+    if code == BUSY:
+        print(f"left {target} as it is; sync again once the run is done")
+    return code
+
+
+def _write_and_rescore(
+    args: argparse.Namespace, make_embedder, log: logging.Logger, progress: runlock.Progress, target: Path, new: str
+) -> int:
     try:
         backup = resume_sync.write(target, new)
     except OSError as exc:
@@ -290,7 +389,7 @@ def _sync_resume(
         log.error("can't open the database %s to re-score: %s; %s was updated, so run --score-only", args.db, exc, target)
         return 1
     try:
-        code = _refilter_and_score(conn, args, make_embedder, log)
+        code = _refilter_and_score(conn, args, make_embedder, log, progress)
         if code != 0:
             # A second sync would find the resume up to date and do nothing, so say how to finish.
             log.error("%s was updated, but the jobs weren't re-filtered and re-scored; run --score-only", target)
