@@ -77,7 +77,7 @@ uv run python run_feed.py --sync-resume           # rebuild data/resume.md from 
 ```
 
 - **`--score-only`** is what Settings runs after a filter change. Use it yourself after changing a rule in the code, or after a re-score failed.
-- **`--sync-resume`** reads your LaTeX resume in `~/Projects/resume` (`main.tex` and the files it inputs; `--resume-source` points elsewhere) without changing it. It rebuilds `data/resume.md`, shows the difference and asks before saving. The old file is kept as `data/resume.md.bak`. Then it re-applies the filters and re-scores every job. If nothing changed, it says so and stops. Don't edit `data/resume.md` by hand. Every other run warns in one line when your LaTeX resume is newer than `resume.md`.
+- **`--sync-resume`** reads your base resume's LaTeX in `~/Projects/resume/build/base` (`main.tex` and the files it inputs; `--resume-source` points elsewhere) without changing it. That folder is written by the resume project's build (`uv run build --picks base.yaml --out <file.pdf>` in `~/Projects/resume`), so build there first. It rebuilds `data/resume.md`, shows the difference and asks before saving. The old file is kept as `data/resume.md.bak`. Then it re-applies the filters and re-scores every job. If nothing changed, it says so and stops. Don't edit `data/resume.md` by hand. Every other run warns in one line when your LaTeX resume is newer than `resume.md`.
 
 Add `-v` / `--verbose` to any command for debug logging, including the scoring model's own lines (Hugging Face requests and warnings), which are hidden otherwise.
 

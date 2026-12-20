@@ -7,7 +7,7 @@ Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → st
     uv run python run_feed.py --sources indeed     # only some sources (comma-separated), whatever Settings says
     uv run python run_feed.py --score-only         # re-apply the filters, re-score the stored jobs; collect nothing
     uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
-    uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume (asks first), re-filter, re-score
+    uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume/build/base (asks first), re-filter, re-score
     uv run python run_feed.py --schedule on|off|status  # the daily 7:00 run (launchd)
 
 Only one command that writes runs at a time: a second one stops at once with exit code 3.
@@ -68,7 +68,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--resume-source",
         default=str(resume_sync.DEFAULT_SOURCE),
-        help="LaTeX resume folder with main.tex (default: ~/Projects/resume); only read, never changed",
+        help="LaTeX resume folder with main.tex (default: ~/Projects/resume/build/base, made by the resume's build command); only read, never changed",
     )
     p.add_argument(
         "--schedule",

@@ -70,6 +70,16 @@ def test_unknown_command_stops_the_build(tex):
         resume_sync.build(resume_sync.read_source(tex))
 
 
+def test_project_without_a_link(tex):
+    """\\projectHeadingNoLink{Name}{Stack}: the resume build uses it for a project with no repo or demo."""
+    (tex / "sections" / "projects.tex").write_text(
+        "\\section{Projects}\n\\projectHeadingNoLink\n  {Job Tracker}\n  {Python, SQLite}\n\nA tool.\n\n\\sectionsep\n",
+        encoding="utf-8",
+    )
+    md = resume_sync.build(resume_sync.read_source(tex))
+    assert "### Job Tracker\nPython, SQLite\n\nA tool.\n" in md
+
+
 def test_unknown_section_is_left_out_with_a_warning(tex, caplog):
     with (tex / "sections" / "education.tex").open("a", encoding="utf-8") as f:
         f.write("\n\\section{Hobbies}\nClimbing.\n")

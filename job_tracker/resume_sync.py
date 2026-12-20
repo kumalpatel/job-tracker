@@ -1,6 +1,9 @@
-"""Rebuild data/resume.md from Kumal's LaTeX resume (~/Projects/resume), and tell when it's out of date.
+"""Rebuild data/resume.md from Kumal's LaTeX resume, and tell when it's out of date.
 
-The LaTeX folder is only ever read: no file there is written, and LaTeX is never run.
+The resume project (~/Projects/resume) builds its PDF from library/ + a picks file; each build
+writes the full LaTeX tree to build/<picks name>/. This reads build/base/ (the base resume, the
+tech version), so run `uv run build --picks base.yaml --out <file.pdf>` there first. The LaTeX
+folder is only ever read: no file there is written, and LaTeX is never run.
 
 `main.tex` names the files in order with `\\input{...}`. From them:
 
@@ -28,7 +31,7 @@ from . import resume
 
 log = logging.getLogger(__name__)
 
-DEFAULT_SOURCE = Path.home() / "Projects" / "resume"
+DEFAULT_SOURCE = Path.home() / "Projects" / "resume" / "build" / "base"
 
 
 class ResumeSyncError(Exception):
@@ -51,7 +54,13 @@ _SECTIONS: dict[str, str | None] = {
 _ORDER = ("Summary", "Experience", "Projects", "Skills", "Education")
 
 # Entry headings (from config/commands.tex) and how many arguments each takes.
-_HEADINGS = {"resumeHeading": 4, "projectHeading": 3, "projectHeadingWithDate": 4, "educationHeading": 3}
+_HEADINGS = {
+    "resumeHeading": 4,
+    "projectHeading": 3,
+    "projectHeadingNoLink": 2,
+    "projectHeadingWithDate": 4,
+    "educationHeading": 3,
+}
 
 # Commands that only style the page: dropped along with this many brace arguments.
 _STYLE = {
@@ -327,6 +336,8 @@ def _entry_lines(cmd: str, args: list[str], body: str) -> list[str]:
         lines = [f"### {a[1]}, {a[0]}", " | ".join(x for x in (a[2], a[3]) if x)]
     elif cmd == "projectHeading":  # {Name}{URL}{Stack}: the URL is left out
         lines = [f"### {a[0]}", a[2]]
+    elif cmd == "projectHeadingNoLink":  # {Name}{Stack}: a project with no link yet
+        lines = [f"### {a[0]}", a[1]]
     elif cmd == "projectHeadingWithDate":  # {Name}{URL}{Stack}{Date}
         lines = [f"### {a[0]}", " | ".join(x for x in (a[2], a[3]) if x)]
     elif cmd == "educationHeading":  # {Degree}{School}{Place}
