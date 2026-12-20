@@ -38,6 +38,10 @@ export function buildFixtureDb(): FixtureDb {
     conn.prepare("INSERT INTO companies (name, ats, slug, added_via, created_at) VALUES (?, ?, ?, 'seed', ?)").run(`Co ${i}`, ats, `co-${i}`, at7am("2026-12-01"))
   conn.prepare("INSERT INTO run_sources (run_id, source, started_at, duration_ms, ok, jobs_found) VALUES (1, 'greenhouse', ?, 100, 1, 58)").run(at7am("2026-12-18"))
   conn.prepare("INSERT INTO run_sources (run_id, source, started_at, duration_ms, ok, jobs_found) VALUES (1, 'indeed', ?, 100, 1, 12)").run(at7am("2026-12-18"))
+  // One board that didn't answer, so Settings has a failed source to show.
+  conn
+    .prepare("INSERT INTO run_sources (run_id, company_id, source, started_at, duration_ms, ok, jobs_found, http_status, error) VALUES (1, 3, 'lever', ?, 100, 0, 0, 503, 'HTTP 503')")
+    .run(at7am("2026-12-18"))
 
   const insertJob = conn.prepare(
     `INSERT INTO jobs (id, source, ats, external_id, company, title, role_family, locations, remote, employment_type, salary_min, salary_max,

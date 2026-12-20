@@ -44,7 +44,7 @@ import type { AgingRule, Job, RunInfo, Status } from "@/lib/types"
 
 type JobState = Pick<Job, "status" | "history" | "closedReason">
 
-export type ActionKind = "save" | "skip" | "markApplied" | "checkIn" | "move" | "undo" | "opened" | "notYet" | "blocked" | "failed"
+export type ActionKind = "save" | "skip" | "markApplied" | "checkIn" | "move" | "undo" | "opened" | "notYet" | "blocked" | "failed" | "refreshed"
 
 export type Action = {
   /** Unique per action; use as a React key so a new action restarts the toast. */
@@ -61,7 +61,12 @@ export type Action = {
   detail: string
   /** False for undo confirmations, "opened", "not yet", blocked and failed actions. */
   undoable: boolean
+  /** A link of its own (run toasts: "Open New matches"); job actions get theirs from where the job went. */
+  link?: { label: string; href: string } | null
 }
+
+/** A message that isn't about one job (Refresh, the daily run). Never undoable. */
+export type Notice = Pick<Action, "headline" | "where" | "detail" | "link"> & { kind: "refreshed" | "blocked" | "failed" }
 
 export type Opened = {
   /** ISO date the posting was opened. */
@@ -102,6 +107,8 @@ export type Lifecycle = {
   undo: (actionId?: number) => Action | null
   toast: Action | null
   dismissToast: () => void
+  /** Show a toast that isn't about a job (Refresh, the daily run). */
+  notify: (n: Notice) => void
   /** Jobs that moved in the last few seconds, by job id. */
   recent: Record<string, Action>
 
@@ -530,6 +537,9 @@ export function LifecycleProvider({
     [queueSettings],
   )
   const dismissToast = useCallback(() => setToast(null), [])
+  const notify = useCallback((n: Notice) => {
+    setToast({ id: nextId.current++, jobId: "", from: "new", to: "new", undoable: false, ...n })
+  }, [])
   const requestCheckIn = useCallback((id: string) => setCheckInId(id, true), [setCheckInId])
   const dismissCheckIn = useCallback(() => setCheckInId(null), [setCheckInId])
 
@@ -557,6 +567,7 @@ export function LifecycleProvider({
       undo,
       toast,
       dismissToast,
+      notify,
       recent,
       markOpened,
       opened: (id) => openedMap[id],
@@ -576,7 +587,7 @@ export function LifecycleProvider({
     }
   }, [
     initialJobs, state, log, aging, cutoff, today, lastRun, openedMap, checkInId, checkInState, save, skip, markApplied, moveTo, undo, toast,
-    dismissToast, recent, markOpened, answerCheckIn, requestCheckIn, dismissCheckIn, setAging, setCutoff,
+    dismissToast, notify, recent, markOpened, answerCheckIn, requestCheckIn, dismissCheckIn, setAging, setCutoff,
   ])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

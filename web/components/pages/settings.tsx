@@ -6,15 +6,19 @@
  *
  * The cutoff and aging rule change the lists live and are saved to the database. Experience,
  * places, remote and the source switches are shown read-only: the daily run doesn't read them yet.
+ * "Where jobs come from" shows how each source did on the last check, the daily 7:00 switch, and
+ * "Check all sources now" (the same run as Refresh in the top bar).
  */
-import { Check, FileText, Info, MapPin, RefreshCw, Upload } from "lucide-react"
+import { Check, CircleCheck, FileText, Info, MapPin, RefreshCw, TriangleAlert, Upload } from "lucide-react"
 import { useId, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { PageHeader } from "@/components/app/page-parts"
-import { shell, TIER_STYLE } from "@/components/app/styles"
+import { useRun } from "@/components/app/run-provider"
+import { press, runBarFill, shell, TIER_STYLE } from "@/components/app/styles"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { ProgressIndicator, ProgressRoot, ProgressTrack } from "@/components/ui/progress"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { formatDate } from "@/lib/format"
@@ -28,7 +32,8 @@ export function SettingsPage({ filters, sources, resume }: { filters: Filters; s
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
       <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, and your resume.</PageHeader>
 
-      <div className="grid items-start gap-6 md:gap-8 lg:grid-cols-2">
+      {/* grid-cols-1 (minmax(0, 1fr)): a long line inside can't widen the page on phones. */}
+      <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
         <div className="flex flex-col gap-6 md:gap-8">
           <Card id="cutoff" title="What to look for" note="Every new job is checked against these before it reaches New matches.">
             <FiltersForm initial={filters} />
@@ -230,15 +235,29 @@ function FiltersForm({ initial }: { initial: Filters }) {
 
 function SourcesList({ initial }: { initial: SourceInfo[] }) {
   const { lastRun, relativeDay } = useLifecycle()
+  const { running, starting, progressText, percent, start, schedule, scheduleBusy, setDaily } = useRun()
   const on = Object.fromEntries(initial.map((s) => [s.name, s.enabled]))
   const total = initial.filter((s) => on[s.name]).reduce((n, s) => n + s.found, 0)
   const noteId = useId()
+  const dailyId = useId()
+  const busy = running || starting
+  const never = lastRun.status === "none"
+  // launchd follows the Mac's clock: only say Arizona time when the Mac is on it.
+  const arizona = schedule.timeZone === "America/Phoenix"
   return (
     <div className="flex flex-col gap-4">
       <NotUsedYet>Not used yet: turning a source off doesn&apos;t change the run.</NotUsedYet>
-      <p className="text-sm text-muted-foreground">
-        Last checked {relativeDay(lastRun.date)} at {lastRun.time}: <span className="font-semibold text-foreground">{total} postings</span> found across the sources that are on.
-      </p>
+      {never ? (
+        <p className="text-sm text-muted-foreground">Not checked yet. Check all sources now to find your first jobs.</p>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Last checked {relativeDay(lastRun.date)} at {lastRun.time}: <span className="font-semibold text-foreground tabular-nums">{total.toLocaleString("en-US")} postings</span> found across
+          the sources that are on.
+          {lastRun.status === "failed" && (
+            <span className="text-warning"> That check didn&apos;t finish{lastRun.error === "interrupted" ? " (it was stopped)" : ""}, so some sources may be missing.</span>
+          )}
+        </p>
+      )}
       <ul className="flex flex-col divide-y rounded-2xl border bg-card">
         {initial.map((s) => {
           const enabled = on[s.name]
@@ -247,31 +266,100 @@ function SourcesList({ initial }: { initial: SourceInfo[] }) {
               <div className="min-w-0 flex-1">
                 <p className="font-semibold">{s.name}</p>
                 <p className="text-sm text-muted-foreground">{s.what}</p>
-                <p className="mt-0.5 text-sm">
-                  {!enabled ? (
-                    <span className="text-muted-foreground">Off: not checked</span>
-                  ) : s.health === "slow" ? (
-                    <span className="text-warning">{s.found} found today · slow to respond</span>
-                  ) : (
-                    <span className="text-muted-foreground">
-                      <span className="font-semibold text-foreground tabular-nums">{s.found}</span> found today
-                    </span>
-                  )}
-                </p>
+                {enabled ? <SourceResult source={s} /> : <p className="mt-0.5 text-sm text-muted-foreground">Off: not checked</p>}
               </div>
               <Switch checked={enabled} disabled aria-label={`Check ${s.name} every morning`} className="data-checked:bg-brand" />
             </li>
           )
         })}
       </ul>
-      <div className="flex flex-col items-start gap-1">
-        <Button variant="outline" disabled aria-describedby={noteId}>
-          <RefreshCw aria-hidden /> Check all sources now
-        </Button>
-        <p id={noteId} className="text-sm text-muted-foreground">
-          Coming later: checking from here arrives with Refresh.
-        </p>
+
+      <div className="flex items-center gap-4 rounded-2xl border bg-card px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <p id={dailyId} className="font-semibold">
+            Check every morning
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {schedule.on ? `On: at ${schedule.time} ${arizona ? "Arizona time" : "by this Mac's clock"}, on this Mac. If it's asleep then, it checks when it wakes.` : "Off: nothing checks on its own. Use Refresh to check."}
+          </p>
+          {!arizona && schedule.timeZone && (
+            <p className="text-sm text-warning">This Mac is set to {schedule.timeZone}, not Arizona time, so 7:00 is {schedule.timeZone} time.</p>
+          )}
+        </div>
+        <Switch
+          checked={schedule.on}
+          disabled={scheduleBusy}
+          onCheckedChange={(v) => setDaily(v)}
+          aria-labelledby={dailyId}
+          className="data-checked:bg-brand"
+        />
       </div>
+
+      <div className="flex flex-col items-start gap-2">
+        <Button variant="outline" onClick={start} aria-describedby={noteId} className={press}>
+          <RefreshCw className={cn(busy && "animate-spin motion-reduce:animate-none")} aria-hidden /> {busy ? "Checking…" : "Check all sources now"}
+        </Button>
+        <div id={noteId} className="flex w-full flex-col gap-1.5">
+          <p className="text-sm text-muted-foreground tabular-nums">
+            {busy ? `${progressText ?? "Starting the check"}. The lists update when it's done.` : "Takes about 10 minutes. The lists update when it's done."}
+          </p>
+          {running && (
+            <ProgressRoot value={percent} aria-label={progressText ?? "Checking"} className="w-full sm:w-64">
+              <ProgressTrack>
+                <ProgressIndicator className={runBarFill} />
+              </ProgressTrack>
+            </ProgressRoot>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** How one source did on the last check: worked, some boards didn't answer, or nothing answered. */
+function SourceResult({ source: s }: { source: SourceInfo }) {
+  const c = s.check
+  const boards = (n: number) => `${n} ${n === 1 ? "board" : "boards"}`
+  const found = (
+    <>
+      <span className="font-semibold text-foreground tabular-nums">{s.found.toLocaleString("en-US")}</span> found
+    </>
+  )
+  if (c.state === "unchecked") return <p className="mt-0.5 text-sm text-muted-foreground">Not checked on the last run</p>
+  if (c.state === "ok")
+    return (
+      <p className="mt-0.5 flex items-start gap-1.5 text-sm text-muted-foreground">
+        <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
+        <span>
+          {found} · {s.name === "Indeed" ? "the search worked" : c.checked === 1 ? "the board answered" : `all ${boards(c.checked)} answered`}
+        </span>
+      </p>
+    )
+  const more = c.failed - c.problems.length
+  return (
+    <div className="mt-0.5 text-sm">
+      <p className="flex items-start gap-1.5 text-warning">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <span>
+          {c.state === "partial" && <span className="text-muted-foreground">{found} · </span>}
+          {c.state === "failed"
+            ? s.name === "Indeed"
+              ? "The search didn't work"
+              : c.checked === 1
+                ? "The board didn't answer"
+                : `None of the ${boards(c.checked)} answered`
+            : `${c.failed} of ${boards(c.checked)} didn't answer`}
+        </span>
+      </p>
+      {/* Indented to the text, past the icon (size-4 + gap-1.5), so they read as its detail. */}
+      <ul className="mt-0.5 flex flex-col pl-5.5 text-muted-foreground">
+        {c.problems.map((p, i) => (
+          <li key={i} className="truncate" title={s.name === "Indeed" ? p.error : `${p.name}: ${p.error}`}>
+            {s.name === "Indeed" ? p.error : `${p.name}: ${p.error}`}
+          </li>
+        ))}
+        {more > 0 && <li>and {more} more</li>}
+      </ul>
     </div>
   )
 }

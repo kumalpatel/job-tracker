@@ -15,7 +15,9 @@ import { updateTag } from "next/cache"
 import { JOBS_TAG } from "./data"
 import { bumpWriteCounter, inTransaction, localDay, utcNow } from "./db"
 import { awaitsAnswer, clampAging, clampCutoff, isJobId, isStatus } from "./lifecycle"
-import type { AgingRule, Status } from "./types"
+import { startRun } from "./run"
+import { readSchedule, setSchedule } from "./schedule"
+import type { AgingRule, RunState, Schedule, Status } from "./types"
 
 export type WriteResult = { ok: true } | { ok: false; error: string }
 
@@ -207,4 +209,28 @@ export async function saveSettings(input: { aging?: AgingRule; cutoff?: number }
       }),
     ),
   )
+}
+
+/* ---------------- Refresh and the daily run ---------------- */
+
+export type RefreshResult = { ok: true; state: RunState } | { ok: false; busy: true; state: RunState } | { ok: false; busy: false; error: string }
+
+/** Start a run of run_feed.py in the background, unless one is already going (then says so). */
+export async function startRefresh(): Promise<RefreshResult> {
+  try {
+    return await startRun()
+  } catch (e) {
+    console.error("[actions] refresh didn't start:", e)
+    return { ok: false, busy: false, error: "the run didn't start" }
+  }
+}
+
+export type DailyRunResult = { ok: true; schedule: Schedule; warning: string | null } | { ok: false; schedule: Schedule; error: string }
+
+/** Turn the daily 7:00 run on or off (writes or removes the LaunchAgent, through run_feed.py). */
+export async function setDailyRun(on: unknown): Promise<DailyRunResult> {
+  if (typeof on !== "boolean") return { ok: false, schedule: readSchedule(), error: "that wasn't on or off" }
+  const result = await setSchedule(on)
+  if (!result.ok) console.error("[actions] daily run:", result.error)
+  return result // not cached, and the page applies it itself: no need to expire anything
 }
