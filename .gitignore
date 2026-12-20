@@ -9,6 +9,9 @@ data/*
 !data/.gitkeep
 !data/companies.yaml
 
+# Tailored applications (personal data: resumes, job notes)
+applications/
+
 # Web
 web/node_modules/
 web/.next/
