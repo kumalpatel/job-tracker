@@ -24,6 +24,8 @@ import { startTailor, startTailorBatch, type StartTailorResult } from "./tailor"
 import { readSchedule, setSchedule } from "./schedule"
 import { dismissSuggestion, EmailRefused, markSeen, notTracked, pickJob, readEmailState, revertEmail, setEmailWatch, startEmailCheck, undoApplied, type EmailWatchResult, type PutAway, type StartEmailResult } from "./email"
 import type { EmailOutcome } from "./email-shared"
+import { addContact, dropUndo, keepUndo, markInterviewed, OutreachRefused, removeContact, restoreContact, saveDraft, setContactStatus, settleFollowup, settleNudge, snapshotOf, startDrafts, undoInterviewed, unsettleFollowup } from "./outreach"
+import { DRAFT_MAX, isContactStatus, isDraftKind, profileUrl, type ContactStatus, type DraftKind, type FollowupKind, type StartDraftsResult } from "./outreach-shared"
 import type { AgingRule, Filters, RunState, Schedule, SourceKey, Status } from "./types"
 
 export type WriteResult = { ok: true } | { ok: false; error: string }
@@ -403,4 +405,138 @@ export async function revertEmailAction(input: { emailId: string; how: PutAway; 
   if (!isEmailId(emailId) || !["seen", "dismiss", "not_tracked", "pick"].includes(how) || others.length > 50 || !others.every(isEmailId))
     return { ok: false, error: "the undo wasn't valid" }
   return emailWrite((conn) => revertEmail(conn, emailId, how, others))
+}
+
+/* ---------------- Networking (the job page's Reach out, Home's Follow-ups due) ---------------- */
+
+const isRowId = (v: unknown): v is string => typeof v === "string" && /^\d{1,12}$/.test(v)
+const cleanText = (v: unknown, max: number): string | null => {
+  if (typeof v !== "string") return null
+  const s = v.replace(/\s+/g, " ").trim()
+  return s && s.length <= max ? s : null
+}
+
+function outreachWrite<T>(fn: (conn: DatabaseSync) => T): (WriteResult & { value?: T }) {
+  let value: T | undefined
+  const r = write(() => {
+    try {
+      inTransaction((conn) => {
+        value = fn(conn)
+        bumpWriteCounter(conn)
+      })
+      return { ok: true }
+    } catch (e) {
+      if (e instanceof OutreachRefused) return { ok: false, error: e.message }
+      throw e
+    }
+  })
+  return r.ok ? { ok: true, value } : r
+}
+
+/** "Write drafts": `python -m outreach --job <id>` in the background (it uses your Claude plan, so only from this computer). */
+export async function startDraftWriting(jobId: unknown): Promise<StartDraftsResult> {
+  if (!onThisComputer(await headers())) return { ok: false, busy: false, error: "not from this app" }
+  if (!isJobId(jobId)) return { ok: false, busy: false, error: "that isn't a job" }
+  try {
+    if (!jobExists(jobId)) return { ok: false, busy: false, error: "this job isn't in the database" }
+    return await startDrafts(jobId)
+  } catch (e) {
+    console.error("[actions] drafts didn't start:", e)
+    return { ok: false, busy: false, error: "it didn't start" }
+  }
+}
+
+export type ContactWriteResult = WriteResult & { id?: string; undo?: string }
+
+/** Add a person to a job by hand (or the one the post names, with fromPost). */
+export async function addPerson(input: { jobId: string; name: string; role?: string; linkedin?: string; fromPost?: boolean }): Promise<ContactWriteResult> {
+  const name = cleanText(input?.name, 120)
+  const role = input?.role ? cleanText(input.role, 120) : null
+  const rawLink = typeof input?.linkedin === "string" ? input.linkedin.trim() : ""
+  const linkedinUrl = rawLink ? profileUrl(rawLink) : null
+  if (!isJobId(input?.jobId) || !name) return { ok: false, error: "a name is needed (up to 120 characters)" }
+  if (input.role && !role) return { ok: false, error: "the role is too long (up to 120 characters)" }
+  if (rawLink && !linkedinUrl) return { ok: false, error: "that isn't a LinkedIn profile link (linkedin.com/in/…)" }
+  const today = localDay(new Date())
+  const r = outreachWrite((conn) => {
+    const id = addContact(conn, { jobId: input.jobId, name, role, linkedinUrl, fromPost: input.fromPost === true })
+    return { id, undo: keepUndo(conn, id, null, today) }
+  })
+  return r.ok ? { ok: true, ...r.value } : r
+}
+
+/** A person's status, from their menu. `undo` is the token that puts them back. */
+export async function setPersonStatus(input: { id: string; status: ContactStatus; version: string }): Promise<ContactWriteResult> {
+  const { id, status, version } = input ?? {}
+  if (!isRowId(id) || !isContactStatus(status) || typeof version !== "string") return { ok: false, error: "that wasn't valid" }
+  const today = localDay(new Date())
+  const r = outreachWrite((conn) => {
+    const before = snapshotOf(conn, id)
+    setContactStatus(conn, id, status, version, today)
+    return keepUndo(conn, before.id, before, today)
+  })
+  return r.ok ? { ok: true, undo: r.value } : r
+}
+
+export async function removePerson(input: { id: string }): Promise<ContactWriteResult> {
+  const id = input?.id
+  if (!isRowId(id)) return { ok: false, error: "that wasn't valid" }
+  const today = localDay(new Date())
+  const r = outreachWrite((conn) => {
+    const before = snapshotOf(conn, id)
+    removeContact(conn, id)
+    return keepUndo(conn, before.id, before, today)
+  })
+  return r.ok ? { ok: true, undo: r.value } : r
+}
+
+/** Undo for any change to a person, by the token the change returned (the server kept how they were). */
+export async function restorePerson(input: { token: string }): Promise<WriteResult & { id?: string }> {
+  const token = input?.token
+  if (!isActionId(token)) return { ok: false, error: "the undo wasn't valid" }
+  const r = outreachWrite((conn) => restoreContact(conn, token, localDay(new Date())))
+  if (r.ok) dropUndo(token)
+  return r.ok ? { ok: true, id: r.value } : r
+}
+
+/** Edit a draft (empty puts the written text back). */
+export async function editDraft(input: { jobId: string; kind: DraftKind; text: string; version: string }): Promise<WriteResult & { version?: string }> {
+  const { jobId, kind, text, version } = input ?? {}
+  if (!isJobId(jobId) || !isDraftKind(kind) || typeof version !== "string") return { ok: false, error: "that wasn't valid" }
+  if (typeof text !== "string" || text.length > DRAFT_MAX) return { ok: false, error: `a draft can be up to ${DRAFT_MAX} characters` }
+  const r = outreachWrite((conn) => saveDraft(conn, jobId, kind, text, version))
+  return r.ok ? { ok: true, version: r.value } : r
+}
+
+export async function markInterviewedAction(input: { jobId: string }): Promise<WriteResult & { id?: string }> {
+  const jobId = input?.jobId
+  if (!isJobId(jobId)) return { ok: false, error: "that isn't a job" }
+  const r = outreachWrite((conn) => markInterviewed(conn, jobId, localDay(new Date())))
+  return r.ok ? { ok: true, id: r.value } : r
+}
+
+export async function undoInterviewedAction(input: { id: string; jobId: string }): Promise<WriteResult> {
+  const { id, jobId } = input ?? {}
+  if (!isRowId(id) || !isJobId(jobId)) return { ok: false, error: "the undo wasn't valid" }
+  return outreachWrite((conn) => undoInterviewed(conn, id, jobId))
+}
+
+/** Home's Done / Skip on a follow-up. A nudge returns the person as they were, for Undo. */
+export async function settleFollowupAction(input: { kind: FollowupKind; refId: string; how: "done" | "skipped" }): Promise<ContactWriteResult> {
+  const { kind, refId, how } = input ?? {}
+  if (!["nudge", "check_in", "thank_you"].includes(kind) || !isRowId(refId) || (how !== "done" && how !== "skipped")) return { ok: false, error: "that wasn't valid" }
+  const today = localDay(new Date())
+  const r = outreachWrite((conn) => {
+    if (kind !== "nudge") return void settleFollowup(conn, kind, refId, how)
+    const before = snapshotOf(conn, refId)
+    settleNudge(conn, refId, how)
+    return keepUndo(conn, before.id, before, today)
+  })
+  return r.ok ? { ok: true, undo: r.value ?? undefined } : r
+}
+
+export async function undoFollowupAction(input: { kind: "check_in" | "thank_you"; refId: string }): Promise<WriteResult> {
+  const { kind, refId } = input ?? {}
+  if ((kind !== "check_in" && kind !== "thank_you") || !isRowId(refId)) return { ok: false, error: "the undo wasn't valid" }
+  return outreachWrite((conn) => unsettleFollowup(conn, kind, refId))
 }

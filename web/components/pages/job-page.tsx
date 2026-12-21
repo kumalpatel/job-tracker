@@ -2,7 +2,7 @@
 
 /**
  * A job's full page: step bar, title, status, progress, an action card for the current status,
- * Why it matched, Check this first, Tailored resume, About the job.
+ * Why it matched, Check this first, Tailored resume, Reach out (To apply and further), Emails, About the job.
  */
 import { AlertTriangle, ArrowRight, Bookmark, CalendarClock, Check, ChevronDown, History, Undo2, X } from "lucide-react"
 import Link from "next/link"
@@ -17,6 +17,7 @@ import { DoneState, StepBar, useKeys, useStepper, type Stepper } from "@/compone
 import { LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/status"
 import { AppliedFromEmail, EmailSuggestion, JobEmails } from "@/components/app/email-parts"
 import { NeedsAnswersChip, TailoredSection } from "@/components/app/tailored-section"
+import { MarkInterviewed, ReachOut } from "@/components/app/outreach-parts"
 import { kicker, press, shell, typeScale } from "@/components/app/styles"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -25,6 +26,7 @@ import { formatDate, salaryText } from "@/lib/format"
 import { dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLACE, placeOf, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
 import { fromLink, homeOf, jobHref, readListFilter } from "@/lib/routes"
 import type { EmailItem } from "@/lib/email-shared"
+import { canMarkInterviewed, reachesOut, type Outreach } from "@/lib/outreach-shared"
 import type { Tailored } from "@/lib/tailor-shared"
 import type { Job, Status } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -33,7 +35,7 @@ import { cn } from "@/lib/utils"
  * `about` is the posting's description and `tailored` its tailored resume, both loaded by the route
  * for this one job (lists don't carry them).
  */
-export function JobPage({ id, about, tailored, emails = [] }: { id: string; about?: string; tailored?: Tailored; emails?: EmailItem[] }) {
+export function JobPage({ id, about, tailored, emails = [], outreach }: { id: string; about?: string; tailored?: Tailored; emails?: EmailItem[]; outreach?: Outreach }) {
   const params = useSearchParams()
   const L = useLifecycle()
   const job = L.get(id)
@@ -78,7 +80,7 @@ export function JobPage({ id, about, tailored, emails = [] }: { id: string; abou
 
         <aside className="flex flex-col gap-6 lg:sticky lg:top-20 lg:col-span-4 lg:col-start-9 lg:row-span-2 lg:row-start-1">
           <EmailSuggestion job={job} emails={emails} />
-          <ActionPanel job={job} stepper={stepper} emails={emails} />
+          <ActionPanel job={job} stepper={stepper} emails={emails} outreach={outreach} />
         </aside>
 
         <div className="flex flex-col gap-6 md:gap-8 lg:col-span-8 lg:row-start-2">
@@ -123,6 +125,10 @@ export function JobPage({ id, about, tailored, emails = [] }: { id: string; abou
           )}
 
           <TailoredSection job={job} tailored={tailored} />
+
+          {outreach && (reachesOut(job.status) || outreach.contacts.length > 0) && (
+            <ReachOut job={job} outreach={outreach} resumePdf={tailored?.latest?.present ? `/api/tailor/pdf/${tailored.latest.id}` : null} />
+          )}
 
           <JobEmails job={job} emails={emails} />
 
@@ -221,7 +227,7 @@ const NEXT_STAGE: Partial<Record<Status, Status>> = { applied: "interviewing", i
 const PREV_STAGE: Partial<Record<Status, Status>> = { applied: "saved", interviewing: "applied", offer: "interviewing" }
 
 /** Score, what this status means, and the one main action for it. */
-function ActionPanel({ job, stepper, emails = [] }: { job: Job; stepper: Stepper | null; emails?: EmailItem[] }) {
+function ActionPanel({ job, stepper, emails = [], outreach }: { job: Job; stepper: Stepper | null; emails?: EmailItem[]; outreach?: Outreach }) {
   const { save, skip, moveTo, markApplied, today } = useLifecycle()
   const s = job.status
   const next = NEXT_STAGE[s]
@@ -394,6 +400,8 @@ function ActionPanel({ job, stepper, emails = [] }: { job: Job; stepper: Stepper
           )}
         </div>
       )}
+
+      {outreach && canMarkInterviewed(s) && <MarkInterviewed job={job} interviews={outreach.interviews} />}
     </div>
   )
 }
