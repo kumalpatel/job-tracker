@@ -10,7 +10,7 @@ data/*
 !data/companies.yaml
 
 # Tailored applications (personal data: resumes, job notes)
-applications/
+/applications/
 
 # Web
 web/node_modules/
@@ -19,6 +19,9 @@ web/screenshots/
 web/test-results/
 web/playwright-report/
 web/next-env.d.ts
+
+# Secrets
+.env*
 
 # OS
 .DS_Store
