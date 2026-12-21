@@ -464,6 +464,87 @@ CREATE INDEX email_messages_outcome ON email_messages(outcome);
 """
 
 
+_SCHEMA_V11 = """
+-- Networking (SPEC.md, Networking): people you reach out to about a job, the messages written for
+-- it, and the follow-ups you've dealt with. Nothing here is ever sent by the app: you copy the
+-- text and send it yourself. LinkedIn is never called; linkedin_url is only a link you pasted.
+--
+-- status: to_message, asked (you sent the connection note: asked_at), replied, referred, no_reply.
+-- A nudge is due 4 days after asked_at; nudged_at is when you sent the one nudge. 4 days after that
+-- with no reply the dashboard shows "No reply" (the row keeps 'asked' until you change it).
+-- from_post: the recruiter or hiring manager the job post names, added with one click.
+-- AUTOINCREMENT: a removed person's id is never given to someone new, so Undo can't land on them.
+CREATE TABLE contacts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
+    role         TEXT CHECK (role IS NULL OR length(role) <= 120),
+    linkedin_url TEXT CHECK (linkedin_url IS NULL OR linkedin_url LIKE 'https://www.linkedin.com/in/%'),
+    status       TEXT NOT NULL DEFAULT 'to_message'
+                 CHECK (status IN ('to_message', 'asked', 'replied', 'referred', 'no_reply')),
+    asked_at     TEXT,
+    nudged_at    TEXT,
+    from_post    INTEGER NOT NULL DEFAULT 0 CHECK (from_post IN (0, 1)),
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX contacts_job ON contacts(job_id);
+
+-- One "Write drafts" run (python -m outreach): state running (pid), done, failed (error is JSON:
+-- {"kind": "fact_check" | "error" | "claude", "message", "failures": [...]}). A done run records
+-- the person the job post names (named_name, named_role 'recruiter' | 'hiring_manager'), checked
+-- to appear word for word in the post.
+CREATE TABLE outreach_runs (
+    id           INTEGER PRIMARY KEY,
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    state        TEXT NOT NULL CHECK (state IN ('running', 'done', 'failed')),
+    pid          INTEGER,
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    error        TEXT,
+    named_name   TEXT,
+    named_role   TEXT CHECK (named_role IS NULL OR named_role IN ('recruiter', 'hiring_manager'))
+);
+CREATE INDEX outreach_runs_job ON outreach_runs(job_id);
+
+-- The five drafts for a job, one row per kind, replaced by each "Write drafts". text is what you
+-- see (your edits included); original is as written, so edited = text != original. Placeholders
+-- {first_name} and {job_link} are filled in by the dashboard when you copy.
+CREATE TABLE outreach_drafts (
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL CHECK (kind IN ('connection', 'yes_reply', 'nudge', 'check_in', 'thank_you')),
+    text         TEXT NOT NULL,
+    original     TEXT NOT NULL,
+    evidence     TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY (job_id, kind)
+);
+
+-- "Mark interviewed" on the job page: one row per interview you've had. A thank-you note is due
+-- the day you mark it.
+CREATE TABLE interviews (
+    id           INTEGER PRIMARY KEY,
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    day          TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX interviews_job ON interviews(job_id);
+
+-- Check-ins and thank-yous you've sent (done) or passed on (skipped), so Home stops listing them.
+-- kind 'check_in' refers to the job (ref_id = job id), 'thank_you' to an interview row. Nudges
+-- live on the contact (nudged_at, or status no_reply when skipped).
+CREATE TABLE followups (
+    kind         TEXT NOT NULL CHECK (kind IN ('check_in', 'thank_you')),
+    ref_id       INTEGER NOT NULL,
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    how          TEXT NOT NULL CHECK (how IN ('done', 'skipped')),
+    at           TEXT NOT NULL,
+    PRIMARY KEY (kind, ref_id)
+);
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -482,6 +563,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V8),
     Migration(_SCHEMA_V9),
     Migration(_SCHEMA_V10),
+    Migration(_SCHEMA_V11),
 )
 
 
