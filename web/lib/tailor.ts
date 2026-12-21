@@ -18,16 +18,19 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync 
 import path from "node:path"
 
 import { db, dbPath, localDay, localTime, utcNow } from "./db"
-import { isAlive, projectDir, uvCommand } from "./run"
-import { parseQuestions, MISSING_ORDER, type MissingStatus, type Tailored, type TailoredResume, type TailorFailure, type TailorPlan, type TailorRunState } from "./tailor-shared"
+import { isAlive, projectDir, readRunState, uvCommand } from "./run"
+import { readBatch, readBatchSettings } from "./tailor-batch"
+import { parseQuestions, MISSING_ORDER, type BatchProgress, type MissingStatus, type Tailored, type TailoredResume, type TailorFailure, type TailorPlan, type TailorRunState } from "./tailor-shared"
 
 const SENT_STATUSES = ["applied", "interviewing", "offer"]
 
 export const tailorProgressFile = () => path.join(path.dirname(dbPath()), "tailor-progress.json")
 export const tailorLog = () => path.join(path.dirname(dbPath()), "logs", "last-tailor.log")
+/** "Tailor top matches now"'s output (the daily batch writes to daily.log with the 7:00 run). */
+export const batchLog = () => path.join(path.dirname(dbPath()), "logs", "last-tailor-batch.log")
 export const applicationsRoot = () => path.join(projectDir(), "applications")
 
-type Spawned = { pid: number; at: string; jobId: string; exited: boolean; code: number | null; /** The progress file as it was at the spawn. */ fileStamp: string }
+type Spawned = { pid: number; at: string; jobId: string | null; batch: boolean; exited: boolean; code: number | null; /** The progress file as it was at the spawn. */ fileStamp: string }
 const holder = globalThis as unknown as { __jobTrackerTailor?: Spawned }
 
 /** A live pid that is really a tailor process (after a reboot, a stale pid may be something else). */
@@ -62,9 +65,9 @@ function readJson(file: string): Record<string, unknown> | null {
 }
 
 /** The log's last "tailor: …" line, for an error the progress file doesn't describe. */
-function lastLogLine(): string {
+function lastLogLine(file = tailorLog()): string {
   try {
-    const lines = readFileSync(/*turbopackIgnore: true*/ tailorLog(), "utf8").split("\n").map((l) => l.trim()).filter(Boolean)
+    const lines = readFileSync(/*turbopackIgnore: true*/ file, "utf8").split("\n").map((l) => l.trim()).filter(Boolean)
     return [...lines].reverse().find((l) => l.startsWith("tailor:")) ?? lines.at(-1) ?? ""
   } catch {
     return ""
@@ -89,10 +92,22 @@ function failureOf(raw: unknown, exitCode: number | null): TailorFailure | null 
   return { kind, message, failures, questions: strings(e.questions), dropped: strings(e.dropped) }
 }
 
+/** The progress file's "batch" field (tailor/progress.py), or null for a single job's run. */
+function batchOf(raw: unknown): BatchProgress | null {
+  const b = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null
+  const id = int(b?.id)
+  const total = int(b?.total)
+  if (!b || id === null || total === null) return null
+  return { id, index: Math.max(0, int(b.index) ?? 0), total: Math.max(0, total), trigger: b.trigger === "daily" ? "daily" : "manual" }
+}
+
 /** Where tailoring stands: a run going (with its step), or how the last one ended. */
 export function readTailorState(): TailorRunState {
   const p = readJson(tailorProgressFile())
-  const startedAt = str(p?.started_at)
+  const batch = batchOf(p?.batch)
+  // A batch's "started_at" is its current job's; the batch's own start is in its field.
+  const startedAt = batch ? (str((p?.batch as Record<string, unknown>).started_at) ?? str(p?.started_at)) : str(p?.started_at)
+  const jobStartedAt = str(p?.started_at)
   // A live `python -m tailor` is running however long it has taken (it holds the lock, so it
   // would turn a new start away anyway); a dead or reused pid is a crash.
   if (p?.state === "running" && startedAt && isTailor(p.pid)) {
@@ -105,13 +120,24 @@ export function readTailorState(): TailorRunState {
       step: Math.max(0, Math.min(6, step)),
       rewrite: int(p.rewrite),
       startedAt: startedAt!,
-      startedTime: timeOf(startedAt) ?? "",
+      startedTime: timeOf(jobStartedAt) ?? "",
+      ...(batch ? { batch } : {}),
     }
   }
   const spawned = holder.__jobTrackerTailor
   const spawnedNewer = !!spawned && (!startedAt || Date.parse(startedAt) < Date.parse(spawned.at))
   if (spawned && spawnedNewer && !spawned.exited && isAlive(spawned.pid)) {
-    return { running: true, jobId: spawned.jobId, company: null, title: null, step: 0, rewrite: null, startedAt: spawned.at, startedTime: timeOf(spawned.at) ?? "" }
+    return {
+      running: true,
+      jobId: spawned.jobId,
+      company: null,
+      title: null,
+      step: 0,
+      rewrite: null,
+      startedAt: spawned.at,
+      startedTime: timeOf(spawned.at) ?? "",
+      ...(spawned.batch ? { batch: { id: 0, index: 0, total: readBatchSettings().count, trigger: "manual" as const } } : {}),
+    }
   }
   // It ended before Python wrote its file (exit 2, or 5: another run held the lock). Only while
   // the file is as it was at the spawn: if another run has written it since (the one that held
@@ -127,7 +153,8 @@ export function readTailorState(): TailorRunState {
         startedAt: spawned.at,
         finishedTime: null,
         exitCode: spawned.code,
-        failure: spawned.code === 0 ? null : failureOf({ message: lastLogLine() }, spawned.code),
+        failure: spawned.code === 0 ? null : failureOf({ message: lastLogLine(spawned.batch ? batchLog() : tailorLog()) }, spawned.code),
+        ...(spawned.batch ? { batch: null } : {}),
       },
     }
   }
@@ -143,7 +170,8 @@ export function readTailorState(): TailorRunState {
       startedAt,
       finishedTime: crashed ? null : timeOf(str(p.finished_at)),
       exitCode,
-      failure: failureOf(p.error, exitCode),
+      failure: batch ? null : failureOf(p.error, exitCode),
+      ...(batch ? { batch: readBatch(batch.id, () => false) } : {}),
     },
   }
 }
@@ -169,12 +197,30 @@ export function startTailor(jobId: string): Promise<StartTailorResult> {
   return starting
 }
 
-async function spawnTailor(jobId: string): Promise<StartTailorResult> {
+/**
+ * "Tailor top matches now": `python -m tailor --batch` in the background, with Settings' count.
+ * Refused while a tailor run is going (busy), while a check or re-score is (the scores aren't final
+ * until it ends), or with the count at 0.
+ */
+export function startTailorBatch(): Promise<StartTailorResult> {
+  if (starting) return starting.then((r) => (r.ok ? { ok: false, busy: true, state: readTailorState() } : r))
+  starting = (async (): Promise<StartTailorResult> => {
+    if (readRunState().running) return { ok: false, busy: false, error: "a check or re-score is going; try again once it's done" }
+    if (readBatchSettings().count === 0) return { ok: false, busy: false, error: "the number to tailor is 0" }
+    return spawnTailor(null)
+  })().finally(() => {
+    starting = null
+  })
+  return starting
+}
+
+async function spawnTailor(jobId: string | null): Promise<StartTailorResult> {
   const before = readTailorState()
   if (before.running) return { ok: false, busy: true, state: before }
   const fileStamp = stampOf(readJson(tailorProgressFile()))
   const project = projectDir()
-  const log = tailorLog()
+  const batch = jobId === null
+  const log = batch ? batchLog() : tailorLog()
   let out: number
   try {
     mkdirSync(/*turbopackIgnore: true*/ path.dirname(log), { recursive: true })
@@ -183,7 +229,7 @@ async function spawnTailor(jobId: string): Promise<StartTailorResult> {
     return { ok: false, busy: false, error: `couldn't write ${path.relative(project, log)}: ${(e as Error).message}` }
   }
   try {
-    const child = spawn(/*turbopackIgnore: true*/ uvCommand(), ["run", "--project", project, "python", "-m", "tailor", "--job", jobId, "--db", dbPath()], {
+    const child = spawn(/*turbopackIgnore: true*/ uvCommand(), ["run", "--project", project, "python", "-m", "tailor", ...(batch ? ["--batch", "--trigger", "manual"] : ["--job", jobId]), "--db", dbPath()], {
       cwd: project,
       detached: true,
       stdio: ["ignore", out, out],
@@ -196,7 +242,7 @@ async function spawnTailor(jobId: string): Promise<StartTailorResult> {
       )
     })
     if (!started.ok || child.pid === undefined) return { ok: false, busy: false, error: started.ok ? "tailoring didn't start" : started.error }
-    const record: Spawned = { pid: child.pid, at: utcNow(), jobId, exited: false, code: null, fileStamp }
+    const record: Spawned = { pid: child.pid, at: utcNow(), jobId, batch, exited: false, code: null, fileStamp }
     holder.__jobTrackerTailor = record
     child.once("exit", (code) => {
       record.exited = true

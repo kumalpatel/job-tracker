@@ -8,6 +8,8 @@ import "server-only"
 import { bumpWriteCounter, inTransaction, utcNow } from "./db"
 import { isFiltersInput, parseFilters, storedFilters, withPlacesFrom } from "./filters"
 import { clampAging, clampCutoff } from "./lifecycle"
+import { parseBatchSettings } from "./tailor-batch"
+import { clampBatchCount } from "./tailor-shared"
 import type { AgingRule } from "./types"
 
 export type StoreResult = { ok: true } | { ok: false; error: string }
@@ -41,9 +43,13 @@ const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFin
  * same way the page does. Either may be left out. Throws if the database can't be written.
  */
 export function storeLists(input: unknown): StoreResult {
-  const { aging, cutoff } = (input && typeof input === "object" ? input : {}) as { aging?: Partial<AgingRule>; cutoff?: unknown }
+  const { aging, cutoff, tailor } = (input && typeof input === "object" ? input : {}) as { aging?: Partial<AgingRule>; cutoff?: unknown; tailor?: unknown }
   if (aging !== undefined && (!isNum(aging?.olderAfterDays) || !isNum(aging?.hideAfterDays))) return { ok: false, error: "the days weren't valid" }
   if (cutoff !== undefined && !isNum(cutoff)) return { ok: false, error: "the cutoff wasn't valid" }
+  if (tailor !== undefined) {
+    const result = storeTailorBatch(tailor)
+    if (!result.ok || (aging === undefined && cutoff === undefined)) return result
+  }
   if (aging === undefined && cutoff === undefined) return { ok: true }
   inTransaction((conn) => {
     const put = conn.prepare(
@@ -55,6 +61,33 @@ export function storeLists(input: unknown): StoreResult {
       put.run("aging", JSON.stringify(clampAging(rule, rule)), now)
     }
     if (cutoff !== undefined) put.run("cutoff", JSON.stringify(clampCutoff(cutoff as number)), now)
+    bumpWriteCounter(conn)
+  })
+  return { ok: true }
+}
+
+/**
+ * Overnight tailoring (`tailor_batch`): its switch and how many to tailor (0 to 15). Either may be
+ * left out; the other keeps its saved value. Throws if the database can't be written.
+ */
+export function storeTailorBatch(input: unknown): StoreResult {
+  const { on, count } = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as { on?: unknown; count?: unknown }
+  if (on !== undefined && typeof on !== "boolean") return { ok: false, error: "the switch wasn't valid" }
+  if (count !== undefined && !isNum(count)) return { ok: false, error: "the number wasn't valid" }
+  if (on === undefined && count === undefined) return { ok: false, error: "nothing to save" }
+  inTransaction((conn) => {
+    const row = conn.prepare("SELECT value FROM app_settings WHERE key = 'tailor_batch'").get() as { value: string } | undefined
+    let stored: unknown
+    try {
+      stored = row ? JSON.parse(row.value) : undefined
+    } catch {
+      stored = undefined // unreadable: the defaults, as Python reads it
+    }
+    const current = parseBatchSettings(stored)
+    const next = { on: on === undefined ? current.on : on, count: count === undefined ? current.count : clampBatchCount(count as number) }
+    conn
+      .prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('tailor_batch', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+      .run(JSON.stringify(next), utcNow())
     bumpWriteCounter(conn)
   })
   return { ok: true }

@@ -9,7 +9,7 @@ import "server-only"
  * passed on to Python with the rest of the environment.
  */
 import { execFile } from "node:child_process"
-import { existsSync, readlinkSync } from "node:fs"
+import { existsSync, readFileSync, readlinkSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
@@ -38,6 +38,51 @@ export function macTimeZone(): string | null {
 
 export function readSchedule(): Schedule {
   return { on: existsSync(/*turbopackIgnore: true*/ plistFile()), time: DAILY_TIME, timeZone: macTimeZone() }
+}
+
+/**
+ * On, but written before overnight tailoring: its command has no --daily, so the 7:00 run collects
+ * and never tailors (job_tracker/schedule.py is_outdated). launchd's files are XML plists.
+ */
+export function scheduleOutdated(): boolean {
+  let text: string
+  try {
+    text = readFileSync(/*turbopackIgnore: true*/ plistFile(), "utf8")
+  } catch {
+    return false // off
+  }
+  return !/<string>--daily<\/string>/.test(text)
+}
+
+const upgrade = globalThis as unknown as { __jobTrackerScheduleUpgrade?: Promise<void>; __jobTrackerScheduleUpgradeFailed?: boolean }
+
+/**
+ * Bring an outdated daily-check file up to date (`run_feed.py --schedule upgrade`, which keeps the
+ * file's own database): Settings calls this as it loads (Kumal, Dec 2026: update the old file by
+ * itself). One at a time, and only while the file is outdated. A failure (say a check is going,
+ * which Python refuses to interrupt) is only logged and not tried again until the server restarts,
+ * so a broken launchctl isn't called on every visit; the old file keeps working as before.
+ */
+export function upgradeOutdatedSchedule(): Promise<void> {
+  if (upgrade.__jobTrackerScheduleUpgradeFailed || !scheduleOutdated()) return Promise.resolve()
+  const project = projectDir()
+  upgrade.__jobTrackerScheduleUpgrade ??= new Promise<void>((resolve) => {
+    execFile(
+      /*turbopackIgnore: true*/ uvCommand(),
+      ["run", "--project", project, "python", path.join(project, "run_feed.py"), "--schedule", "upgrade"],
+      { cwd: project, env: process.env, timeout: 60_000 },
+      (err, _stdout, stderr) => {
+        if (err) {
+          upgrade.__jobTrackerScheduleUpgradeFailed = true
+          console.error("[schedule] couldn't update the daily check for overnight tailoring:", String(stderr).trim() || err.message)
+        }
+        resolve()
+      },
+    )
+  }).finally(() => {
+    upgrade.__jobTrackerScheduleUpgrade = undefined
+  })
+  return upgrade.__jobTrackerScheduleUpgrade
 }
 
 export type ScheduleResult = { ok: true; schedule: Schedule; warning: string | null } | { ok: false; schedule: Schedule; error: string }

@@ -21,8 +21,9 @@ import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { parseFilters, parseSources } from "./filters"
 import { safeUrl } from "./format"
 import { readSchedule } from "./schedule"
-import { readTailored } from "./tailor"
-import type { Tailored } from "./tailor-shared"
+import { readTailored, readTailorState } from "./tailor"
+import { readBatch, readBatchFailure, readBatchSettings, readTailoredOrTried } from "./tailor-batch"
+import type { Tailored, TailorBatchInfo } from "./tailor-shared"
 import { clampAging, clampCutoff, isFamily, isJobId, isStatus } from "./lifecycle"
 import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Schedule, Settings, Source, SourceCheck, SourceInfo, SourceKey, Status, StatusEvent } from "./types"
 
@@ -55,13 +56,26 @@ export async function getJob(id: string): Promise<Job | null> {
 export async function getTailored(id: string): Promise<Tailored> {
   await connection()
   if (!isJobId(id)) return { latest: null, sent: null, plan: { kind: "first" } }
-  return readTailored(id)
+  return { ...readTailored(id), batchFailure: readBatchFailure(id) }
 }
 
 /** Aging rule, score cutoff and the filters every new job is checked against. */
 export async function getSettings(): Promise<Settings> {
   await connection()
   return cachedSettings(dataVersion())
+}
+
+/**
+ * Overnight tailoring: its Settings, the latest batch and which jobs a batch passes over. Read per
+ * request, like the tailor run itself (a batch writes outside the dashboard).
+ */
+export async function getTailorBatch(): Promise<TailorBatchInfo> {
+  await connection()
+  const state = readTailorState()
+  // A batch the database calls running is live while a tailor run is going for it (or is just
+  // starting: the file names no job or batch for its first moment).
+  const live = (id: number) => state.running && (state.batch ? state.batch.id === id : state.jobId === null)
+  return { settings: readBatchSettings(), latest: readBatch(null, live), tried: readTailoredOrTried() }
 }
 
 /** Postings you opened, by job id: when, and the "Did you apply?" answer so far. */

@@ -1,0 +1,180 @@
+// @vitest-environment node
+/**
+ * Overnight tailoring's server side: reading the latest batch and how each job went, which jobs a
+ * batch passes over, a batch's failure for a job page, saving the Settings (and its beacon path),
+ * refusing "Tailor top matches now" while a check runs, and the old daily-check file.
+ */
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { buildFixtureDb, type FixtureDb } from "./fixtures/db"
+
+vi.mock("next/cache", () => ({ cacheTag: () => {}, cacheLife: () => {}, updateTag: vi.fn() }))
+vi.mock("next/server", () => ({ connection: async () => {} }))
+
+let fx: FixtureDb
+let batch: typeof import("@/lib/tailor-batch")
+let store: typeof import("@/lib/settings-store")
+let tailor: typeof import("@/lib/tailor")
+let dbm: typeof import("@/lib/db")
+let raw: DatabaseSync
+
+beforeAll(async () => {
+  fx = buildFixtureDb()
+  process.env.JOB_TRACKER_DB = fx.file
+  delete process.env.JOB_TRACKER_TZ
+  process.env.JOB_TRACKER_PROJECT = mkdtempSync(path.join(os.tmpdir(), "job-tracker-batch-"))
+  batch = await import("@/lib/tailor-batch")
+  store = await import("@/lib/settings-store")
+  tailor = await import("@/lib/tailor")
+  dbm = await import("@/lib/db")
+  raw = new DatabaseSync(fx.file)
+}, 60_000)
+
+afterAll(() => {
+  raw?.close()
+  dbm?.closeDb()
+})
+
+beforeEach(() => {
+  raw.exec("DELETE FROM tailor_batch_jobs; DELETE FROM tailor_batches; DELETE FROM applications; DELETE FROM app_settings WHERE key = 'tailor_batch'")
+})
+
+const id = (n: number) => fx.idOf(`gen-${n}`)
+const addBatch = (state: string, at = "2026-12-20T14:04:00+00:00", reason: string | null = null) =>
+  Number(raw.prepare("INSERT INTO tailor_batches (trigger, started_at, finished_at, state, total, stop_reason) VALUES ('daily', ?, ?, ?, 4, ?)").run(at, at, state, reason).lastInsertRowid)
+const addJob = (b: number, job: string, pos: number, outcome: string, error: unknown = null, at = "2026-12-20T14:10:00+00:00") =>
+  raw.prepare("INSERT INTO tailor_batch_jobs (batch_id, job_id, position, outcome, error, finished_at) VALUES (?, ?, ?, ?, ?, ?)").run(b, Number(job), pos, outcome, error ? JSON.stringify(error) : null, at)
+
+describe("reading a batch", () => {
+  it("the latest, with each job in order and the ready / need-a-look counts", () => {
+    addBatch("done", "2026-12-19T14:04:00+00:00")
+    const b = addBatch("done")
+    addJob(b, id(1), 1, "ready")
+    addJob(b, id(2), 2, "needs_answers")
+    addJob(b, id(3), 3, "failed", { kind: "too_long", message: "x", dropped: [] })
+    addJob(b, id(4), 4, "skipped")
+    const s = batch.readBatch(null, () => false)!
+    expect(s.id).toBe(b)
+    expect(s.jobs.map((j) => [j.jobId, j.outcome])).toEqual([[id(1), "ready"], [id(2), "needs_answers"], [id(3), "failed"], [id(4), "skipped"]])
+    expect([s.ready, s.needsLook, s.skipped, s.total]).toEqual([1, 2, 1, 4])
+    expect([s.startedOn, s.startedTime, s.trigger]).toEqual(["2026-12-20", "7:04 AM", "daily"])
+  })
+
+  it("marks a job hidden since the batch (excluded now) as having no page", () => {
+    const b = addBatch("done")
+    addJob(b, id(1), 1, "ready")
+    addJob(b, id(2), 2, "failed", { kind: "fact_check", message: "m" })
+    const before = raw.prepare("SELECT excluded_reason FROM jobs WHERE id = ?").get(Number(id(2))) as { excluded_reason: string | null }
+    raw.prepare("UPDATE jobs SET excluded_reason = 'filter' WHERE id = ?").run(Number(id(2)))
+    try {
+      expect(batch.readBatch(null, () => false)!.jobs.map((j) => j.hasPage)).toEqual([true, false])
+    } finally {
+      raw.prepare("UPDATE jobs SET excluded_reason = ? WHERE id = ?").run(before.excluded_reason, Number(id(2)))
+    }
+  })
+
+  it("one the database still calls running, with no tailor run going, ended unexpectedly", () => {
+    const b = addBatch("running")
+    expect(batch.readBatch(null, () => false)!.state).toBe("crashed")
+    expect(batch.readBatch(null, (x) => x === b)!.state).toBe("running")
+  })
+
+  it("none yet", () => {
+    expect(batch.readBatch(null, () => false)).toBeNull()
+  })
+})
+
+describe("which jobs a batch passes over", () => {
+  it("tailored ones and ones that failed the fact check or one page; not skipped ones or plain errors", () => {
+    raw.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, 'applications/a', 't', 't')").run(Number(id(1)))
+    const b = addBatch("done")
+    addJob(b, id(2), 1, "failed", { kind: "fact_check", message: "m" })
+    addJob(b, id(3), 2, "skipped")
+    addJob(b, id(4), 3, "failed", { kind: "error", message: "the build didn't run" })
+    addJob(b, id(5), 4, "failed", { kind: "too_long", message: "m", dropped: [] })
+    expect(batch.readTailoredOrTried().sort()).toEqual([id(1), id(2), id(5)].sort())
+  })
+})
+
+describe("a batch's failure on the job page", () => {
+  it("shows until a resume is made after it", () => {
+    const b = addBatch("done")
+    addJob(b, id(1), 1, "failed", { kind: "fact_check", message: "m", failures: [{ claim_id: "summary", text: "Led 12", problem: "No" }], questions: ["Did you lead?"] })
+    const f = batch.readBatchFailure(id(1))!
+    expect(f.retried).toBe(false)
+    expect(f.failure).toEqual({ kind: "fact_check", message: "m", failures: [{ claimId: "summary", text: "Led 12", problem: "No" }], questions: ["Did you lead?"], dropped: [] })
+    raw.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, 'applications/b', ?, ?)").run(Number(id(1)), "2026-12-20T15:00:00+00:00", "2026-12-20T15:00:00+00:00")
+    expect(batch.readBatchFailure(id(1))).toBeNull()
+  })
+
+  it("an error keeps only its first line", () => {
+    addJob(addBatch("done"), id(2), 1, "failed", { kind: "error", message: "parse: the posting gave no keywords\nmore" })
+    expect(batch.readBatchFailure(id(2))!.failure.message).toBe("parse: the posting gave no keywords")
+    expect(batch.readBatchFailure(id(2))!.retried).toBe(true)
+  })
+})
+
+describe("the Settings", () => {
+  const stored = () => JSON.parse((raw.prepare("SELECT value FROM app_settings WHERE key = 'tailor_batch'").get() as { value: string }).value)
+
+  it("default on and 5; reads like Python does", () => {
+    expect(batch.readBatchSettings()).toEqual({ on: true, count: 5 })
+    expect(batch.parseBatchSettings({ on: "yes", count: 99 })).toEqual({ on: true, count: 15 })
+    expect(batch.parseBatchSettings({ on: false, count: 2.5 })).toEqual({ on: false, count: 5 })
+  })
+
+  it("saves the switch and the count separately, each keeping the other; the count stays 0 to 15", () => {
+    expect(store.storeTailorBatch({ count: 9 })).toEqual({ ok: true })
+    expect(store.storeTailorBatch({ on: false })).toEqual({ ok: true })
+    expect(stored()).toEqual({ on: false, count: 9 })
+    store.storeTailorBatch({ count: 40 })
+    expect(stored().count).toBe(15)
+    store.storeTailorBatch({ count: -3 })
+    expect(stored().count).toBe(0)
+    expect(store.storeTailorBatch({ on: "no" })).toMatchObject({ ok: false })
+    expect(store.storeTailorBatch({})).toMatchObject({ ok: false })
+  })
+
+  it("the page-unload beacon path (storeLists) takes it too", () => {
+    expect(store.storeLists({ tailor: { count: 7 } })).toEqual({ ok: true })
+    expect(stored()).toEqual({ on: true, count: 7 })
+  })
+})
+
+describe("Tailor top matches now", () => {
+  it("is refused while a check or re-score is going", async () => {
+    const run = await import("@/lib/run")
+    const spy = vi.spyOn(run, "readRunState").mockReturnValue({ running: true, kind: "collect", startedAt: "x", startedTime: "7:02 AM", stage: "boards", done: 1, total: 9 })
+    try {
+      expect(await tailor.startTailorBatch()).toEqual({ ok: false, busy: false, error: "a check or re-score is going; try again once it's done" })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("is refused with the count at 0", async () => {
+    store.storeTailorBatch({ count: 0 })
+    expect(await tailor.startTailorBatch()).toEqual({ ok: false, busy: false, error: "the number to tailor is 0" })
+  })
+})
+
+describe("the daily-check file from before overnight tailoring", () => {
+  it("is outdated without --daily, current with it, and not outdated when off", async () => {
+    const agents = mkdtempSync(path.join(os.tmpdir(), "job-tracker-agents-"))
+    process.env.JOB_TRACKER_AGENTS_DIR = agents
+    const schedule = await import("@/lib/schedule")
+    expect(schedule.scheduleOutdated()).toBe(false)
+    mkdirSync(agents, { recursive: true })
+    const plist = (extra: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>uv</string><string>--db</string><string>x.db</string>${extra}</array></dict></plist>`
+    writeFileSync(schedule.plistFile(), plist(""))
+    expect(schedule.scheduleOutdated()).toBe(true)
+    writeFileSync(schedule.plistFile(), plist("<string>--daily</string>"))
+    expect(schedule.scheduleOutdated()).toBe(false)
+  })
+})

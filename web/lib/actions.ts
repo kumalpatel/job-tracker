@@ -16,11 +16,11 @@ import { headers } from "next/headers"
 import { JOBS_TAG } from "./data"
 import { bumpWriteCounter, inTransaction, jobExists, localDay, utcNow } from "./db"
 import { isSourceKey, parseSources, SOURCE_KEYS } from "./filters"
-import { storeFilters, storeLists } from "./settings-store"
+import { storeFilters, storeLists, storeTailorBatch } from "./settings-store"
 import { awaitsAnswer, isJobId, isStatus } from "./lifecycle"
 import { startRun } from "./run"
 import { onThisComputer } from "./same-origin"
-import { startTailor, type StartTailorResult } from "./tailor"
+import { startTailor, startTailorBatch, type StartTailorResult } from "./tailor"
 import { readSchedule, setSchedule } from "./schedule"
 import type { AgingRule, Filters, RunState, Schedule, SourceKey, Status } from "./types"
 
@@ -194,6 +194,11 @@ export async function saveNotYet(input: { jobId: string }): Promise<WriteResult>
   )
 }
 
+/** Overnight tailoring's switch or how many to tailor (Settings). */
+export async function saveTailorBatch(input: { on?: boolean; count?: number }): Promise<WriteResult> {
+  return write(() => storeTailorBatch(input))
+}
+
 /** The aging rule and score cutoff from Settings, kept sane the same way the page does. */
 export async function saveSettings(input: { aging?: AgingRule; cutoff?: number }): Promise<WriteResult> {
   return write(() => storeLists(input))
@@ -290,6 +295,17 @@ export async function startTailoring(jobId: unknown): Promise<StartTailorResult>
     return await startTailor(jobId)
   } catch (e) {
     console.error("[actions] tailoring didn't start:", e)
+    return { ok: false, busy: false, error: "tailoring didn't start" }
+  }
+}
+
+/** Settings' "Tailor top matches now": the overnight batch, started by hand (tests and catching up). */
+export async function startTopMatches(): Promise<StartTailorResult> {
+  if (!onThisComputer(await headers())) return { ok: false, busy: false, error: "not from this app" }
+  try {
+    return await startTailorBatch()
+  } catch (e) {
+    console.error("[actions] the batch didn't start:", e)
     return { ok: false, busy: false, error: "tailoring didn't start" }
   }
 }

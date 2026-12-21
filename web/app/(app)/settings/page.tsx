@@ -1,13 +1,16 @@
 import type { Metadata } from "next"
+import { headers } from "next/headers"
 import { Suspense } from "react"
 
 import { SettingsPage } from "@/components/pages/settings"
-import { saveFilters, saveSource } from "@/lib/actions"
-import { getResume, getSettings, getSources } from "@/lib/data"
+import { saveFilters, saveSource, saveTailorBatch } from "@/lib/actions"
+import { getResume, getSettings, getSources, getTailorBatch } from "@/lib/data"
+import { onThisComputer } from "@/lib/same-origin"
+import { upgradeOutdatedSchedule } from "@/lib/schedule"
 
 export const metadata: Metadata = { title: "Settings" }
 
-const writes = { saveFilters, saveSource }
+const writes = { saveFilters, saveSource, saveTailorBatch }
 
 export default function Page() {
   // Read per request from the database, so inside Suspense.
@@ -19,6 +22,20 @@ export default function Page() {
 }
 
 async function WithData() {
-  const [settings, sources, resume] = await Promise.all([getSettings(), getSources(), getResume()])
-  return <SettingsPage filters={settings.filters} passing={settings.passing} movingPassing={settings.movingPassing} filtersPending={settings.filtersPending} sources={sources} resume={resume} writes={writes} />
+  // A daily-check file from before overnight tailoring is brought up to date in the background,
+  // only when Settings is opened on this computer (like the daily-run switch, lib/actions.ts).
+  if (onThisComputer(await headers())) void upgradeOutdatedSchedule()
+  const [settings, sources, resume, tailorBatch] = await Promise.all([getSettings(), getSources(), getResume(), getTailorBatch()])
+  return (
+    <SettingsPage
+      filters={settings.filters}
+      passing={settings.passing}
+      movingPassing={settings.movingPassing}
+      filtersPending={settings.filtersPending}
+      sources={sources}
+      resume={resume}
+      tailorBatch={tailorBatch}
+      writes={writes}
+    />
+  )
 }

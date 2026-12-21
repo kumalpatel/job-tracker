@@ -13,8 +13,8 @@ import { DatabaseSync } from "node:sqlite"
 
 import { isJobId } from "./lifecycle"
 
-/** The schema version (PRAGMA user_version) this app needs: v6 added the dashboard's tables, v7 jobs.move_for, v8 applications (tailored resumes). */
-export const SCHEMA_VERSION = 8
+/** The schema version (PRAGMA user_version) this app needs: v6 added the dashboard's tables, v7 jobs.move_for, v8 applications (tailored resumes), v9 overnight tailoring's batches. */
+export const SCHEMA_VERSION = 9
 
 export const dbPath = () => process.env.JOB_TRACKER_DB ?? path.resolve(process.cwd(), "..", "data", "job_tracker.db")
 

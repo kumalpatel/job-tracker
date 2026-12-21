@@ -23,9 +23,14 @@ export type TailorFailure = {
   dropped: string[]
 }
 
+/** Where an overnight batch is (tailor/batch.py): its `index`-th job (from 1) of `total`. */
+export type BatchProgress = { id: number; index: number; total: number; trigger: BatchTrigger }
+export type BatchTrigger = "daily" | "manual"
+
 export type TailorRunState =
   | {
       running: true
+      /** null between a batch's jobs. */
       jobId: string | null
       company: string | null
       title: string | null
@@ -34,6 +39,8 @@ export type TailorRunState =
       rewrite: number | null
       startedAt: string
       startedTime: string
+      /** Set while an overnight batch is going (it tailors one job after another). */
+      batch?: BatchProgress | null
     }
   | {
       running: false
@@ -45,8 +52,70 @@ export type TailorRunState =
         finishedTime: string | null
         exitCode: number | null
         failure: TailorFailure | null
+        /** The run was an overnight batch: how it went. Its jobId is null (no job page takes its ending). */
+        batch?: BatchSummary | null
       } | null
     }
+
+/* ---------------- overnight tailoring ---------------- */
+
+export type BatchOutcome = "ready" | "needs_answers" | "failed" | "skipped"
+
+/** The latest overnight batch, for Home, Settings and the end-of-batch toast. */
+export type BatchSummary = {
+  id: number
+  trigger: BatchTrigger
+  /** crashed: still "running" in the database, but no tailor run is going (the Mac shut down, say). */
+  state: "running" | "done" | "stopped" | "failed" | "crashed"
+  /** ISO day and "7:02 AM", in the app's time zone. */
+  startedOn: string
+  startedTime: string
+  finishedTime: string | null
+  /** How many jobs it picked. */
+  total: number
+  stopReason: string | null
+  /** Every job it got to, in order (best first), skipped ones included. */
+  /** hasPage false: the job has no page now (say a filter change hid it), so its row isn't a link. */
+  jobs: { jobId: string; title: string; company: string; outcome: BatchOutcome; hasPage?: boolean }[]
+  ready: number
+  /** Couldn't be tailored, or tailored with questions to answer. */
+  needsLook: number
+  skipped: number
+}
+
+/** What Home and Settings read about overnight tailoring. */
+export type TailorBatchInfo = {
+  settings: TailorBatchSettings
+  latest: BatchSummary | null
+  /** Job ids a batch passes over: tailored already, or a batch found they can't be tailored. */
+  tried: string[]
+}
+
+/** The Settings that drive it: `app_settings` key `tailor_batch`. */
+export type TailorBatchSettings = { on: boolean; count: number }
+export const BATCH_DEFAULT: TailorBatchSettings = { on: true, count: 5 }
+export const BATCH_MAX = 15
+export const clampBatchCount = (n: number) => Math.min(BATCH_MAX, Math.max(0, Math.round(n)))
+
+/** "8 resumes ready, 2 need a look" · "5 resumes ready" · "1 resume needs a look" · "No resumes tailored". */
+export function batchHeadline(b: Pick<BatchSummary, "ready" | "needsLook">): string {
+  const resumes = (n: number) => `${n} ${n === 1 ? "resume" : "resumes"}`
+  if (b.ready && b.needsLook) return `${resumes(b.ready)} ready, ${b.needsLook} ${b.needsLook === 1 ? "needs" : "need"} a look`
+  if (b.ready) return `${resumes(b.ready)} ready`
+  if (b.needsLook) return `${resumes(b.needsLook)} ${b.needsLook === 1 ? "needs" : "need"} a look`
+  return "No resumes tailored"
+}
+
+/** Why a batch ended early, as a sentence, or null when it tried every job. */
+export function batchStopped(b: Pick<BatchSummary, "state" | "stopReason" | "jobs" | "total">): string | null {
+  const why = b.state === "crashed" ? "it ended unexpectedly" : b.state === "stopped" || b.state === "failed" ? (b.stopReason ?? "something went wrong") : null
+  if (!why) return null
+  const done = b.jobs.length
+  return done === 0 ? `Stopped before the first one: ${why}.` : `Stopped after ${done} of ${b.total}: ${why}.`
+}
+
+/** "Tailoring 3 of 5". */
+export const batchStep = (p: Pick<BatchProgress, "index" | "total">) => `Tailoring ${Math.max(1, p.index)} of ${p.total}`
 
 export type MissingStatus = "ask" | "in_library" | "not_in_library" | "left_off" | "never_used"
 export const MISSING_ORDER: MissingStatus[] = ["ask", "in_library", "not_in_library", "left_off", "never_used"]
@@ -96,6 +165,8 @@ export type Tailored = {
   /** The newest sent one, when a newer copy exists ("Open the one you sent"). */
   sent: TailoredResume | null
   plan: TailorPlan
+  /** An overnight batch couldn't tailor this job, and no resume was made since (`at`: when it gave up). */
+  batchFailure?: { at: string; failure: TailorFailure; /** The next batch tries it again (not the fact check or one page). */ retried: boolean } | null
 }
 
 /** "Step 3 of 6 · Writing the resume · rewrite 1 of 2". */

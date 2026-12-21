@@ -2,30 +2,34 @@
 
 /**
  * The calm home. Four blocks, each a doorway to its own page: the lifecycle in numbers, best new
- * matches, to apply, and where applications stand.
+ * matches, to apply, and where applications stand. On a day overnight tailoring ran, a Tailored
+ * resumes block sits under the numbers.
  */
 import { Bookmark, ChartNoAxesGantt, ChevronRight, Sparkles } from "lucide-react"
 import Link from "next/link"
 
 import { MatchRow, ToApplyRow } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
-import { useNextCheck } from "@/components/app/run-provider"
+import { useNextCheck, useRun } from "@/components/app/run-provider"
 import { Block, Empty, PageHeader } from "@/components/app/page-parts"
+import { TailoredBatch } from "@/components/app/tailored-batch"
 import { focusRing, shell, STATUS_STYLE, typeScale } from "@/components/app/styles"
 import { Timeline } from "@/components/app/timeline"
 import { formatLongDate } from "@/lib/format"
 import { freshPhrase } from "@/lib/lifecycle"
 import { applicationsHref, ROUTES } from "@/lib/routes"
+import type { BatchSummary } from "@/lib/tailor-shared"
 import { cn } from "@/lib/utils"
 
 const TOP_MATCHES = 5
 const TOP_TO_APPLY = 3
 const TOP_APPLICATIONS = 6
 
-export function Home() {
+export function Home({ batch = null }: { batch?: BatchSummary | null }) {
   const L = useLifecycle()
   const { lists, counts } = L
   const nextCheck = useNextCheck()
+  const { schedule } = useRun()
   const nextInterview = lists.applications.find((j) => j.status === "interviewing" && j.next)?.next
   const active = lists.applications
 
@@ -43,6 +47,8 @@ export function Home() {
       </PageHeader>
 
       <Numbers />
+
+      <TailoredBatch latest={batch} today={L.today} dailyOn={schedule.on} />
 
       <div className="grid gap-6 md:gap-8 lg:grid-cols-12">
         <Block
