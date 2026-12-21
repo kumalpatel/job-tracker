@@ -4,7 +4,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# Data (the database and resume stay local)
+# Data (the database and resume stay local). This also keeps the Gmail sign-in out of Git:
+# data/gmail-client-secret.json (the OAuth client) and data/gmail-token.json (the refresh token).
 data/*
 !data/.gitkeep
 !data/companies.yaml
