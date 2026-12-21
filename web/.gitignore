@@ -16,6 +16,8 @@
 # next.js
 /.next/
 /.next-e2e/
+# A second dev server for reviews, beside yours (NEXT_DIST_DIR=.next-review)
+/.next-review/
 /out/
 
 # production
