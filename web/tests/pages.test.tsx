@@ -593,6 +593,30 @@ describe("Settings", () => {
     expect(sessionStorage.getItem("job-tracker:unsent")).toBeNull()
   })
 
+  it("remembers a beaconed tailoring count for the reload, and saves it the normal way", async () => {
+    const sendBeacon = vi.fn<(url: string, body: Blob) => boolean>(() => true)
+    Object.defineProperty(navigator, "sendBeacon", { value: sendBeacon, configurable: true })
+    const info = { settings: { on: true, count: 5 }, latest: null, tried: [] }
+    const page = (saveTailorBatch = vi.fn(ok)) => (
+      <SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} tailorBatch={info}
+        writes={{ saveFilters: vi.fn(ok), saveSource: vi.fn(ok), saveTailorBatch }} />
+    )  // prettier-ignore
+    try {
+      renderApp(page(), "/settings")
+      fireEvent.change(screen.getByLabelText("How many"), { target: { value: "11" } })
+      act(() => void window.dispatchEvent(new Event("pagehide")))
+      expect(JSON.parse(await sendBeacon.mock.calls[0][1].text())).toEqual({ tailor: { count: 11 } })
+      cleanup()
+      const save = vi.fn(ok)
+      renderApp(page(save), "/settings") // rendered before the beacon landed: the server still says 5
+      expect(screen.getByLabelText("How many")).toHaveValue("11")
+      await vi.waitFor(() => expect(save).toHaveBeenCalledWith({ count: 11 }), { timeout: 2000 })
+    } finally {
+      Reflect.deleteProperty(navigator, "sendBeacon")
+      sessionStorage.clear()
+    }
+  })
+
   it("falls back to a normal save on unload when the browser has no beacon", async () => {
     const saveSettings = vi.fn(ok)
     renderApp(<SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings", "", lifecycleWrites(saveSettings))

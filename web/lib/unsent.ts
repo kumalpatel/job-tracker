@@ -9,7 +9,7 @@ const KEY = "job-tracker:unsent"
 /** Older than this, a remembered change is the past: the page it would fix has long loaded. */
 const FRESH_MS = 60_000
 
-type Kind = "filters" | "lists"
+type Kind = "filters" | "lists" | "tailor"
 type Stored = Partial<Record<Kind, { value: unknown; at: number }>>
 
 function read(): Stored {

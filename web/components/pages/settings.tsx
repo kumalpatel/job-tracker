@@ -11,12 +11,14 @@
  * decide what the next check reads. "Where jobs come from" shows how each source did on the last
  * check and the daily 7:00 switch. A check is started from Refresh in the top bar.
  */
-import { CircleCheck, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload } from "lucide-react"
+import { CircleCheck, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { PageHeader } from "@/components/app/page-parts"
 import { useRun } from "@/components/app/run-provider"
+import { batchWhen } from "@/components/app/tailored-batch"
+import { useTailor } from "@/components/app/tailor-provider"
 import { WhereChip } from "@/components/app/where-chip"
 import { focusRing, press, shell, TIER_STYLE } from "@/components/app/styles"
 import { Button } from "@/components/ui/button"
@@ -28,7 +30,8 @@ import type { WriteResult } from "@/lib/actions"
 import { isFiltersInput, PLACE_KEYS, PLACE_LABEL, REMOTE_LABEL, sameFilters, withPlacesFrom, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
 import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
-import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
+import { isLockedRepost, MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
+import { BATCH_MAX, batchHeadline, batchStep, batchStopped, type TailorBatchInfo } from "@/lib/tailor-shared"
 import type { Filters, Resume, SourceInfo, SourceKey } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -36,6 +39,7 @@ import { cn } from "@/lib/utils"
 export type SettingsWrites = {
   saveFilters: (input: { filters: Filters }) => Promise<WriteResult>
   saveSource: (input: { source: SourceKey; on: boolean }) => Promise<WriteResult>
+  saveTailorBatch?: (input: { on?: boolean; count?: number }) => Promise<WriteResult>
 }
 
 /** Filter changes are saved (and re-scored) once the controls have been still this long. */
@@ -48,6 +52,7 @@ export function SettingsPage({
   filtersPending = false,
   sources,
   resume,
+  tailorBatch,
   writes,
 }: {
   filters: Filters
@@ -59,6 +64,8 @@ export function SettingsPage({
   filtersPending?: boolean
   sources: SourceInfo[]
   resume: Resume
+  /** Overnight tailoring; without it (the styleguide) the card isn't shown. */
+  tailorBatch?: TailorBatchInfo
   writes?: SettingsWrites
 }) {
   const { cutoff, counts } = useLifecycle()
@@ -72,7 +79,7 @@ export function SettingsPage({
   }, [])
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, and your resume.</PageHeader>
+      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, overnight tailoring, and your resume.</PageHeader>
 
       {/* grid-cols-1 (minmax(0, 1fr)): a long line inside can't widen the page on phones. */}
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
@@ -101,6 +108,7 @@ export function SettingsPage({
           <Card id="sources" title="Where jobs come from" note="Each check reads these job boards.">
             <SourcesList initial={sources} save={writes?.saveSource} />
           </Card>
+          {tailorBatch && <Overnight info={tailorBatch} save={writes?.saveTailorBatch} />}
         </div>
       </div>
     </main>
@@ -164,7 +172,25 @@ const MAX_DAYS = MAX_AGING_DAYS
 /** Digits only: "1e1", " 5" or "0x10" aren't a number of days, even though Number() reads them. */
 const parseDays = (s: string | null): number | null => (s !== null && /^\d+$/.test(s) ? Number(s) : null)
 
-function DaysField({ label, value, min, max, onChange, hint }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void; hint: string }) {
+function DaysField({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+  onBlur,
+  hint,
+  unit = "days",
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  onChange: (n: number) => void
+  onBlur?: () => void
+  hint: string
+  unit?: string
+}) {
   const id = useId()
   const hintId = useId()
   const errorId = useId()
@@ -216,10 +242,13 @@ function DaysField({ label, value, min, max, onChange, hint }: { label: string; 
             setDraft(null)
             onChange(next)
           }}
-          onBlur={() => setDraft(null)}
+          onBlur={() => {
+            setDraft(null)
+            onBlur?.()
+          }}
           className="w-16 text-center font-semibold tabular-nums"
         />
-        <span className="text-sm text-muted-foreground">days</span>
+        <span className="text-sm text-muted-foreground">{unit}</span>
       </div>
     </div>
   )
@@ -607,7 +636,7 @@ function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: Settings
         </p>
       )}
 
-      <div className="flex items-center gap-4 rounded-2xl border bg-card px-4 py-3">
+      <div id="daily" className="flex scroll-mt-20 items-center gap-4 rounded-2xl border bg-card px-4 py-3">
         <div className="min-w-0 flex-1">
           <p id={dailyId} className="font-semibold">
             Check every morning
@@ -628,6 +657,221 @@ function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: Settings
         />
       </div>
     </div>
+  )
+}
+
+/** The tailor batch's count is saved once the box has been still this long (like the day boxes). */
+const COUNT_DEBOUNCE_MS = 1000
+
+/**
+ * Overnight tailoring (DESIGN.md, Settings: Overnight tailoring): its switch, how many, how many new
+ * matches are waiting, how the last batch went, and "Tailor top matches now".
+ */
+function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrites["saveTailorBatch"] }) {
+  const { lists, notify, today } = useLifecycle()
+  const { running: checking, rescoring, schedule } = useRun()
+  const { state, startBatch, batchStarting, batchStartError } = useTailor()
+  const switchId = useId()
+  const reasonId = useId()
+  const [on, setOn] = useState(info.settings.on)
+  const [count, setCount] = useState(info.settings.count)
+  const [switchBusy, setSwitchBusy] = useState(false)
+  const savedCount = useRef(info.settings.count)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingCount = useRef<number | null>(null)
+
+  const saveCount = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+    const n = pendingCount.current
+    pendingCount.current = null
+    if (n === null || n === savedCount.current || !save) return
+    save({ count: n }).then(
+      (r) => {
+        if (r.ok) savedCount.current = n
+        else {
+          setCount(savedCount.current)
+          notify({ kind: "failed", headline: "Couldn't save the number", where: r.error, detail: `It's still ${savedCount.current}` })
+        }
+      },
+      () => {
+        setCount(savedCount.current)
+        notify({ kind: "failed", headline: "Couldn't save the number", where: "the app didn't answer", detail: `It's still ${savedCount.current}` })
+      },
+    )
+  }, [save, notify])
+
+  // Leaving the page: another page in the app saves it normally; a reload or closed tab sends a beacon.
+  useEffect(() => {
+    const beacon = () => {
+      const n = pendingCount.current
+      if (n === null || n === savedCount.current) return
+      navigator.sendBeacon("/api/settings/lists", new Blob([JSON.stringify({ tailor: { count: n } })], { type: "application/json" }))
+      rememberUnsent("tailor", n) // the reload may render before the beacon lands
+      pendingCount.current = null
+    }
+    window.addEventListener("pagehide", beacon)
+    return () => {
+      window.removeEventListener("pagehide", beacon)
+      saveCount()
+    }
+  }, [saveCount])
+
+  // A count sent as this tab reloaded: show it, and save it the normal way (the beacon may land after this page rendered).
+  useEffect(() => {
+    const n = takeUnsent("tailor")
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > BATCH_MAX || n === savedCount.current) return
+    setCount(n)
+    pendingCount.current = n
+    saveCount()
+  }, [saveCount])
+
+  const changeCount = (n: number) => {
+    forgetUnsent("tailor")
+    setCount(n)
+    pendingCount.current = n
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(saveCount, COUNT_DEBOUNCE_MS)
+  }
+
+  const toggle = (next: boolean) => {
+    setOn(next)
+    if (!save) return
+    setSwitchBusy(true)
+    save({ on: next })
+      .then(
+        (r) => {
+          if (r.ok)
+            notify({
+              kind: "refreshed",
+              headline: next ? "Overnight tailoring on" : "Overnight tailoring off",
+              where: next ? "after each morning's check" : "nothing is tailored on its own",
+              detail: next ? `The top ${count} new ${count === 1 ? "match" : "matches"}, best first` : "Tailor top matches now still works",
+            })
+          else {
+            setOn(!next)
+            notify({ kind: "failed", headline: `Couldn't turn overnight tailoring ${next ? "on" : "off"}`, where: r.error, detail: `It's still ${next ? "off" : "on"}` })
+          }
+        },
+        () => {
+          setOn(!next)
+          notify({ kind: "failed", headline: `Couldn't turn overnight tailoring ${next ? "on" : "off"}`, where: "the app didn't answer", detail: `It's still ${next ? "off" : "on"}` })
+        },
+      )
+      .finally(() => setSwitchBusy(false))
+  }
+
+  // What the next batch picks from (tailor/batch.py candidates): New matches not tailored, not
+  // tried by a batch that couldn't tailor them, and not reposts that can only be skipped.
+  const tried = new Set(info.tried)
+  const waiting = lists.newMatches.filter((j) => !tried.has(j.id) && !isLockedRepost(j)).length
+  const live = state?.running && state.batch ? state.batch : null
+  const tailoringOne = !!state?.running && !live
+  const last = info.latest
+  const blockedBy = live
+    ? null
+    : tailoringOne
+      ? "One at a time: wait for the resume being tailored now."
+      : checking
+        ? "A check or re-score is going. Try again once it's done."
+        : count === 0
+          ? "Set how many above 0 first."
+          : waiting === 0
+            ? "No new matches are waiting to be tailored."
+            : null
+  const blocked = !!live || batchStarting || !!blockedBy
+
+  return (
+    <Card id="tailoring" title="Overnight tailoring" note="Resumes for your best new matches, ready when you wake up.">
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-4 rounded-xl border px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <p id={switchId} className="text-sm font-semibold">
+              Tailor after the morning check
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {on
+                ? `On: after the ${schedule.time} check, tailors your top new matches one at a time, best first. Scores never change.`
+                : "Off: nothing is tailored on its own."}
+            </p>
+            {on && !schedule.on && (
+              <p className="mt-0.5 flex items-start gap-1.5 text-sm text-warning">
+                <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span>
+                  Check every morning is off, so this waits until it&apos;s on.{" "}
+                  <a href="#daily" className={cn("font-semibold text-brand underline-offset-4 hover:underline", focusRing, "rounded-sm")}>
+                    Turn it on
+                  </a>
+                </span>
+              </p>
+            )}
+          </div>
+          <Switch checked={on} disabled={switchBusy} onCheckedChange={toggle} aria-labelledby={switchId} className="data-checked:bg-brand" />
+        </div>
+        <DaysField
+          label="How many"
+          value={count}
+          min={0}
+          max={BATCH_MAX}
+          onChange={changeCount}
+          onBlur={saveCount}
+          unit={count === 1 ? "resume" : "resumes"}
+          hint="Each takes about 2 minutes and uses your Claude plan; if it hits the usage limit, the batch stops and the rest wait. 0 tailors none."
+        />
+      </div>
+      <p className="mt-3 text-sm text-muted-foreground" aria-live="polite">
+        {rescoring ? (
+          "Right now: updating once the re-score is done."
+        ) : (
+          <>
+            Right now: <span className="font-semibold text-foreground">{waiting}</span> new {waiting === 1 ? "match hasn't" : "matches haven't"} been tailored
+            {waiting > 0 && count > 0 ? `; the next batch takes the top ${Math.min(count, waiting)}.` : "."}
+          </>
+        )}
+      </p>
+      {last && last.total > 0 && !live && (
+        <p className="mt-1 text-sm text-muted-foreground">
+          Last batch: {last.startedOn === today ? "today" : formatDate(last.startedOn)}, {batchWhen(last)}. {batchHeadline(last)}.{" "}
+          {batchStopped(last) && <span className="text-warning">{batchStopped(last)}</span>}
+        </p>
+      )}
+      <div className="mt-5 flex flex-col gap-2">
+        <div>
+          <Button
+            variant="outline"
+            onClick={() => {
+              if (!blocked) startBatch()
+            }}
+            aria-disabled={blocked || undefined}
+            aria-describedby={blockedBy ? reasonId : undefined}
+            className={cn("w-full sm:w-auto aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:active:scale-100", press)}
+          >
+            {live || batchStarting ? <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden /> : <WandSparkles aria-hidden />}
+            Tailor top matches now
+          </Button>
+        </div>
+        <div aria-live="polite" className="text-sm">
+          {live ? (
+            <p className="font-semibold">
+              {batchStep(live)}
+              {state?.running && state.title && state.company ? <span className="font-normal text-muted-foreground"> · {state.title} at {state.company}</span> : null}
+            </p>
+          ) : blockedBy ? (
+            <p id={reasonId} className="text-muted-foreground">
+              {blockedBy}
+            </p>
+          ) : (
+            <p className="text-muted-foreground">Tailors the top {Math.min(count, waiting)} now, the same way the morning batch does. Home shows how it went.</p>
+          )}
+          {batchStartError && !live && (
+            <p className="mt-1 flex items-start gap-2 text-warning">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+              Couldn&apos;t start: {batchStartError.replace(/\.+$/, "")}.
+            </p>
+          )}
+        </div>
+      </div>
+    </Card>
   )
 }
 
@@ -713,10 +957,6 @@ function ResumePanel({ resume }: { resume: Resume }) {
             </li>
           ))}
         </ul>
-      </div>
-      <div className="rounded-2xl border border-dashed p-4">
-        <p className="text-sm font-semibold">Tailored resume and cover letter</p>
-        <p className="text-sm text-muted-foreground">Coming later: a version of your resume and a cover letter written for each saved job.</p>
       </div>
     </div>
   )

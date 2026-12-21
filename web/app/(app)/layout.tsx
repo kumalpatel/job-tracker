@@ -4,7 +4,7 @@ import { LifecycleProvider } from "@/components/app/lifecycle-provider"
 import { RunProvider } from "@/components/app/run-provider"
 import { Shell } from "@/components/app/shell"
 import { TailorProvider } from "@/components/app/tailor-provider"
-import { saveNotYet, saveOpened, saveSettings, saveStatus, setDailyRun, startRefresh, startRescore, startTailoring, undoActions } from "@/lib/actions"
+import { saveNotYet, saveOpened, saveSettings, saveStatus, setDailyRun, startRefresh, startRescore, startTailoring, startTopMatches, undoActions } from "@/lib/actions"
 import { getJobs, getLastRun, getOpened, getSchedule, getSettings, getToday } from "@/lib/data"
 
 const writes = { saveStatus, undoActions, saveOpened, saveNotYet, saveSettings }
@@ -25,7 +25,7 @@ async function WithData({ children }: { children: React.ReactNode }) {
   return (
     <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} opened={opened} writes={writes}>
       <RunProvider schedule={schedule} jobs={jobs} writes={runWrites} filtersPending={settings.filtersPending}>
-        <TailorProvider start={startTailoring}>
+        <TailorProvider start={startTailoring} startBatch={startTopMatches}>
           <Shell moving={settings.filters.worthMoving}>{children}</Shell>
         </TailorProvider>
       </RunProvider>

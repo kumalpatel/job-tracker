@@ -55,7 +55,10 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
   const runningHere = !!state?.running && state.jobId === job.id
   const runningOther = state?.running && state.jobId !== job.id ? state : null
   const lastHere = state && !state.running && state.last?.jobId === job.id ? state.last : null
-  const failure = lastHere?.failure ?? null
+  // A batch that couldn't tailor it counts unless a run here since then says otherwise.
+  const fromBatch = tailored?.batchFailure ?? null
+  const batchNewer = !!fromBatch && (!lastHere || Date.parse(fromBatch.at) > Date.parse(lastHere.startedAt))
+  const failure = runningHere ? null : batchNewer ? fromBatch!.failure : (lastHere?.failure ?? null)
   const startingHere = startingId === job.id
   const busy = runningHere || startingHere
   const label = busy ? "Tailoring…" : latest ? "Tailor again" : "Tailor resume"
@@ -67,7 +70,7 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
         Tailored resume
       </h2>
 
-      {failure && <FailureBlock failure={failure} />}
+      {failure && <FailureBlock failure={failure} fromBatch={batchNewer ? { retried: fromBatch!.retried } : null} />}
 
       <div className="mt-3 flex flex-col gap-3">
         {/* Shown while it runs too, so the button never moves. */}
@@ -106,7 +109,7 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
                 {stepText(state.step, state.rewrite)}
               </p>
               <p className="text-sm text-muted-foreground">
-                {state.startedTime ? `Started at ${state.startedTime}. ` : ""}You can leave this page; it keeps going.
+                {state.startedTime ? `Started at ${state.startedTime}${state.batch ? `, ${state.batch.index} of ${state.batch.total} top matches` : ""}. ` : ""}You can leave this page; it keeps going.
               </p>
             </div>
           )}
@@ -118,7 +121,9 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
           )}
           {runningOther && (
             <p className="text-sm text-muted-foreground">
-              One at a time: tailoring {runningOther.title && runningOther.company ? `${runningOther.title} at ${runningOther.company}` : (runningOther.company ?? "another job")} · {shortStep(runningOther.step)}.{" "}
+              One at a time: tailoring{" "}
+              {runningOther.title && runningOther.company ? `${runningOther.title} at ${runningOther.company}` : (runningOther.company ?? (runningOther.batch ? "your top matches" : "another job"))}
+              {runningOther.batch ? ` · ${runningOther.batch.index} of ${runningOther.batch.total} top matches` : ` · ${shortStep(runningOther.step)}`}.{" "}
               {runningOther.jobId && (
                 <Link href={`${jobHref(runningOther.jobId)}#tailor`} className={linkClass}>
                   Open that job
@@ -286,7 +291,7 @@ const FAILURE_TITLE: Record<TailorFailure["kind"], string> = {
   crashed: "Tailoring stopped unexpectedly",
 }
 
-function FailureBlock({ failure }: { failure: TailorFailure }) {
+function FailureBlock({ failure, fromBatch = null }: { failure: TailorFailure; fromBatch?: { retried: boolean } | null }) {
   return (
     <div role="alert" className="mt-3 flex items-start gap-3 rounded-2xl bg-warning/10 p-3">
       <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" aria-hidden />
@@ -335,8 +340,17 @@ function FailureBlock({ failure }: { failure: TailorFailure }) {
         {failure.kind === "error" && (
           <>
             {failure.message && <p className="font-mono text-xs wrap-anywhere">{failure.message}</p>}
-            <p className="text-muted-foreground">Details in data/logs/last-tailor.log</p>
+            <p className="text-muted-foreground">
+              {fromBatch ? "Details in data/logs/daily.log (or last-tailor-batch.log, if it was started from Settings)" : "Details in data/logs/last-tailor.log"}
+            </p>
           </>
+        )}
+        {fromBatch && (
+          <p className="text-muted-foreground">
+            {fromBatch.retried
+              ? "Tailoring your top matches tried this one and moved on. The next batch tries it again, or tailor it here."
+              : "Tailoring your top matches tried this one and moved on. Later batches leave it out; tailor it here when you're ready."}
+          </p>
         )}
         {failure.kind === "crashed" && (
           <p>It ended before finishing, so nothing was written. Try again. Details may be in data/logs/last-tailor.log.</p>
