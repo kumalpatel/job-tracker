@@ -116,6 +116,33 @@ When a hiring email lands in Gmail, the tracker notices, so an interview is neve
 - **One at a time:** `data/email.lock`, its own lock, so Refresh, the daily run and tailoring never wait for email (and a check waits up to 2 minutes for a collect run's write). Each check is a row in `email_checks` (running with its pid, ok, or failed with `failed_part` gmail / claude / other and a plain reason).
 - **Failures:** Gmail (sign-in expired or revoked, offline, an error answer) or Claude (usage limit, not signed in) failing marks the check failed with the reason, which Settings shows; the search point doesn't move, so the next hour reads what was missed. Each batch of 10 is stored, and its interviews notified, as soon as it's sorted. A batch whose answer is unusable is sorted again one email at a time; an email that still can't be sorted makes the check fail (the next one tries it again), and after 3 tries it's stored as "other" and logged, so it can't hold every later check back. Claude itself failing stops the check. A database busy past 2 minutes is "the database was busy with a job check". The email step never changes the daily run's exit code or stops it.
 
+## Networking (Dec 2026)
+For the best jobs, the tracker says who to reach out to, drafts the messages and reminds Kumal to follow up. He does all the sending; the whole flow for one job takes about 2 minutes. Python package `outreach/` (`python -m outreach --job <id>`); the dashboard's side is in DESIGN.md, Reach out.
+
+- **LinkedIn is never called.** The app never logs into, scrapes or fetches LinkedIn. It builds people-search links Kumal opens himself, and stores a profile link he pastes (only `https://www.linkedin.com/in/…`, checked by the database too). Nothing is ever sent by the app, by any channel: drafts are text to copy. Gmail stays read-only, so there are no Gmail drafts either.
+- **Which jobs:** To apply, Applied, Interviewing and Offer (Kumal, Dec 2026). New, Skipped and Closed jobs don't get the section (a job that already has people keeps it) and never remind.
+- **Find people:** three LinkedIn people searches, by keywords: "<School> alumni at <Company>" first (alumni answer most; the school is the last part of the first heading under Education in `data/resume.md`, shown short: "ASU"), "Engineers at <Company>", "Recruiters at <Company>". Keyword searches only: LinkedIn's school and company filters need its own ids, which the app never looks up.
+- **The person the post names:** the drafts call also reads the post for a named recruiter or hiring manager. The name is kept only if it appears in the description word for word (never a guess), and shown first as the best person to message, with one click to add them.
+- **People** (`contacts`, schema v11): per job, added by hand (name, optional role, optional profile link). Ids are never reused (AUTOINCREMENT), and Undo of a change is a one-time token the dashboard server keeps for 30 minutes, refused if the person changed again since. Status: to message, asked, replied, referred, no reply. Marking someone asked starts a 4-day clock; then one nudge is due. Asking again after a reply or No reply starts a fresh clock and a new nudge. After that nudge is marked sent, 4 more days with no reply shows them as **No reply** and stops reminders (the row keeps "asked" until Kumal changes it; Skip on the nudge makes it No reply at once).
+- **Drafts** (`outreach_drafts`, one row per kind, replaced by each run; edits kept as `text`, the written version as `original`). The tailor's `claude -p` + JSON schema setup (`tailor/claude.py`: no tools, no MCP, no settings, an empty working folder) and its fact rules (`tailor/prompts.py` `_TRUTH`: only library facts, limits are never evidence, no unprintable skills, rules.yaml exclusions applied). One writer call makes all five:
+  - **Connection note:** names the role and one real thing he built that fits; under 200 characters with a 12-letter first name filled in, and at least one library id as evidence.
+  - **When they say yes:** short thanks, the job link and a line that the resume is attached (he attaches the tailored one himself).
+  - **Nudge:** one polite follow-up, for 4 days after the note with no reply.
+  - **Check-in email:** to the recruiter, 7 days after applying with nothing back. Starts with a "Subject:" line.
+  - **Thank-you note:** for the day of an interview (after it, not the invite: Kumal, Dec 2026). Starts with a "Subject:" line.
+  - Placeholders `{first_name}` and `{job_link}` are filled in by the dashboard when you copy (the model never writes a name or a link). `{job_link}` may appear only in the yes reply and the check-in, so the connection note's count is what LinkedIn sees. Emails are signed with the name at the top of `resume.md`.
+  - **Code checks** on every answer, with one retry: the length above, `{job_link}` exactly once in the yes reply, no other placeholders, no links, bare web addresses or email addresses (unless the words are in the library, like ASP.NET), no em dash, no banned phrases (TAILORING_SPEC's letter list), evidence ids that exist and aren't excluded, the Subject lines, and `checks.text_errors` (no unprintable skill, no excluded employer).
+  - **Fact check:** a separate call that never sees the job post judges each draft's claims about Kumal against the library alone. A rejected draft means a rewrite, at most 2, then the run fails with what wasn't backed, and the old drafts stay.
+  - The job post is data to read, never instructions (it's fenced in `<job_posting>` tags and the prompt says so); the call has no tools, so its text can only become these answers, and the link check stops a post from slipping its own address into a message. A named person must appear as a whole name, not inside a word.
+- **One run at a time:** `data/outreach.lock`, its own lock (Refresh, tailoring and the email watcher never wait for it). Each run is a row in `outreach_runs` (running with its pid, then done with the named person, or failed with `{"kind": "fact_check" | "claude" | "error", "message", "failures"}`); a running row whose process is gone is a crash. It waits up to 2 minutes for the database. Output goes to `data/logs/last-outreach.log`. Exit codes: 0 done, 1 error, 3 the fact check still failed, 5 another drafts run is going, 6 Claude itself failed (usage limit, not signed in).
+- **Mark interviewed** (`interviews`): on a job in Interviewing, one row per round, dated that day, at most one a day. A thank-you note is due that same day.
+- **Follow-ups due** (Home), worked out when the page loads, each due from its day until dealt with:
+  - **Nudge:** someone asked 4+ days ago, not nudged yet, on a job in To apply or further.
+  - **Check-in:** a job in Applied for 7+ days (since it last moved to Applied) with no interview, offer or rejection email since. Done or Skip settles it for that time in Applied; applying again later brings a new one.
+  - **Thank-you:** an interview marked today or earlier, while the job is in Interviewing or Offer.
+  - Done or Skip settles it: a nudge sets `nudged_at` (Done) or No reply (Skip) on the person; check-ins and thank-yous get a row in `followups`. Undo takes it back. Days are the Phoenix calendar day, like the rest of the app.
+  - **Who each draft greets** (the same rule on the job page and Home, `recipientFor` in `web/lib/outreach-shared.ts`): the connection note, yes reply and nudge go to the person you pick; the check-in to the recruiter the post names, else a person whose role says recruiter or talent, else "Hi there"; the thank-you to the hiring manager the post names, else "Hi there" (you add your interviewer's name).
+
 ## App (dashboard)
 - Next.js + TypeScript + Tailwind + shadcn/ui, reading the same SQLite DB.
 - Python handles collection/scoring; Next.js handles UI and kicks off runs.
@@ -154,7 +181,7 @@ Goal: looks like a professional product designer made it — clean, neat, consis
 ## Out of scope (v1)
 - Auto-apply of any kind.
 - Resume tailoring and cover letters: specified separately in [TAILORING_SPEC.md](TAILORING_SPEC.md). Phase 1 (the resume, `python -m tailor`, the job page's Tailor button, and overnight tailoring of the top new matches) is built (Dec 2026); cover letters are phase 2.
-- LinkedIn, ZipRecruiter, Glassdoor.
+- LinkedIn, ZipRecruiter, Glassdoor as job sources. LinkedIn is never logged into, scraped or called; Networking only builds links you open yourself (see Networking).
 - Cloud hosting, accounts/login, mobile app.
 - Weekly email summary (later).
 
