@@ -76,16 +76,13 @@ def free_text(value: dict) -> dict[str, str]:
     texts = {"summary": value["summary"]}
     for e in value["experience"]:
         texts |= {f"{e['job']}/{b['id']}": b["text"] for b in e["bullets"] if b["text"]}
-    for p in value["projects"]:
-        texts |= {f"{p['project']}/{b['id']}": b["text"] for b in p["bullets"] if b["text"]}
     return texts
 
 
 def picked_bullets(value: dict) -> list[str]:
-    """Every picked bullet as "owner/bullet", in print order."""
-    refs = [f"{e['job']}/{b['id']}" for e in value["experience"] for b in e["bullets"]]
-    refs += [f"{p['project']}/{b['id']}" for p in value["projects"] if p["show"] == "bullets" for b in p["bullets"]]
-    return refs
+    """Every picked bullet as "owner/bullet", in print order. Projects print their summary, so
+    only jobs have bullets."""
+    return [f"{e['job']}/{b['id']}" for e in value["experience"] for b in e["bullets"]]
 
 
 def resume_errors(value: dict, lib: Library) -> list[str]:
@@ -131,19 +128,12 @@ def resume_errors(value: dict, lib: Library) -> list[str]:
     # Projects.
     seen_projects: set[str] = set()
     for p in value["projects"]:
-        project = lib.projects.get(p["project"])
-        if not project:
+        if p["project"] not in lib.projects:
             errors.append(f"projects: {p['project']!r} is not a library project")
             continue
         if p["project"] in seen_projects:
             errors.append(f"projects: {p['project']!r} is listed twice")
         seen_projects.add(p["project"])
-        if p["show"] == "summary" and p["bullets"]:
-            errors.append(f"projects {p['project']}: show is summary, so bullets must be empty")
-        if p["show"] == "bullets":
-            if not p["bullets"]:
-                errors.append(f"projects {p['project']}: show is bullets but no bullets are picked")
-            errors += _bullet_errors(project, p["bullets"], f"projects {p['project']}")
 
     # The rank covers exactly the picked bullets.
     picked = picked_bullets(value)
@@ -188,11 +178,8 @@ def to_picks(value: dict, lib: Library) -> dict:
         "projects": [],
         "education": copy.deepcopy(base.get("education") or []),
     }
-    for p in value["projects"]:
-        entry: dict = {"project": p["project"], "show": p["show"]}
-        if p["show"] == "bullets":
-            entry["bullets"] = bullets(lib.projects[p["project"]], p["bullets"])
-        picks["projects"].append(entry)
+    # Projects always print their one-sentence summary, never bullets, matching base.yaml.
+    picks["projects"] = [{"project": p["project"], "show": "summary"} for p in value["projects"]]
     for section in ("skills", "projects", "additional", "education"):
         if not picks[section] and section in picks["sections"]:
             picks["sections"].remove(section)
@@ -202,7 +189,8 @@ def to_picks(value: dict, lib: Library) -> dict:
 
 
 def picks_bullets(picks: dict) -> list[tuple[str, str]]:
-    """(section, "owner/bullet") for every bullet in a picks file."""
+    """(section, "owner/bullet") for every bullet in a picks file. Tailored picks only have job
+    bullets; project bullets are still handled because the resume builder accepts show: bullets."""
     out = []
     for e in picks.get("experience") or []:
         out += [("experience", f"{e['job']}/{b if isinstance(b, str) else b['id']}") for b in e.get("bullets") or []]
