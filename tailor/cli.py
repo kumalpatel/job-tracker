@@ -1,5 +1,9 @@
 """python -m tailor --job <file|url|job-id>
 python -m tailor --batch [--trigger daily|manual] [--count N]
+python -m tailor --questions
+
+--questions lists every open question from the jobs' questions.md in one numbered list and saves it
+to data/open-questions.md (tailor/questions.py). It changes nothing else.
 
 --batch tailors the top new matches one at a time (tailor/batch.py, which lists its exit codes).
 
@@ -15,12 +19,13 @@ The whole run holds `tailor.lock` next to the database and keeps `tailor-progres
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 from pathlib import Path
 
 from job_tracker import db
 
-from . import batch, build, library, output, pipeline, progress
+from . import batch, build, library, output, pipeline, progress, questions
 from .claude import TailorError, claude_runner
 from .jobinput import load as load_job
 
@@ -30,6 +35,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     what = p.add_mutually_exclusive_group(required=True)
     what.add_argument("--job", help="a job id from the feed, a job posting URL, or a text file with the description")
     what.add_argument("--batch", action="store_true", help="tailor the top new matches, best first (overnight tailoring)")
+    what.add_argument("--questions", action="store_true", help="list every open question across jobs, numbered (read-only)")
     p.add_argument("--trigger", choices=("daily", "manual"), default="manual", help="with --batch: who started it (default: manual)")
     p.add_argument("--count", type=int, default=None, help=f"with --batch: how many (0 to {batch.MAX_COUNT}; default: what Settings says)")
     p.add_argument("--db", default=str(db.DEFAULT_DB_PATH), help="the job tracker database (default: data/job_tracker.db)")
@@ -90,6 +96,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.count is not None or args.trigger != "manual":
         _say("tailor: error: --trigger and --count go with --batch")
         return 2
+    if args.questions:
+        try:
+            print(questions.run(db_path, resume_dir, say=_say), end="")
+        except (TailorError, sqlite3.Error, OSError) as exc:
+            _say(f"tailor: error: {exc}")
+            return 1
+        return 0
     try:
         with progress.hold(db_path, args.job) as prog:
             code, folder, error = _run(args, resume_dir, db_path, prog)
