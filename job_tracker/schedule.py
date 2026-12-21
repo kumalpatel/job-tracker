@@ -1,4 +1,13 @@
-"""The daily run: a launchd LaunchAgent that runs `run_feed.py` at 7:00 every morning.
+"""The daily run: a launchd LaunchAgent that runs `run_feed.py --daily` at 7:00 every morning.
+
+`--daily` makes it a collect run followed by overnight tailoring (tailor/batch.py) when Settings
+has that on. A file written before overnight tailoring existed has no `--daily`: `status` says so
+(`outdated`), and `--schedule upgrade` (which the dashboard's Settings page runs by itself when it
+sees one) rewrites it, keeping its database. launchd starts jobs with a bare PATH, so the file's PATH
+also names the folders `claude` and `xelatex` were found in when it was written: the batch needs both.
+
+Rewriting or removing the file while a check or a tailor run is going is refused: launchd stops the
+loaded job (and the run it started) when it's unloaded.
 
     uv run python run_feed.py --schedule on      # write the LaunchAgent and load it
     uv run python run_feed.py --schedule off     # unload it and remove the file
@@ -34,6 +43,7 @@ LABEL = "local.job-tracker.daily"
 HOUR, MINUTE = 7, 0
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 EXPECTED_TZ = "America/Phoenix"
+DAILY_FLAG = "--daily"
 
 Launchctl = Callable[[Sequence[str]], subprocess.CompletedProcess]
 
@@ -65,21 +75,32 @@ def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
-def build_plist(project_dir: Path, uv: str, db_path: Path | None = None) -> bytes:
+TOOLS = ("claude", "xelatex")
+"""What overnight tailoring runs, besides uv: their folders go on the daily run's PATH."""
+SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+
+
+def tool_dirs(which: Callable[[str], str | None] = shutil.which) -> list[str]:
+    """The folders the tools are in now (as PATH names them, not where a symlink leads)."""
+    return [str(Path(found).absolute().parent) for t in TOOLS if (found := which(t))]
+
+
+def build_plist(project_dir: Path, uv: str, db_path: Path | None = None, extra_dirs: Sequence[str] = ()) -> bytes:
     log = project_dir / "data" / "logs" / "daily.log"
     db_file = Path(db_path).resolve() if db_path else project_dir / "data" / "job_tracker.db"
     return plistlib.dumps(
         {
             "Label": LABEL,
             "ProgramArguments": [
-                uv, "run", "--project", str(project_dir), "python", str(project_dir / "run_feed.py"), "--db", str(db_file)
+                uv, "run", "--project", str(project_dir), "python", str(project_dir / "run_feed.py"), "--db", str(db_file),
+                DAILY_FLAG,
             ],
             "WorkingDirectory": str(project_dir),
             "StartCalendarInterval": {"Hour": HOUR, "Minute": MINUTE},
             "StandardOutPath": str(log),
             "StandardErrorPath": str(log),
             # launchd starts jobs with a bare PATH; uv and its Python live under Homebrew.
-            "EnvironmentVariables": {"PATH": f"{Path(uv).parent}:/usr/bin:/bin:/usr/sbin:/sbin"},
+            "EnvironmentVariables": {"PATH": ":".join(dict.fromkeys([str(Path(uv).parent), *extra_dirs, *SYSTEM_PATH]))},
             "RunAtLoad": False,
             "ProcessType": "Background",
         }
@@ -100,19 +121,59 @@ class Status:
     on: bool
     loaded: bool
     path: Path
+    outdated: bool = False
+    """On, but the file is from before overnight tailoring (no --daily): it collects but never tailors."""
 
     def describe(self) -> str:
         if not self.on:
             return "off: no daily run"
         when = f"{HOUR}:{MINUTE:02d} every morning"
-        return f"on: {when} ({self.path})" if self.loaded else f"on, but launchd hasn't loaded it ({self.path}); run --schedule on again"
+        if not self.loaded:
+            return f"on, but launchd hasn't loaded it ({self.path}); run --schedule on again"
+        if self.outdated:
+            return f"on: {when} ({self.path}), but set up before overnight tailoring, so it never tailors; run --schedule on again"
+        return f"on: {when} ({self.path})"
+
+
+def is_outdated(path: Path) -> bool:
+    """The file exists but its command has no --daily. An unreadable file counts as outdated."""
+    try:
+        args = plistlib.loads(path.read_bytes()).get("ProgramArguments") or []
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return True
+    return DAILY_FLAG not in args
+
+
+def _db_of(path: Path) -> Path | None:
+    """The database a written file runs against (its --db), or None if it can't be read."""
+    try:
+        args = list(plistlib.loads(path.read_bytes()).get("ProgramArguments") or [])
+        return Path(args[args.index("--db") + 1])
+    except Exception:
+        return None
+
+
+def _going(db_file: Path) -> bool:
+    """A check or a tailor run is going against this database (read from their progress files)."""
+    from . import runlock
+
+    if runlock.running(db_file):
+        return True
+    p = runlock.read_progress(Path(db_file).resolve().parent / "tailor-progress.json") or {}
+    return p.get("state") == "running" and runlock.pid_alive(p.get("pid"))
+
+
+BUSY_MESSAGE = "a check or overnight tailoring is going, and changing the daily run now would stop it; try again once it's done"
 
 
 def status(*, launchctl: Launchctl | None = None) -> Status:
     launchctl = launchctl or _launchctl
     path = plist_path()
     loaded = launchctl(["print", f"{_domain()}/{LABEL}"]).returncode == 0
-    return Status(on=path.exists(), loaded=loaded, path=path)
+    on = path.exists()
+    return Status(on=on, loaded=loaded, path=path, outdated=on and is_outdated(path))
 
 
 def turn_on(
@@ -122,6 +183,7 @@ def turn_on(
     project_dir: Path = PROJECT_DIR,
     db_path: Path | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    extra_dirs: Sequence[str] | None = None,
 ) -> list[str]:
     """Write the LaunchAgent and (re)load it. Returns warnings to show. Already on with the same
     file: changes nothing. If loading fails, a daily run that was on before stays as it was."""
@@ -132,11 +194,16 @@ def turn_on(
         raise ScheduleError("can't find uv on the PATH, so the daily run couldn't start it")
     path = plist_path()
     # The PATH entry, not its symlink target: Homebrew's Cellar path changes with every upgrade.
-    content = build_plist(project_dir, str(Path(uv).absolute()), db_path)
+    content = build_plist(project_dir, str(Path(uv).absolute()), db_path, tool_dirs() if extra_dirs is None else extra_dirs)
     before = status(launchctl=launchctl)
     warnings = _time_zone_warnings()
     if before.on and before.loaded and path.read_bytes() == content:
         return warnings
+    if before.loaded and _going(Path(db_path) if db_path else project_dir / "data" / "job_tracker.db"):
+        raise ScheduleError(BUSY_MESSAGE)
+    missing = [t for t in TOOLS if not shutil.which(t)] if extra_dirs is None else []
+    if missing:
+        warnings.append(f"can't find {' or '.join(missing)} on the PATH, so overnight tailoring will stop at once; install it and turn this on again")
     path.parent.mkdir(parents=True, exist_ok=True)
     (project_dir / "data" / "logs").mkdir(parents=True, exist_ok=True)
     old = path.read_bytes() if before.on else None
@@ -167,8 +234,21 @@ def _time_zone_warnings() -> list[str]:
     return warnings
 
 
+def upgrade(*, launchctl: Launchctl | None = None, uv: str | None = None, project_dir: Path = PROJECT_DIR) -> bool:
+    """Rewrite a file from before overnight tailoring (no --daily), keeping the database it runs
+    against. True if it was rewritten; False if it's off or already up to date."""
+    path = plist_path()
+    if not (path.exists() and is_outdated(path)):
+        return False
+    turn_on(launchctl=launchctl, uv=uv, project_dir=project_dir, db_path=_db_of(path))
+    return True
+
+
 def turn_off(*, launchctl: Launchctl | None = None) -> None:
     """Unload the LaunchAgent and remove its file. Nothing else is touched."""
     launchctl = launchctl or _launchctl
+    path = plist_path()
+    if path.exists() and status(launchctl=launchctl).loaded and _going(_db_of(path) or PROJECT_DIR / "data" / "job_tracker.db"):
+        raise ScheduleError(BUSY_MESSAGE)
     launchctl(["bootout", f"{_domain()}/{LABEL}"])  # not loaded is fine
     plist_path().unlink(missing_ok=True)

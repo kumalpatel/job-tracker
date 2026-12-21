@@ -626,7 +626,7 @@ def test_v8_adds_applications_without_touching_jobs(tmp_path):
     raw.commit()
     raw.close()
     conn = db.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     assert conn.execute("SELECT title FROM jobs WHERE id = 5").fetchone()[0] == "SWE"
     conn.execute("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (5, 'applications/x', 't', 't')")
     with pytest.raises(sqlite3.IntegrityError):

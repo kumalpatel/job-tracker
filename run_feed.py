@@ -8,7 +8,8 @@ Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → st
     uv run python run_feed.py --score-only         # re-apply the filters, re-score the stored jobs; collect nothing
     uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
     uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume/build/base (asks first), re-filter, re-score
-    uv run python run_feed.py --schedule on|off|status  # the daily 7:00 run (launchd)
+    uv run python run_feed.py --schedule on|off|status|upgrade  # the daily 7:00 run (launchd)
+    uv run python run_feed.py --daily              # what the 7:00 run does: a collect run, then overnight tailoring
 
 Only one command that writes runs at a time: a second one stops at once with exit code 3.
 
@@ -27,6 +28,7 @@ import functools
 import logging
 import signal
 import sqlite3
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -36,6 +38,7 @@ from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
 from job_tracker.fetch import PoliteFetcher
+from tailor.batch import load_settings as tailor_settings
 
 
 def _sources(value: str) -> list[str]:
@@ -72,8 +75,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     p.add_argument(
         "--schedule",
-        choices=("on", "off", "status"),
-        help="turn the daily 7:00 run (a launchd LaunchAgent) on or off, or show whether it's on; runs nothing else",
+        choices=("on", "off", "status", "upgrade"),
+        help="turn the daily 7:00 run (a launchd LaunchAgent) on or off, show whether it's on, or bring a file from before overnight tailoring up to date; runs nothing else",
+    )
+    p.add_argument(
+        "--daily",
+        action="store_true",
+        help="the daily run (launchd passes it): after a collect run that worked, tailor the top new matches if Settings says so",
     )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging, plus the scoring model's own lines (Hub requests, warnings)")
     return p.parse_args(argv)
@@ -87,6 +95,8 @@ def _schedule(action: str, db_path: str) -> int:
                 print(f"warning: {warning}", file=sys.stderr)
         elif action == "off":
             schedule.turn_off()
+        elif action == "upgrade":
+            print("daily run updated for overnight tailoring" if schedule.upgrade() else "daily run already up to date")
     except (schedule.ScheduleError, OSError) as exc:
         print(f"schedule: {exc}", file=sys.stderr)
         return 1
@@ -121,8 +131,10 @@ def main(
     indeed_fn: IndeedFn | None = indeed.collect_all,
     embedder_factory: Callable[[], score.Embedder] | None = None,
     confirm: Callable[[str], bool] | None = None,
+    tailor_fn: Callable[[str], int] | None = None,
 ) -> int:
     args = parse_args(argv)
+    tailor_fn = tailor_fn or _start_tailor_batch
     if args.schedule:
         return _schedule(args.schedule, args.db)
     if args.dry_run and (args.score_only or args.report):
@@ -130,6 +142,9 @@ def main(
         return 2
     if args.sync_resume and (args.dry_run or args.score_only):
         print("--sync-resume can't be combined with --dry-run or --score-only (it re-scores by itself)", file=sys.stderr)
+        return 2
+    if args.daily and (args.dry_run or args.score_only or args.sync_resume or args.sources):
+        print("--daily is the full daily run; leave out --dry-run, --score-only, --sync-resume and --sources", file=sys.stderr)
         return 2
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -149,7 +164,48 @@ def main(
         # Takes the lock itself, only after you've answered, so a prompt left open blocks nothing.
         return _sync_resume(args, make_embedder, confirm or _ask, log)
     kind: runlock.Kind = "score-only" if args.score_only else "collect"
-    return _locked(args, log, kind, run)
+    code = _locked(args, log, kind, run)
+    if args.daily:
+        _tailor_overnight(args, code, log, tailor_fn)
+    return code
+
+
+def _start_tailor_batch(db_path: str) -> int:
+    """`python -m tailor --batch --trigger daily` as its own process, so the dashboard sees a tailor
+    run (it looks for `-m tailor`), with its output in this run's log (data/logs/daily.log)."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    return subprocess.run(
+        [sys.executable, "-m", "tailor", "--batch", "--trigger", "daily", "--db", str(db_path)],
+        cwd=Path(__file__).resolve().parent,
+        check=False,
+    ).returncode
+
+
+def _tailor_overnight(args: argparse.Namespace, code: int, log: logging.Logger, tailor_fn: Callable[[str], int]) -> None:
+    """After the daily run, once it has let go of the run lock (so Refresh works meanwhile): tailor
+    the top new matches, if the run collected and scored (code 0, "some boards didn't answer"
+    included) and Settings has overnight tailoring on. Never changes the run's exit code."""
+    if code != 0:
+        why = "another run was going at 7:00" if code == BUSY else "the run didn't finish"
+        log.info("overnight tailoring: not started, because %s", why)
+        return
+    try:
+        conn = db.connect(args.db)
+        try:
+            settings = tailor_settings(conn)
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error, RuntimeError) as exc:
+        log.error("overnight tailoring: can't read Settings (%s); not started", exc)
+        return
+    if not settings.on or settings.count == 0:
+        log.info("overnight tailoring: %s in Settings", "off" if not settings.on else "set to 0 jobs")
+        return
+    log.info("overnight tailoring: the top %d new matches", settings.count)
+    result = tailor_fn(args.db)
+    if result != 0:
+        log.warning("overnight tailoring ended with exit code %d (see above)", result)
 
 
 def _locked(args: argparse.Namespace, log: logging.Logger, kind: runlock.Kind, body: Callable[[runlock.Progress], int]) -> int:

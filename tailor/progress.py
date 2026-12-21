@@ -11,6 +11,15 @@ While it holds the lock, a run keeps `tailor-progress.json` (next to the databas
     {"state": "running", "pid": 123, "job": "10765", "job_id": 10765, "company": "Reddit",
      "title": "...", "started_at": "...", "step": 3, "rewrite": 1, "updated_at": "..."}
 
+An overnight batch (tailor/batch.py) holds the lock for every job it tailors and keeps one
+"running" file the whole time, with the job it's on and a "batch" field:
+
+    {"job": "batch", "job_id": 10765, ..., "batch": {"id": 4, "trigger": "daily", "index": 3,
+     "total": 5, "started_at": "..."}}
+
+At the end the batch's file has no job in it (job_id null), so no job page takes the batch's ending
+as its own; how each job went is in the tailor_batch_jobs table.
+
 and, when it ends, the same with "state": "finished", "finished_at", "exit_code", "folder" (on
 success) and "error" (on failure):
 
@@ -95,6 +104,29 @@ class Progress:
 
     def job_found(self, job_id: int | None, company: str | None, title: str | None) -> None:
         self.state.update(job_id=job_id, company=company or None, title=title or None, updated_at=utc_now())
+        self._write()
+
+    def batch_started(self, batch_id: int, total: int, trigger: str) -> None:
+        self.state.update(
+            job_id=None,
+            batch={"id": batch_id, "trigger": trigger, "index": 0, "total": total, "started_at": self.state["started_at"]},
+            updated_at=utc_now(),
+        )
+        self._write()
+
+    def next_job(self, index: int, job_id: int, company: str | None, title: str | None) -> None:
+        """A batch moves on to its `index`-th job (from 1): the step starts again at 0."""
+        now = utc_now()
+        self.state.update(
+            job=str(job_id), job_id=job_id, company=company or None, title=title or None,
+            started_at=now, step=0, rewrite=None, updated_at=now,
+        )  # fmt: skip
+        self.state["batch"]["index"] = index
+        self._write()
+
+    def between_jobs(self) -> None:
+        """A batch's job is done: the file names no job until the next one starts (or the end)."""
+        self.state.update(job="batch", job_id=None, company=None, title=None, step=0, rewrite=None, updated_at=utc_now())
         self._write()
 
     def step(self, n: int, rewrite: int | None = None) -> None:

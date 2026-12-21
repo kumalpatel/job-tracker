@@ -1,4 +1,7 @@
 """python -m tailor --job <file|url|job-id>
+python -m tailor --batch [--trigger daily|manual] [--count N]
+
+--batch tailors the top new matches one at a time (tailor/batch.py, which lists its exit codes).
 
 Exit codes: 0 done, 1 error (nothing written), 2 bad arguments (argparse), 3 the fact check still
 failed after 2 rewrites (nothing written; it lists what it caught), 4 still over one page after
@@ -17,14 +20,18 @@ from pathlib import Path
 
 from job_tracker import db
 
-from . import build, library, output, pipeline, progress
+from . import batch, build, library, output, pipeline, progress
 from .claude import TailorError, claude_runner
 from .jobinput import load as load_job
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m tailor", description="Tailor the resume for one job (phase 1: resume only).")
-    p.add_argument("--job", required=True, help="a job id from the feed, a job posting URL, or a text file with the description")
+    what = p.add_mutually_exclusive_group(required=True)
+    what.add_argument("--job", help="a job id from the feed, a job posting URL, or a text file with the description")
+    what.add_argument("--batch", action="store_true", help="tailor the top new matches, best first (overnight tailoring)")
+    p.add_argument("--trigger", choices=("daily", "manual"), default="manual", help="with --batch: who started it (default: manual)")
+    p.add_argument("--count", type=int, default=None, help=f"with --batch: how many (0 to {batch.MAX_COUNT}; default: what Settings says)")
     p.add_argument("--db", default=str(db.DEFAULT_DB_PATH), help="the job tracker database (default: data/job_tracker.db)")
     p.add_argument("--resume-dir", default=str(library.DEFAULT_RESUME_DIR), help="the resume project (default: ~/Projects/resume); only read")
     p.add_argument("--applications-dir", default=str(output.DEFAULT_APPLICATIONS), help="where job folders go (default: applications/)")
@@ -78,6 +85,11 @@ def main(argv: list[str] | None = None) -> int:
     if not db_path.is_file():
         _say(f"tailor: error: no database at {db_path} (check --db)")
         return 1
+    if args.batch:
+        return _batch(args, resume_dir, db_path)
+    if args.count is not None or args.trigger != "manual":
+        _say("tailor: error: --trigger and --count go with --batch")
+        return 2
     try:
         with progress.hold(db_path, args.job) as prog:
             code, folder, error = _run(args, resume_dir, db_path, prog)
@@ -89,6 +101,37 @@ def main(argv: list[str] | None = None) -> int:
     except progress.LockError as exc:
         _say(f"tailor: error: {exc}")
         return 1
+
+
+def _batch(args, resume_dir: Path, db_path: Path) -> int:
+    try:
+        conn = db.connect(db_path)
+    except Exception as exc:
+        _say(f"tailor: error: can't open the database {db_path}: {exc}")
+        return 1
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {DB_WAIT_MS}")
+        settings = batch.load_settings(conn)
+        count = settings.count if args.count is None else max(0, min(batch.MAX_COUNT, args.count))
+        if args.trigger == "daily" and not settings.on:
+            _say("tailor: overnight tailoring is off in Settings; nothing to do")
+            return 0
+        if count == 0:
+            _say("tailor: the number to tailor is 0 in Settings; nothing to do")
+            return 0
+        return batch.run(
+            db_path,
+            conn,
+            trigger=args.trigger,
+            count=count,
+            runner=claude_runner(args.model),
+            builder=build.cli_builder(resume_dir),
+            load_library=lambda: library.load(resume_dir),
+            applications_root=Path(args.applications_dir).expanduser(),
+            say=_say,
+        )
+    finally:
+        conn.close()
 
 
 def _run(args, resume_dir: Path, db_path: Path, prog: progress.Progress) -> tuple[int, str | None, dict | None]:

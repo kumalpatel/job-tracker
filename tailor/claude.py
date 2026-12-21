@@ -22,6 +22,48 @@ class TailorError(Exception):
     """A step failed in a way that stops the run. The message says what to do."""
 
 
+class ClaudeUnavailable(TailorError):
+    """Claude itself failed, not this job: the command is missing, the plan's usage limit was
+    reached, it isn't signed in, or it can't reach Anthropic. Every job would fail the same way, so
+    an overnight batch stops at the first one (tailor/batch.py). Any other failure of the command
+    (a timeout, "prompt too long", an answer that isn't its JSON) may be this job's alone, so it's a
+    plain TailorError."""
+
+    @property
+    def reason(self) -> str:
+        return plain_reason(str(self))
+
+
+_LIMIT = ("usage limit", "limit reached", "rate limit", "rate_limit")
+_AUTH = ("/login", "not logged in", "log in", "api key", "authenticat", "oauth", "unauthorized")
+_OFFLINE = ("econnrefused", "enotfound", "etimedout", "connection error", "unable to connect", "network error", "overloaded")
+
+
+def claude_level(message: str) -> str | None:
+    """The plain reason when `message` says Claude itself can't work (for every job), else None."""
+    low = message.lower()
+    if any(w in low for w in _LIMIT):
+        return "Claude's usage limit was reached"
+    if any(w in low for w in _AUTH):
+        return "Claude Code isn't signed in"
+    if "isn't on path" in low:
+        return "the claude command isn't installed (or isn't on the daily check's PATH)"
+    if any(w in low for w in _OFFLINE):
+        return "Claude couldn't be reached"
+    return None
+
+
+def plain_reason(message: str) -> str:
+    """Why Claude failed, in words for the dashboard: "Claude's usage limit was reached", "Claude
+    Code isn't signed in", or the message's first line."""
+    if reason := claude_level(message):
+        return reason
+    if "didn't answer within" in message.lower():
+        return "Claude didn't answer in time"
+    first = message.strip().splitlines()[0] if message.strip() else "Claude failed"
+    return first.split(": ", 1)[1] if first.startswith(("parse: ", "match: ", "resume: ", "fact check: ")) else first
+
+
 class Runner(Protocol):
     def __call__(self, step: str, prompt: str, schema: dict) -> Any: ...
 
@@ -32,7 +74,7 @@ def claude_runner(model: str | None = None, timeout: float = 600.0) -> Runner:
     def run(step: str, prompt: str, schema: dict) -> Any:
         exe = shutil.which("claude")
         if not exe:
-            raise TailorError("the claude command isn't on PATH (install Claude Code)")
+            raise ClaudeUnavailable("the claude command isn't on PATH (install Claude Code)")
         cmd = [
             exe, "-p",
             "--output-format", "json",
@@ -51,18 +93,30 @@ def claude_runner(model: str | None = None, timeout: float = 600.0) -> Runner:
         except subprocess.TimeoutExpired:
             raise TailorError(f"{step}: claude didn't answer within {timeout:.0f}s") from None
         if proc.returncode != 0:
-            raise TailorError(f"{step}: claude exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:500]}")
+            raise _failure(f"{step}: claude exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:500]}")
         try:
             envelope = json.loads(proc.stdout)
         except json.JSONDecodeError:
-            raise TailorError(f"{step}: claude's output wasn't JSON: {proc.stdout[:300]!r}") from None
+            raise _failure(f"{step}: claude's output wasn't JSON: {proc.stdout[:300]!r}") from None
         if not isinstance(envelope, dict) or envelope.get("is_error"):
-            raise TailorError(f"{step}: claude reported an error: {str(envelope)[:500]}")
+            raise _failure(f"{step}: claude reported an error: {_envelope_error(envelope)}")
         if "structured_output" not in envelope:
             raise TailorError(f"{step}: claude's answer had no structured output (subtype {envelope.get('subtype')!r})")
         return envelope["structured_output"]
 
     return run
+
+
+def _failure(message: str) -> TailorError:
+    """ClaudeUnavailable when the message says Claude itself can't work, else a plain TailorError."""
+    return ClaudeUnavailable(message) if claude_level(message) else TailorError(message)
+
+
+def _envelope_error(envelope: object) -> str:
+    """The error text of a result envelope ("Claude AI usage limit reached|…"), else the envelope."""
+    if isinstance(envelope, dict) and isinstance(envelope.get("result"), str) and envelope["result"].strip():
+        return envelope["result"].strip()[:500]
+    return str(envelope)[:500]
 
 
 def schema_errors(value: Any, schema: dict) -> list[str]:

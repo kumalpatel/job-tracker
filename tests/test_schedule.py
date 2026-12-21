@@ -46,8 +46,8 @@ def test_plist_runs_run_feed_at_seven(tmp_path):
     assert data["Label"] == "local.job-tracker.daily"
     assert data["StartCalendarInterval"] == {"Hour": 7, "Minute": 0}
     assert data["ProgramArguments"][0] == "/opt/homebrew/bin/uv"
-    assert data["ProgramArguments"][-3] == str(project / "run_feed.py")
-    assert data["ProgramArguments"][-2:] == ["--db", str(project / "data" / "job_tracker.db")]
+    assert data["ProgramArguments"][-4] == str(project / "run_feed.py")
+    assert data["ProgramArguments"][-3:] == ["--db", str(project / "data" / "job_tracker.db"), "--daily"]
     assert data["WorkingDirectory"] == str(project)
     assert data["StandardOutPath"] == str(project / "data" / "logs" / "daily.log")
     assert data["EnvironmentVariables"]["PATH"].startswith("/opt/homebrew/bin:")
@@ -120,7 +120,7 @@ def test_uv_keeps_its_path_entry_not_the_cellar_target(tmp_path):
 
 def test_plist_passes_the_database(tmp_path):
     data = plistlib.loads(schedule.build_plist(tmp_path, "/opt/homebrew/bin/uv", tmp_path / "other.db"))
-    assert data["ProgramArguments"][-2:] == ["--db", str(tmp_path / "other.db")]
+    assert data["ProgramArguments"][-3:] == ["--db", str(tmp_path / "other.db"), "--daily"]
 
 
 def test_test_mode_never_calls_the_real_launchctl(monkeypatch):

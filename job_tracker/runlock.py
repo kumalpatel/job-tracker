@@ -159,3 +159,32 @@ def hold(db_path: str | Path, kind: Kind) -> Iterator[Progress]:
             progress.finish(0)
     finally:
         os.close(fd)  # also releases the lock
+
+
+
+def running(db_path: str | Path, *, max_age_s: float = 2 * 60 * 60) -> bool:
+    """Whether a command that writes is going now, read from its progress file without touching the
+    lock (taking it even for an instant could turn a run starting that moment away): "running",
+    started within the last 2 hours, with a live pid. Like the dashboard's readRunState."""
+    p = read_progress(progress_path(db_path)) or {}
+    if p.get("state") != "running":
+        return False
+    try:
+        started = datetime.fromisoformat(p["started_at"])
+        if (datetime.now(started.tzinfo) - started).total_seconds() > max_age_s:
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    return pid_alive(p.get("pid"))
+
+
+def pid_alive(pid: object) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # alive, just not ours
+    return True
