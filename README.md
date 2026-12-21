@@ -93,6 +93,8 @@ uv run python -m tailor --job https://…/jobs/123    # a posting URL (linked to
 uv run python -m tailor --job posting.txt           # a pasted description
 ```
 
+`uv run python -m tailor --questions` lists every open question from the jobs' `questions.md` in one numbered list (duplicates merged, with the jobs that ask each; skipped and closed jobs and anything the library already answers left out) and saves it to `data/open-questions.md`. It changes nothing else.
+
 Phase 1 of [TAILORING_SPEC.md](TAILORING_SPEC.md): the resume only, no cover letter yet. It takes about 2 minutes and runs Claude Code headless (`claude -p`) on your Claude plan: four calls (parse the job, match its requirements to your library, write the resume, and a separate fact check), each answering in JSON that's checked against a schema. Then it builds the PDF with the resume project's `build` command.
 
 - **Nothing is made up.** Everything comes from `~/Projects/resume/library/`, which is only read. Job bullets can be reworded toward the job's language, but each keeps the id of the library bullet it came from. Projects always print their one-sentence library summary as written, never bullets. The fact check sees only the library and the finished claims; anything it can't back is rewritten (at most 2 times), and if it still fails nothing is written.
