@@ -44,7 +44,7 @@ Everything is stored in one SQLite file, `data/job_tracker.db`. The Python side 
   uv run python run_feed.py --schedule status   # is it on?
   ```
 
-It's a launchd LaunchAgent at `~/Library/LaunchAgents/local.job-tracker.daily.plist`, the only file it writes or removes. It runs `run_feed.py --daily`: a check, then overnight tailoring (below). Its PATH includes the folders `claude` and `xelatex` were in when it was turned on, since overnight tailoring needs both (if you move either, turn it off and on again). A file set up before overnight tailoring existed has no `--daily`; opening Settings updates it by itself, keeping its database (`--schedule status` says when it's out of date, and `--schedule upgrade` updates it). It won't be changed while a check or tailoring is going, since that would stop it.
+It's a launchd LaunchAgent at `~/Library/LaunchAgents/local.job-tracker.daily.plist`, the only file it writes or removes (the email watcher's hourly check has its own file, below). It runs `run_feed.py --daily`: a check, an email check if that's on, then overnight tailoring (below). Its PATH includes the folders `claude` and `xelatex` were in when it was turned on, since overnight tailoring needs both (if you move either, turn it off and on again). A file set up before overnight tailoring existed has no `--daily`; opening Settings updates it by itself, keeping its database (`--schedule status` says when it's out of date, and `--schedule upgrade` updates it). It won't be changed while a check or tailoring is going, since that would stop it.
 
 You can also run a check straight from the terminal (the dashboard notices it and reloads when it ends):
 
@@ -122,6 +122,51 @@ uv run python run_feed.py --daily                  # a check, then the batch (wh
 
 Batch exit codes: 0 done (however each job went, or nothing to tailor), 1 error, 5 another tailor run is going, 6 stopped because Claude failed, 7 a check or re-score is going (only when started by hand). Each batch is recorded in the database (`tailor_batches`, `tailor_batch_jobs`).
 
+## Email watcher
+
+When a hiring email lands in your Gmail, the tracker notices, so you never miss an interview. It reads Gmail **read-only** (the `gmail.readonly` permission): it never sends, deletes, labels or changes an email.
+
+- **What it reads:** only likely hiring mail: senders on an applicant tracking system (Greenhouse, Lever, Workday, Ashby, Workable, iCIMS, SmartRecruiters and similar), or a subject with words like application, interview, offer or "next steps". Only mail since where the last check got to; the first check reads the last 30 days, at most 300 new emails a check (the next carries on).
+- **Sorting:** Claude sorts each email (the same `claude -p` + JSON schema setup the tailor uses, with no tools) as a confirmation, interview, rejection, offer or other, with the company, the role if it names one, and a one-line summary.
+- **Matching:** by company and role. When it isn't sure, it doesn't guess: the email shows on Home as one to match, and you pick the job.
+- **What happens:** a confirmation from an applicant tracking system marks a New or To apply job Applied (with an Undo on Home and the job page); from any other sender it's a suggestion. An interview, rejection or offer never changes a status by itself: Home and the job page show a one-click "Move to Interviewing" (Offer, Closed). An interview also gets a big flag at the top of Home and a Mac notification.
+- **What's kept:** sender, subject, date, the summary, company, role and the Gmail message id (for the "Open in Gmail" link). Never the email itself. An email sorted as "other" keeps only its ids, so it isn't read twice.
+- **When:** every hour while the Mac is awake (a second LaunchAgent, `~/Library/LaunchAgents/local.job-tracker.email.plist`), right after the 7:00 AM check, and from **Check email now** in Settings. The switch in Settings → Email turns the hourly check and the one after the morning check on or off (off until Gmail is connected).
+- **When something fails** (Gmail's sign-in expired, no internet, Claude's usage limit), Settings → Email says why, and the next hour tries again; nothing it missed is skipped. The daily job check is never affected.
+
+### Setting it up (once)
+
+You do the clicks in Google Cloud; it takes about 10 minutes.
+
+1. **Make a project.** Open [console.cloud.google.com](https://console.cloud.google.com), sign in with the Gmail account you job hunt from, and create a project (top bar → project picker → **New project**, name it "Job tracker").
+2. **Turn on the Gmail API.** **APIs & Services → Library**, search "Gmail API", open it, **Enable**.
+3. **Set up the sign-in screen.** **APIs & Services → OAuth consent screen** (it may be called **Google Auth Platform**) → **Get started**. App name "Job tracker", your address as the support email, **Audience: External**, your address as the contact email, agree, **Create**.
+4. **Add the one permission.** **Data Access → Add or remove scopes**, tick `.../auth/gmail.readonly` (filter for "gmail.readonly"), **Update**, **Save**. Add nothing else.
+5. **Let yourself in.** **Audience → Test users → Add users**, add your Gmail address.
+6. **Keep the sign-in from expiring weekly.** While the app is in "Testing", Google ends the sign-in after 7 days. On **Audience**, choose **Publish app** → **In production**. You don't need Google's verification for an app only you use; sign-in shows a "Google hasn't verified this app" warning instead (step 9). If Google won't let you publish, leave it in Testing and run step 8 again each week.
+7. **Make the client.** **Clients → Create client**, **Application type: Desktop app**, name it "Job tracker", **Create**, then **Download JSON**. Save that file as `data/gmail-client-secret.json` in this project. (`data/` is kept out of Git, and so is everything in it.)
+8. **Sign in.** In this folder:
+
+   ```bash
+   uv run python -m inbox --connect
+   ```
+
+   Your browser opens Google's sign-in.
+9. **Allow read-only access.** Choose your account. On "Google hasn't verified this app", choose **Advanced → Go to Job tracker**. Google lists what it may do: "Read all your email" with nothing else. Allow it. The terminal says "Connected to Gmail as …" and saves `data/gmail-token.json` (only you can read it).
+10. **Turn it on.** Settings → Email → **Check email every hour** (or `uv run python -m inbox --schedule on`), then **Check email now** for the first 30 days.
+11. **Notifications:** the first interview notification may need allowing: System Settings → Notifications → **Script Editor** → Allow notifications (macOS sends them through it).
+
+To disconnect: delete `data/gmail-token.json`, and remove the app at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+
+From a terminal:
+
+```bash
+uv run python -m inbox --check                 # check now (what Check email now runs)
+uv run python -m inbox --schedule on|off|status  # the hourly check (and the one after 7:00 AM)
+```
+
+Exit codes for `--check`: 0 done, 1 failed (Settings and the output say why), 2 bad arguments, 5 another check is going. Checks are recorded in the database (`email_checks`) and so are the emails' summaries (`email_messages`).
+
 ## Adding companies
 
 The list of company job boards grows by itself: when an Indeed result's apply link points at a Greenhouse, Lever, Ashby or Workable board, that company's board is added, up to 25 new boards per check.
@@ -149,9 +194,11 @@ All in `data/logs/`:
 |---|---|
 | `last-refresh.log` | The last check started from Refresh. Overwritten each time. |
 | `last-rescore.log` | The last re-score started by a Settings change. Overwritten each time. |
-| `daily.log` | Every 7:00 AM daily check and its overnight tailoring, appended. |
+| `daily.log` | Every 7:00 AM daily check, its email check and its overnight tailoring, appended. |
 | `last-tailor.log` | The last tailor run started from a job page. Overwritten each time. |
 | `last-tailor-batch.log` | The last "Tailor top matches now" from Settings. Overwritten each time. |
+| `email.log` | Every hourly email check, appended. (The check after 7:00 AM is in `daily.log`.) |
+| `last-email-check.log` | The last "Check email now" from Settings. Overwritten each time. |
 
 Each check ends with a table per source: found, after dedupe, after filters and new. Each check is also recorded in the database (`runs`, `run_sources`), which is where Settings gets "Last checked…" and each source's status.
 
