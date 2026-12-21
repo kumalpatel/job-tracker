@@ -137,3 +137,16 @@ def _model_logs_left_as_they_were():
     score._quiet = quiet
     for n, level in levels.items():
         logging.getLogger(n).setLevel(level)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_email(monkeypatch, tmp_path):
+    """Safety net: no test may start a real email check or see the real LaunchAgents folder (so the
+    email switch reads as off unless a test turns it on in its own folder), or show a notification."""
+    monkeypatch.setenv("JOB_TRACKER_AGENTS_DIR", str(tmp_path / "launch-agents"))
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test tried to start a real email check")
+
+    monkeypatch.setattr("run_feed._start_email_check", refuse)
+    monkeypatch.setattr("inbox.notify.notify", lambda *a, **k: (_ for _ in ()).throw(AssertionError("a test tried to show a notification")))

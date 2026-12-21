@@ -9,7 +9,7 @@ Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → st
     uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
     uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume/build/base (asks first), re-filter, re-score
     uv run python run_feed.py --schedule on|off|status|upgrade  # the daily 7:00 run (launchd)
-    uv run python run_feed.py --daily              # what the 7:00 run does: a collect run, then overnight tailoring
+    uv run python run_feed.py --daily              # what the 7:00 run does: a collect run, an email check (if on), then overnight tailoring
 
 Only one command that writes runs at a time: a second one stops at once with exit code 3.
 
@@ -38,6 +38,7 @@ from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
 from job_tracker.fetch import PoliteFetcher
+from inbox import schedule as email_schedule
 from tailor.batch import load_settings as tailor_settings
 
 
@@ -132,9 +133,11 @@ def main(
     embedder_factory: Callable[[], score.Embedder] | None = None,
     confirm: Callable[[str], bool] | None = None,
     tailor_fn: Callable[[str], int] | None = None,
+    email_fn: Callable[[str], int] | None = None,
 ) -> int:
     args = parse_args(argv)
     tailor_fn = tailor_fn or _start_tailor_batch
+    email_fn = email_fn or _start_email_check
     if args.schedule:
         return _schedule(args.schedule, args.db)
     if args.dry_run and (args.score_only or args.report):
@@ -166,8 +169,39 @@ def main(
     kind: runlock.Kind = "score-only" if args.score_only else "collect"
     code = _locked(args, log, kind, run)
     if args.daily:
+        _check_email(args, log, email_fn)
         _tailor_overnight(args, code, log, tailor_fn)
     return code
+
+
+def _start_email_check(db_path: str) -> int:
+    """`python -m inbox --check --trigger daily` as its own process, output in this run's log."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    return subprocess.run(
+        [sys.executable, "-m", "inbox", "--check", "--trigger", "daily", "--db", str(db_path)],
+        cwd=Path(__file__).resolve().parent,
+        check=False,
+    ).returncode
+
+
+def _check_email(args: argparse.Namespace, log: logging.Logger, email_fn: Callable[[str], int]) -> None:
+    """Right after the daily run, whatever it did (email doesn't need the jobs it collected), and
+    before overnight tailoring (which can take half an hour): check email if its Settings switch is
+    on. Never changes the run's exit code or stops it; a failure is in Settings and the log."""
+    try:
+        if not email_schedule.is_on():
+            log.info("email check: off in Settings")
+            return
+        log.info("email check: right after the daily run")
+        result = email_fn(args.db)
+    except Exception as exc:  # never stop the daily run
+        log.error("email check: couldn't start (%s)", exc)
+        return
+    if result == 5:
+        log.info("email check: one was already going")
+    elif result != 0:
+        log.warning("email check ended with exit code %d (Settings says why; the hourly check tries again)", result)
 
 
 def _start_tailor_batch(db_path: str) -> int:
