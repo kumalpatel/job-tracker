@@ -77,16 +77,9 @@ RESUME = _obj(
             "type": "array",
             "items": _obj({"job": _STR, "bullets": {"type": "array", "items": _BULLET_PICK}}),
         },
-        "projects": {
-            "type": "array",
-            "items": _obj(
-                {
-                    "project": _STR,
-                    "show": {"enum": ["summary", "bullets"]},
-                    "bullets": {"type": "array", "items": _BULLET_PICK},
-                }
-            ),
-        },
+        # A project prints its one-sentence library summary, never bullets (like base.yaml), so
+        # the writer only picks which projects and in what order.
+        "projects": {"type": "array", "items": _obj({"project": _STR})},
         "bullet_rank": _STR_LIST,
         "library_suggestions": _STR_LIST,
     }

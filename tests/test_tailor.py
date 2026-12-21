@@ -46,7 +46,7 @@ def base_answer(lib: library.Library) -> dict:
         "summary": b["summary"],
         "skills": copy.deepcopy(b["skills"]),
         "experience": [{"job": e["job"], "bullets": [{"id": x, "text": None} for x in e["bullets"]]} for e in b["experience"]],
-        "projects": [{"project": p["project"], "show": p["show"], "bullets": []} for p in b["projects"]],
+        "projects": [{"project": p["project"]} for p in b["projects"]],
         "bullet_rank": [],
         "library_suggestions": [],
     }
@@ -89,6 +89,22 @@ def test_ask_runs_the_steps_own_check():
 
 def test_schema_rejects_extra_keys():
     assert schema_errors({"claims": [], "extra": 1}, schemas.FACT_CHECK)
+
+
+def test_resume_schema_allows_no_project_bullets(lib):
+    """Projects print their one-sentence summary, never bullets: the writer can't ask for them."""
+    value = base_answer(lib)
+    assert not schema_errors(value, schemas.RESUME)
+    value["projects"][0] |= {"show": "bullets", "bullets": [{"id": "daily-job-pipeline", "text": None}]}
+    assert schema_errors(value, schemas.RESUME)
+
+
+def test_tailored_projects_always_show_their_summary(lib):
+    value = base_answer(lib)
+    value["projects"] = [{"project": "job-tracker"}, {"project": "revolve-3d"}]
+    picks = checks.to_picks(value, lib)
+    assert picks["projects"] == [{"project": "job-tracker", "show": "summary"}, {"project": "revolve-3d", "show": "summary"}]
+    assert all(section == "experience" for section, _ in checks.picks_bullets(picks))
 
 
 def _fake_claude(monkeypatch, stdout: str, code: int = 0):
@@ -150,8 +166,8 @@ def test_base_answer_passes_and_round_trips_to_base_yaml(lib):
         (lambda v: v["experience"].pop(1), "must stay"),
         (lambda v: v["experience"][1].update(bullets=[]), "at least one bullet"),
         (lambda v: v["experience"].append({"job": "starbucks", "bullets": []}), "Additional Experience"),
-        (lambda v: v["projects"].append({"project": "gridsolver", "show": "summary", "bullets": []}), "listed twice"),
-        (lambda v: v["projects"].append({"project": "revolve-3d", "show": "bullets", "bullets": []}), "no bullets are picked"),
+        (lambda v: v["projects"].append({"project": "gridsolver"}), "listed twice"),
+        (lambda v: v["projects"].append({"project": "made-up-app"}), "not a library project"),
         (lambda v: v["bullet_rank"].pop(), "bullet_rank"),
         (lambda v: v["experience"][0]["bullets"].append(dict(v["experience"][0]["bullets"][0])), "picked twice"),
     ],
@@ -203,10 +219,12 @@ def test_match_evidence_must_be_library_ids(lib):
 
 def overflowing_picks(lib) -> dict:
     p = copy.deepcopy(lib.base)
-    p["experience"][1]["bullets"].append("hololens-remote-simulator")
+    # Projects only ever print their summary, so the extra length comes from job bullets.
+    p["experience"][0]["bullets"] += ["dashboard-api-integration", "pytest-test-scripts"]
+    p["experience"][1]["bullets"] += ["hololens-remote-simulator", "agile-sprints"]
     p["projects"] = [
-        {"project": "job-tracker", "show": "bullets", "bullets": ["daily-job-pipeline", "role-fit-scoring", "review-dashboard"]},
-        {"project": "gridsolver", "show": "bullets", "bullets": ["backtracking-solver", "public-sudoku-api", "live-entry-validation"]},
+        {"project": "job-tracker", "show": "summary"},
+        {"project": "gridsolver", "show": "summary"},
         {"project": "revolve-3d", "show": "summary"},
         {"project": "streamflix", "show": "summary"},
     ]
@@ -269,19 +287,34 @@ def test_a_build_error_is_not_treated_as_overflow(lib, tmp_path):
         build.build_one_page(copy.deepcopy(lib.base), [], lib, lambda *_: build.Outcome(1, "xelatex failed"), tmp_path, "t", tmp_path / "o.pdf")
 
 
+FIXTURE_DROPS = {
+    "acme-front-end-software-engineer": ["im-p-wellness/ai-chat-assistant"],
+    "globex-ai-software-engineer": [],
+    "initech-software-engineer-i": [],
+}
+"""What each fixture loses to fit one page. Pinned so a library edit that makes them shed more
+bullets shows up here instead of passing quietly."""
+
+
 @needs_builder
 @pytest.mark.parametrize("fixture", sorted(FIXTURES.glob("*.yaml")), ids=lambda p: p.stem)
-def test_every_test_jobs_resume_is_one_page(fixture, tmp_path):
-    """The picks files the three real test jobs produced (Dec 2026) still build to one page."""
+def test_every_test_jobs_resume_is_one_page(lib, fixture, tmp_path):
+    """Three tailored picks files shaped like real runs (fake summary, bullet text and education,
+    real library ids), with projects printing their summary, fit on one page the way a tailor run
+    does it: dropping the weakest job bullet until it fits, never a project."""
     picks = yaml.safe_load(fixture.read_text(encoding="utf-8"))
+    assert all(p["show"] == "summary" and "bullets" not in p for p in picks["projects"])
+    rank = [ref for _, ref in checks.picks_bullets(picks)]  # print order: the last ones are "weakest"
     out = tmp_path / "resume.pdf"
-    result = build.cli_builder(RESUME_DIR)(_write(tmp_path, f"tailor-test-{fixture.stem}", picks), out)
-    assert result.code == 0, result.message
+    result = build.build_one_page(picks, rank, lib, build.cli_builder(RESUME_DIR), tmp_path, f"tailor-test-{fixture.stem}", out)
     assert build.page_count(out) == 1
+    assert all(job["bullets"] for job in result.picks["experience"])
+    assert result.picks["projects"] == picks["projects"]
+    assert result.dropped == FIXTURE_DROPS[fixture.stem]
 
 
 def test_there_are_three_test_job_fixtures():
-    assert len(list(FIXTURES.glob("*.yaml"))) == 3
+    assert sorted(p.stem for p in FIXTURES.glob("*.yaml")) == sorted(FIXTURE_DROPS)
 
 
 # ---------------- keyword match ----------------

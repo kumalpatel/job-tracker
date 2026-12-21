@@ -69,8 +69,8 @@ Fill in:
 - summary: 2-3 sentences (under 60 words), plain and specific, aimed at this job, built only from library facts. You may start from base_summary.
 - skills: groups (by group id) with skill ids, most relevant to this job first. Only skills with may_print true. 3 groups of at most 7 skills each is a good size.
 - experience: every job with category "primary", each with 2-4 of its own bullets, the best fit for this job first. A bullet is {{id, text}}: text null keeps the library wording; or reword it toward the job's language only where it stays exactly true (same facts, same scope, same result; no new tools or numbers). Prefer bullets with a result.
-- projects: 2-4 library projects, most relevant first. show "summary" (bullets empty) prints the project's one-line summary as written; show "bullets" prints 1-3 of its bullets (rewording works the same way).
-- bullet_rank: every bullet you picked, as "owner-id/bullet-id", from strongest for this job to weakest. If the page runs long, the last one is dropped first.
+- projects: 2-4 library projects by id, most relevant first. Each prints its one-sentence summary exactly as written in the library, never bullets.
+- bullet_rank: every job bullet you picked, as "job-id/bullet-id", from strongest for this job to weakest. If the page runs long, the last one is dropped first.
 - library_suggestions: things the job values that the library might be missing a bullet or detail for, phrased as a suggestion for the candidate to add if true (they add it themselves). Empty if none.
 
 Plain wording: no buzzwords ("passionate", "synergy", "rockstar", "results-driven"), no em dashes.
