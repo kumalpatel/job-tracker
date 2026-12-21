@@ -44,7 +44,7 @@ Everything is stored in one SQLite file, `data/job_tracker.db`. The Python side 
   uv run python run_feed.py --schedule status   # is it on?
   ```
 
-It's a launchd LaunchAgent at `~/Library/LaunchAgents/local.job-tracker.daily.plist`, the only file it writes or removes.
+It's a launchd LaunchAgent at `~/Library/LaunchAgents/local.job-tracker.daily.plist`, the only file it writes or removes. It runs `run_feed.py --daily`: a check, then overnight tailoring (below). Its PATH includes the folders `claude` and `xelatex` were in when it was turned on, since overnight tailoring needs both (if you move either, turn it off and on again). A file set up before overnight tailoring existed has no `--daily`; opening Settings updates it by itself, keeping its database (`--schedule status` says when it's out of date, and `--schedule upgrade` updates it). It won't be changed while a check or tailoring is going, since that would stop it.
 
 You can also run a check straight from the terminal (the dashboard notices it and reloads when it ends):
 
@@ -104,6 +104,24 @@ Each job gets `applications/<date>-<company>-<role>/` (kept out of Git): `resume
 
 Exit codes: 0 done, 1 error, 2 bad arguments, 3 the fact check still failed after 2 rewrites, 4 won't fit on one page, 5 another tailor run is already going. A run holds `data/tailor.lock` the whole time and keeps `data/tailor-progress.json` up to date (the step, and how it ended with what the fact check caught or what was dropped), which is how the dashboard follows it, whoever started it. The LaTeX for each build is in `~/Projects/resume/build/tailor-<folder>/`.
 
+## Overnight tailoring
+
+After the daily check has collected and scored, it tailors resumes for your best new matches, one at a time, highest score first, so they're ready when you wake up. Only jobs in New matches that have never been tailored are picked; saved and skipped jobs aren't. It never changes a score or a status, and it never runs after Refresh or a re-score, only after the daily check (Refresh still works while it tailors).
+
+- **Settings → Overnight tailoring:** the switch (on by default) and how many to tailor (default 5, 0 to 15). Each one takes about 2 minutes and uses your Claude plan. **Tailor top matches now** runs the same batch straight away (not while a check or re-score is going: the scores aren't final until it ends).
+- **Home** shows how it went that day: "3 resumes ready, 2 need a look", with a row per job that opens its Tailored resume section. "Need a look" means it couldn't be tailored, or it was tailored with questions to answer. While it runs, the block says "Tailoring 3 of 5". One toast when the batch ends, none per job.
+- **When one job fails,** the batch notes it and moves on. If it was the fact check or it won't fit on one page, later batches leave that job out; tailor it from its job page when you're ready. Any other error is tried again next time, and two in a row stop the batch. **When Claude itself fails** (usage limit, not signed in, not installed, can't be reached), the batch stops and says why; the jobs it didn't reach are picked up next time.
+
+From a terminal:
+
+```bash
+uv run python -m tailor --batch                    # what Settings says
+uv run python -m tailor --batch --count 2          # just the top 2
+uv run python run_feed.py --daily                  # a check, then the batch (what 7:00 AM runs)
+```
+
+Batch exit codes: 0 done (however each job went, or nothing to tailor), 1 error, 5 another tailor run is going, 6 stopped because Claude failed, 7 a check or re-score is going (only when started by hand). Each batch is recorded in the database (`tailor_batches`, `tailor_batch_jobs`).
+
 ## Adding companies
 
 The list of company job boards grows by itself: when an Indeed result's apply link points at a Greenhouse, Lever, Ashby or Workable board, that company's board is added, up to 25 new boards per check.
@@ -131,8 +149,9 @@ All in `data/logs/`:
 |---|---|
 | `last-refresh.log` | The last check started from Refresh. Overwritten each time. |
 | `last-rescore.log` | The last re-score started by a Settings change. Overwritten each time. |
-| `daily.log` | Every 7:00 AM daily check, appended. |
+| `daily.log` | Every 7:00 AM daily check and its overnight tailoring, appended. |
 | `last-tailor.log` | The last tailor run started from a job page. Overwritten each time. |
+| `last-tailor-batch.log` | The last "Tailor top matches now" from Settings. Overwritten each time. |
 
 Each check ends with a table per source: found, after dedupe, after filters and new. Each check is also recorded in the database (`runs`, `run_sources`), which is where Settings gets "Last checked…" and each source's status.
 
