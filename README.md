@@ -167,6 +167,23 @@ uv run python -m inbox --schedule on|off|status  # the hourly check (and the one
 
 Exit codes for `--check`: 0 done, 1 failed (Settings and the output say why), 2 bad arguments, 5 another check is going. Checks are recorded in the database (`email_checks`) and so are the emails' summaries (`email_messages`).
 
+## Networking: referrals and follow-ups
+
+For jobs in To apply and further, the job page has a **Reach out** section. The app never logs into, scrapes or calls LinkedIn, and never sends anything: it builds links you open and text you copy.
+
+1. **Find people:** the buttons open LinkedIn people searches in a new tab: your school's alumni at the company first (alumni answer most; the school comes from the Education section of `data/resume.md`), then engineers, then recruiters. If the job post names a recruiter or hiring manager, they're shown first as the best person to message (this appears once drafts are written).
+2. **Add the person** you'll message: name, role, and their LinkedIn profile link if you like (only `linkedin.com/in/…` links are accepted).
+3. **Write drafts** (about a minute, on your Claude plan): a connection note under 200 characters, a reply for when they say yes, one nudge, a recruiter check-in email and a thank-you note. They use only facts from your library, with the same rules and a separate fact check as tailoring. Pick who you're writing to, then **Copy**; the first name and the job link are filled in. **Edit** changes a draft; writing again replaces all five.
+4. **Mark asked** once you've sent the note. Home's **Follow-ups due** then reminds you: a nudge 4 days later; a check-in with the recruiter 7 days after you applied if no interview, offer or rejection email came back; and a thank-you note the day you use **Mark interviewed** (on a job in Interviewing). Each row copies its draft in one click; **Done** or **Skip** clears it. After the one nudge, 4 more days with no reply marks the person No reply and the reminders stop.
+
+**From the terminal:**
+
+```bash
+uv run python -m outreach --job 10765
+```
+
+Exit codes: 0 done, 1 error, 3 the fact check still failed after 2 rewrites (your old drafts stay), 5 drafts are already being written for another job, 6 Claude itself failed (usage limit, not signed in). One run at a time (`data/outreach.lock`); each is recorded in `outreach_runs`, which is how the job page follows it.
+
 ## Adding companies
 
 The list of company job boards grows by itself: when an Indeed result's apply link points at a Greenhouse, Lever, Ashby or Workable board, that company's board is added, up to 25 new boards per check.
@@ -199,6 +216,7 @@ All in `data/logs/`:
 | `last-tailor-batch.log` | The last "Tailor top matches now" from Settings. Overwritten each time. |
 | `email.log` | Every hourly email check, appended. (The check after 7:00 AM is in `daily.log`.) |
 | `last-email-check.log` | The last "Check email now" from Settings. Overwritten each time. |
+| `last-outreach.log` | The last "Write drafts" from a job page. Overwritten each time. |
 
 Each check ends with a table per source: found, after dedupe, after filters and new. Each check is also recorded in the database (`runs`, `run_sources`), which is where Settings gets "Last checked…" and each source's status.
 
@@ -212,4 +230,4 @@ cd web && npm run lint && npm run typecheck
 cd web && npm run screenshots     # every page, light and dark, 1440px and 390px, into web/screenshots/
 ```
 
-The tests never touch `data/job_tracker.db`: they build their own databases, and runs are faked. `test:e2e` builds the app into `web/.next-e2e` and starts it on port 3217 against a throwaway database, with the email check, Refresh and tailoring played by `web/e2e/fake-uv.mjs`, so it runs alongside `npm run dev`. The first time, Playwright may need `npx playwright install chromium`.
+The tests never touch `data/job_tracker.db`: they build their own databases, and runs are faked. `test:e2e` builds the app into `web/.next-e2e` and starts it on port 3217 against a throwaway database, with the email check, Refresh, tailoring and Write drafts played by `web/e2e/fake-uv.mjs`, so it runs alongside `npm run dev`. The first time, Playwright may need `npx playwright install chromium`.
