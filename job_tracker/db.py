@@ -368,6 +368,39 @@ CREATE INDEX applications_job ON applications(job_id);
 """
 
 
+_SCHEMA_V9 = """
+-- Overnight tailoring (tailor/batch.py): one row per batch of top new matches tailored one at a
+-- time, after the daily run ('daily') or from Settings' "Tailor top matches now" ('manual').
+-- state: running, done (every job was tried), stopped (Claude itself failed: stop_reason says
+-- why), failed (something else stopped it). total is how many jobs it picked.
+CREATE TABLE tailor_batches (
+    id           INTEGER PRIMARY KEY,
+    trigger      TEXT NOT NULL CHECK (trigger IN ('daily', 'manual')),
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    state        TEXT NOT NULL CHECK (state IN ('running', 'done', 'stopped', 'failed')),
+    total        INTEGER NOT NULL DEFAULT 0,
+    stop_reason  TEXT
+);
+-- One row per job a batch tried, in order. outcome: ready (a resume with nothing to answer),
+-- needs_answers (a resume with questions), failed (no resume: error holds the tailor error as JSON,
+-- the same shape as tailor-progress.json's), skipped (you saved or skipped it, or it was tailored,
+-- before its turn). A job a batch couldn't tailor is never picked by a later batch.
+CREATE TABLE tailor_batch_jobs (
+    id           INTEGER PRIMARY KEY,
+    batch_id     INTEGER NOT NULL REFERENCES tailor_batches(id) ON DELETE CASCADE,
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    outcome      TEXT NOT NULL CHECK (outcome IN ('ready', 'needs_answers', 'failed', 'skipped')),
+    folder       TEXT,
+    error        TEXT,
+    finished_at  TEXT NOT NULL,
+    UNIQUE (batch_id, job_id)
+);
+CREATE INDEX tailor_batch_jobs_job ON tailor_batch_jobs(job_id);
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -384,6 +417,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V6),
     Migration(_SCHEMA_V7),
     Migration(_SCHEMA_V8),
+    Migration(_SCHEMA_V9),
 )
 
 
