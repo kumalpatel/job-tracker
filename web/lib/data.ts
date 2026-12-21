@@ -21,6 +21,8 @@ import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { parseFilters, parseSources } from "./filters"
 import { safeUrl } from "./format"
 import { readSchedule } from "./schedule"
+import { readEmailState, readHomeEmails, readJobEmails } from "./email"
+import type { EmailInfo, EmailItem, EmailState } from "./email-shared"
 import { readTailored, readTailorState } from "./tailor"
 import { readBatch, readBatchFailure, readBatchSettings, readTailoredOrTried } from "./tailor-batch"
 import type { Tailored, TailorBatchInfo } from "./tailor-shared"
@@ -57,6 +59,25 @@ export async function getTailored(id: string): Promise<Tailored> {
   await connection()
   if (!isJobId(id)) return { latest: null, sent: null, plan: { kind: "first" } }
   return { ...readTailored(id), batchFailure: readBatchFailure(id) }
+}
+
+/** The email watcher: its state and what Home shows. Read per request (checks write outside the dashboard). */
+export async function getEmail(): Promise<EmailInfo> {
+  await connection()
+  const state = readEmailState()
+  return { ...state, items: readHomeEmails(state.account) }
+}
+
+/** Only the email watcher's state (the app layout: Settings and the end-of-check toast). */
+export async function getEmailState(): Promise<EmailState> {
+  await connection()
+  return readEmailState()
+}
+
+/** A job's emails, newest first. */
+export async function getJobEmails(id: string): Promise<EmailItem[]> {
+  await connection()
+  return isJobId(id) ? readJobEmails(id) : []
 }
 
 /** Aging rule, score cutoff and the filters every new job is checked against. */

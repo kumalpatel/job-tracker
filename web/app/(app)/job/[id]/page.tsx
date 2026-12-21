@@ -3,7 +3,7 @@ import { notFound } from "next/navigation"
 import { Suspense } from "react"
 
 import { JobPage } from "@/components/pages/job-page"
-import { getJob, getTailored } from "@/lib/data"
+import { getJob, getJobEmails, getTailored } from "@/lib/data"
 
 /** Route params may arrive percent-encoded; a malformed one just won't match a job. */
 function decodeId(raw: string) {
@@ -31,7 +31,7 @@ export default function Page({ params }: PageProps<"/job/[id]">) {
 async function JobById({ params }: Pick<PageProps<"/job/[id]">, "params">) {
   const id = decodeId((await params).id)
   // proxy.ts already answers unknown ids with a 404 before rendering; this covers the rest.
-  const [job, tailored] = await Promise.all([getJob(id), getTailored(id)])
+  const [job, tailored, emails] = await Promise.all([getJob(id), getTailored(id), getJobEmails(id)])
   if (!job) notFound()
-  return <JobPage id={id} about={job.about} tailored={tailored} />
+  return <JobPage id={id} about={job.about} tailored={tailored} emails={emails} />
 }

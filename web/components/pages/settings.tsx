@@ -15,6 +15,7 @@ import { CircleCheck, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Uplo
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
+import { EmailSettings } from "@/components/app/email-settings"
 import { PageHeader } from "@/components/app/page-parts"
 import { useRun } from "@/components/app/run-provider"
 import { batchWhen } from "@/components/app/tailored-batch"
@@ -79,7 +80,7 @@ export function SettingsPage({
   }, [])
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, overnight tailoring, and your resume.</PageHeader>
+      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, overnight tailoring, email, and your resume.</PageHeader>
 
       {/* grid-cols-1 (minmax(0, 1fr)): a long line inside can't widen the page on phones. */}
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
@@ -101,6 +102,9 @@ export function SettingsPage({
           </Card>
           <Card id="resume" title="Your resume" note="The score on every job comes from this.">
             <ResumePanel resume={resume} />
+          </Card>
+          <Card id="email" title="Email" note="Catches hiring emails in your Gmail, so you never miss an interview. Read-only: it never sends, deletes or changes mail.">
+            <EmailSettings />
           </Card>
         </div>
         <div className="flex flex-col gap-6 md:gap-8">

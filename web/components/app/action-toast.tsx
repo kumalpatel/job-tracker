@@ -36,6 +36,11 @@ export function ActionToast({
   const region = useRef<HTMLDivElement>(null)
   // fromToast: the Undo button was used (a click doesn't focus a button in Safari, so it's passed in).
   const onUndo = (id: number, fromToast: boolean) => {
+    if (toast?.onUndo) {
+      // A notice with its own Undo (the email watcher): it puts the email back and says so itself.
+      toast.onUndo()
+      return
+    }
     const done = undo(id)
     if (done) focusRestoredJob(done.jobId, fromToast || region.current?.contains(document.activeElement) ? region.current : null)
   }

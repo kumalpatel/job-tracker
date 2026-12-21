@@ -64,10 +64,12 @@ export type Action = {
   undoable: boolean
   /** A link of its own (run toasts: "Open New matches"); job actions get theirs from where the job went. */
   link?: { label: string; href: string } | null
+  /** A notice's own Undo (the email watcher's Got it, Dismiss, a pick): the toast's Undo calls it. */
+  onUndo?: () => void
 }
 
 /** A message that isn't about one job (Refresh, the daily run). Never undoable. */
-export type Notice = Pick<Action, "headline" | "where" | "detail" | "link"> & { kind: "refreshed" | "blocked" | "failed" }
+export type Notice = Pick<Action, "headline" | "where" | "detail" | "link" | "onUndo"> & { kind: "refreshed" | "blocked" | "failed" }
 
 export type Opened = {
   /** ISO date the posting was opened. */
@@ -584,7 +586,7 @@ export function LifecycleProvider({
   )
   const dismissToast = useCallback(() => setToast(null), [])
   const notify = useCallback((n: Notice) => {
-    setToast({ id: nextId.current++, jobId: "", from: "new", to: "new", undoable: false, ...n })
+    setToast({ id: nextId.current++, jobId: "", from: "new", to: "new", undoable: !!n.onUndo, ...n })
   }, [])
   const requestCheckIn = useCallback((id: string) => setCheckInId(id, true), [setCheckInId])
   const dismissCheckIn = useCallback(() => setCheckInId(null), [setCheckInId])

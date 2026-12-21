@@ -22,6 +22,8 @@ import { startRun } from "./run"
 import { onThisComputer } from "./same-origin"
 import { startTailor, startTailorBatch, type StartTailorResult } from "./tailor"
 import { readSchedule, setSchedule } from "./schedule"
+import { dismissSuggestion, EmailRefused, markSeen, notTracked, pickJob, readEmailState, revertEmail, setEmailWatch, startEmailCheck, undoApplied, type EmailWatchResult, type PutAway, type StartEmailResult } from "./email"
+import type { EmailOutcome } from "./email-shared"
 import type { AgingRule, Filters, RunState, Schedule, SourceKey, Status } from "./types"
 
 export type WriteResult = { ok: true } | { ok: false; error: string }
@@ -308,4 +310,97 @@ export async function startTopMatches(): Promise<StartTailorResult> {
     console.error("[actions] the batch didn't start:", e)
     return { ok: false, busy: false, error: "tailoring didn't start" }
   }
+}
+
+/* ---------------- Email watcher ---------------- */
+
+const isEmailId = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{0,11}$/.test(v)
+
+/** Settings' "Check email now": `python -m inbox --check` in the background, unless one is going. */
+export async function startEmail(): Promise<StartEmailResult> {
+  if (!onThisComputer(await headers())) return { ok: false, busy: false, state: readEmailState(), error: "not from this app" }
+  try {
+    return await startEmailCheck()
+  } catch (e) {
+    console.error("[actions] the email check didn't start:", e)
+    return { ok: false, busy: false, state: readEmailState(), error: "the check didn't start" }
+  }
+}
+
+/** Settings' "Check email every hour" switch. It writes or removes a LaunchAgent: only on this computer. */
+export async function setEmailOn(on: unknown): Promise<EmailWatchResult> {
+  if (!onThisComputer(await headers())) return { ok: false, state: readEmailState(), error: "not from this app" }
+  if (typeof on !== "boolean") return { ok: false, state: readEmailState(), error: "that wasn't on or off" }
+  const result = await setEmailWatch(on)
+  if (!result.ok) console.error("[actions] email switch:", result.error)
+  return result
+}
+
+/** One email's write, refused (with words for the toast) when the email or job has changed. */
+function emailWrite(fn: (conn: DatabaseSync) => void): WriteResult {
+  return write(() => {
+    try {
+      inTransaction((conn) => {
+        fn(conn)
+        bumpWriteCounter(conn)
+      })
+      return { ok: true }
+    } catch (e) {
+      if (e instanceof EmailRefused) return { ok: false, error: e.message }
+      throw e
+    }
+  })
+}
+
+export type PickResult = WriteResult & { outcome?: EmailOutcome }
+
+/** "Pick the job" for an unmatched email: link it and apply its rules (it may mark the job Applied). */
+export async function pickEmailJob(input: { emailId: string; jobId: string }): Promise<PickResult> {
+  const { emailId, jobId } = input ?? {}
+  if (!isEmailId(emailId) || !isJobId(jobId)) return { ok: false, error: "that wasn't valid" }
+  let outcome: EmailOutcome | undefined
+  const r = emailWrite((conn) => {
+    outcome = pickJob(conn, emailId, jobId)
+  })
+  return r.ok ? { ok: true, outcome } : r
+}
+
+export type PutAwayResult = WriteResult & { marked?: string[] }
+
+/** "Not in my tracker" (unmatched), Dismiss (a suggestion) or "Got it" (the interview flag). `marked`: the interview emails it cleared the flag of. */
+export async function putAwayEmail(input: { emailId: string; how: "not_tracked" | "dismiss" | "seen"; others?: string[] }): Promise<PutAwayResult> {
+  const { emailId, how } = input ?? {}
+  const others = Array.isArray(input?.others) ? input.others : []
+  if (!isEmailId(emailId) || !["not_tracked", "dismiss", "seen"].includes(how) || others.length > 50 || !others.every(isEmailId)) return { ok: false, error: "that wasn't valid" }
+  let marked: string[] = []
+  const r = emailWrite((conn) => {
+    // Dismiss and Not in my tracker put away this email only (its own flag with it); only Got it
+    // clears the flag for the whole thread and job.
+    if (how === "not_tracked") notTracked(conn, emailId)
+    else if (how === "dismiss") dismissSuggestion(conn, emailId)
+    else marked = markSeen(conn, [emailId, ...others])
+  })
+  return r.ok ? { ok: true, marked } : r
+}
+
+export type UndoEmailResult = WriteResult & { status?: Status; jobId?: string }
+
+/** Undo an Applied an email made (Home and the job page). */
+export async function undoEmailApplied(input: { emailId: string }): Promise<UndoEmailResult> {
+  const emailId = input?.emailId
+  if (!isEmailId(emailId)) return { ok: false, error: "that wasn't valid" }
+  let back: { jobId: string; status: string } | undefined
+  const r = emailWrite((conn) => {
+    back = undoApplied(conn, emailId)
+  })
+  return r.ok && back ? { ok: true, jobId: back.jobId, status: back.status as Status } : r
+}
+
+/** Undo of Got it, Dismiss, Not in my tracker or a pick (lib/email.ts revertEmail works out what to put back). */
+export async function revertEmailAction(input: { emailId: string; how: PutAway; others?: string[] }): Promise<WriteResult> {
+  const { emailId, how } = input ?? {}
+  const others = Array.isArray(input?.others) ? input.others : []
+  if (!isEmailId(emailId) || !["seen", "dismiss", "not_tracked", "pick"].includes(how) || others.length > 50 || !others.every(isEmailId))
+    return { ok: false, error: "the undo wasn't valid" }
+  return emailWrite((conn) => revertEmail(conn, emailId, how, others))
 }

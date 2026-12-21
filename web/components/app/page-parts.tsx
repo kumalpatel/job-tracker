@@ -55,7 +55,7 @@ export function Block({
     <section aria-labelledby={id} className={cn("flex min-w-0 flex-col rounded-3xl border bg-card", className)}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-5 pt-5 pb-3 md:px-6">
         <div className="min-w-0">
-          <h2 id={id} tabIndex={-1} className={cn(typeScale.blockTitle, "outline-none")}>
+          <h2 id={id} tabIndex={-1} className={cn(typeScale.blockTitle, "scroll-mt-20 outline-none")}>
             {title}
           </h2>
           {note && <p className="text-sm text-muted-foreground">{note}</p>}

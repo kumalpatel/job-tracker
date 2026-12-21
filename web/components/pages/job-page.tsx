@@ -15,6 +15,7 @@ import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { NotFoundView } from "@/components/app/not-found-view"
 import { DoneState, StepBar, useKeys, useStepper, type Stepper } from "@/components/app/stepper"
 import { LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/status"
+import { AppliedFromEmail, EmailSuggestion, JobEmails } from "@/components/app/email-parts"
 import { NeedsAnswersChip, TailoredSection } from "@/components/app/tailored-section"
 import { kicker, press, shell, typeScale } from "@/components/app/styles"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -23,6 +24,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { formatDate, salaryText } from "@/lib/format"
 import { dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLACE, placeOf, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
 import { fromLink, homeOf, jobHref, readListFilter } from "@/lib/routes"
+import type { EmailItem } from "@/lib/email-shared"
 import type { Tailored } from "@/lib/tailor-shared"
 import type { Job, Status } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -31,7 +33,7 @@ import { cn } from "@/lib/utils"
  * `about` is the posting's description and `tailored` its tailored resume, both loaded by the route
  * for this one job (lists don't carry them).
  */
-export function JobPage({ id, about, tailored }: { id: string; about?: string; tailored?: Tailored }) {
+export function JobPage({ id, about, tailored, emails = [] }: { id: string; about?: string; tailored?: Tailored; emails?: EmailItem[] }) {
   const params = useSearchParams()
   const L = useLifecycle()
   const job = L.get(id)
@@ -74,8 +76,9 @@ export function JobPage({ id, about, tailored }: { id: string; about?: string; t
           <OpenedReminder job={job} />
         </header>
 
-        <aside className="lg:sticky lg:top-20 lg:col-span-4 lg:col-start-9 lg:row-span-2 lg:row-start-1">
-          <ActionPanel job={job} stepper={stepper} />
+        <aside className="flex flex-col gap-6 lg:sticky lg:top-20 lg:col-span-4 lg:col-start-9 lg:row-span-2 lg:row-start-1">
+          <EmailSuggestion job={job} emails={emails} />
+          <ActionPanel job={job} stepper={stepper} emails={emails} />
         </aside>
 
         <div className="flex flex-col gap-6 md:gap-8 lg:col-span-8 lg:row-start-2">
@@ -120,6 +123,8 @@ export function JobPage({ id, about, tailored }: { id: string; about?: string; t
           )}
 
           <TailoredSection job={job} tailored={tailored} />
+
+          <JobEmails job={job} emails={emails} />
 
           <section aria-labelledby="about" className="rounded-3xl border bg-card p-5 md:p-6">
             <h2 id="about" className="text-2xl font-black tracking-tight">
@@ -216,7 +221,7 @@ const NEXT_STAGE: Partial<Record<Status, Status>> = { applied: "interviewing", i
 const PREV_STAGE: Partial<Record<Status, Status>> = { applied: "saved", interviewing: "applied", offer: "interviewing" }
 
 /** Score, what this status means, and the one main action for it. */
-function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
+function ActionPanel({ job, stepper, emails = [] }: { job: Job; stepper: Stepper | null; emails?: EmailItem[] }) {
   const { save, skip, moveTo, markApplied, today } = useLifecycle()
   const s = job.status
   const next = NEXT_STAGE[s]
@@ -260,6 +265,7 @@ function ActionPanel({ job, stepper }: { job: Job; stepper: Stepper | null }) {
               ? `Needs a move. ${STATUS_MEANING.new}`
               : STATUS_MEANING[s]}
         </p>
+        <AppliedFromEmail job={job} emails={emails} />
         {job.next && (
           <p className="mt-2 flex items-start gap-1.5 text-sm font-semibold">
             <CalendarClock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
