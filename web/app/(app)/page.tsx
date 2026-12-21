@@ -1,10 +1,10 @@
 import { Suspense } from "react"
 
 import { Home } from "@/components/pages/home"
-import { getTailorBatch } from "@/lib/data"
+import { getEmail, getTailorBatch } from "@/lib/data"
 
 export default function Page() {
-  // The latest overnight batch is read per request, so inside Suspense; Home shows meanwhile without it.
+  // The latest overnight batch and the email watcher are read per request, so inside Suspense; Home shows meanwhile without them.
   return (
     <Suspense fallback={<Home batch={null} />}>
       <WithData />
@@ -13,6 +13,6 @@ export default function Page() {
 }
 
 async function WithData() {
-  const { latest } = await getTailorBatch()
-  return <Home batch={latest} />
+  const [{ latest }, email] = await Promise.all([getTailorBatch(), getEmail()])
+  return <Home batch={latest} emails={email.items} />
 }

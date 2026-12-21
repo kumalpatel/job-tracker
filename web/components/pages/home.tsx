@@ -3,11 +3,13 @@
 /**
  * The calm home. Four blocks, each a doorway to its own page: the lifecycle in numbers, best new
  * matches, to apply, and where applications stand. On a day overnight tailoring ran, a Tailored
- * resumes block sits under the numbers.
+ * resumes block sits under the numbers. The email watcher adds an interview flag above the numbers
+ * and a From your email block under them, each only while it has something in it.
  */
 import { Bookmark, ChartNoAxesGantt, ChevronRight, Sparkles } from "lucide-react"
 import Link from "next/link"
 
+import { FromYourEmail, InterviewFlag } from "@/components/app/email-parts"
 import { MatchRow, ToApplyRow } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { useNextCheck, useRun } from "@/components/app/run-provider"
@@ -18,6 +20,7 @@ import { Timeline } from "@/components/app/timeline"
 import { formatLongDate } from "@/lib/format"
 import { freshPhrase } from "@/lib/lifecycle"
 import { applicationsHref, ROUTES } from "@/lib/routes"
+import type { EmailItem } from "@/lib/email-shared"
 import type { BatchSummary } from "@/lib/tailor-shared"
 import { cn } from "@/lib/utils"
 
@@ -25,7 +28,7 @@ const TOP_MATCHES = 5
 const TOP_TO_APPLY = 3
 const TOP_APPLICATIONS = 6
 
-export function Home({ batch = null }: { batch?: BatchSummary | null }) {
+export function Home({ batch = null, emails = [] }: { batch?: BatchSummary | null; emails?: EmailItem[] }) {
   const L = useLifecycle()
   const { lists, counts } = L
   const nextCheck = useNextCheck()
@@ -46,7 +49,11 @@ export function Home({ batch = null }: { batch?: BatchSummary | null }) {
         )}
       </PageHeader>
 
+      <InterviewFlag items={emails} />
+
       <Numbers />
+
+      <FromYourEmail items={emails} />
 
       <TailoredBatch latest={batch} today={L.today} dailyOn={schedule.on} />
 

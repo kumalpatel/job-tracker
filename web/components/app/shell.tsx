@@ -84,7 +84,8 @@ function Toast({ pathname }: { pathname: string }) {
       link={(a) => {
         if (a.link) return isCurrentPage(a.link.href, pathname) ? null : a.link
         // Only after a real move: an Undo puts the job back where you just saw it.
-        if (!a.undoable) return null
+        // Notices (an email put away…) aren't about a job: no Open link.
+        if (!a.undoable || !a.jobId) return null
         const to = homeOf(a.to, !!get(a.jobId)?.moveFor)
         return isCurrentPage(to.href, pathname) ? null : { label: `Open ${to.label}`, href: to.href }
       }}
