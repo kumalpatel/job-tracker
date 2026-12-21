@@ -23,6 +23,8 @@ import { safeUrl } from "./format"
 import { readSchedule } from "./schedule"
 import { readEmailState, readHomeEmails, readJobEmails } from "./email"
 import type { EmailInfo, EmailItem, EmailState } from "./email-shared"
+import { readFollowups, readOutreach } from "./outreach"
+import type { Followup, Outreach } from "./outreach-shared"
 import { readTailored, readTailorState } from "./tailor"
 import { readBatch, readBatchFailure, readBatchSettings, readTailoredOrTried } from "./tailor-batch"
 import type { Tailored, TailorBatchInfo } from "./tailor-shared"
@@ -78,6 +80,18 @@ export async function getEmailState(): Promise<EmailState> {
 export async function getJobEmails(id: string): Promise<EmailItem[]> {
   await connection()
   return isJobId(id) ? readJobEmails(id) : []
+}
+
+/** A job's Reach out section (people, drafts, interviews). Read per request: drafts runs write outside the dashboard. */
+export async function getOutreach(id: string): Promise<Outreach | null> {
+  await connection()
+  return isJobId(id) ? readOutreach(id) : null
+}
+
+/** Home's Follow-ups due (nudges, check-ins, thank-yous due today or earlier). */
+export async function getFollowups(): Promise<Followup[]> {
+  await connection()
+  return readFollowups()
 }
 
 /** Aging rule, score cutoff and the filters every new job is checked against. */
