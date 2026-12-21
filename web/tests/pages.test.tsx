@@ -671,14 +671,13 @@ describe("Refresh", () => {
     t.finish(done())
     await focus()
     await vi.waitFor(() => expect(nav.refresh).toHaveBeenCalled())
-    // The page is held where it is from just before the reload…
+    // The page is held where it is from just before the reload, until a moment after the reload's
+    // transition is over (refresh-in-place.ts; with the mocked router, that's at once).
     expect(hold.start).toHaveBeenCalledTimes(1)
-    expect(hold.settle).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(hold.settle).toHaveBeenCalledTimes(1))
     // The fresh page data brings one new job that lands in New matches.
     const fresh: Job = { ...structuredClone(jobs.find((j) => j.status === "new" && j.score >= 90 && !j.repostOf)!), id: "999", title: "Brand New Role" }
     act(() => t.rerender([...jobs, fresh]))
-    // …until a moment after the new lists are in.
-    expect(hold.settle).toHaveBeenCalledTimes(1)
     const toast = await screen.findByRole("status")
     await vi.waitFor(() => expect(toast).toHaveTextContent("Refreshed · 1 new match"))
     expect(within(toast).getByRole("link", { name: "Open New matches" })).toHaveAttribute("href", "/new")

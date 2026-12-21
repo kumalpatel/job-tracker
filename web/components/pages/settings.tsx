@@ -21,7 +21,7 @@ import { useRun } from "@/components/app/run-provider"
 import { batchWhen } from "@/components/app/tailored-batch"
 import { useTailor } from "@/components/app/tailor-provider"
 import { WhereChip } from "@/components/app/where-chip"
-import { focusRing, press, shell, TIER_STYLE } from "@/components/app/styles"
+import { busyButton, focusRing, press, shell, TIER_STYLE } from "@/components/app/styles"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -624,7 +624,9 @@ function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: Settings
               </div>
               <Switch
                 checked={enabled}
-                disabled={!!busy[s.key] || lastOne}
+                disabled={lastOne}
+                // Read-only, not disabled, while it saves: focus stays on it (DESIGN.md, Scroll and focus).
+                readOnly={!!busy[s.key]}
                 onCheckedChange={(v) => toggle(s, v)}
                 aria-label={`Check ${s.name}`}
                 aria-describedby={lastOne ? lastOneId : undefined}
@@ -654,7 +656,7 @@ function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: Settings
         </div>
         <Switch
           checked={schedule.on}
-          disabled={scheduleBusy}
+          readOnly={scheduleBusy}
           onCheckedChange={(v) => setDaily(v)}
           aria-labelledby={dailyId}
           className="data-checked:bg-brand"
@@ -810,7 +812,7 @@ function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
               </p>
             )}
           </div>
-          <Switch checked={on} disabled={switchBusy} onCheckedChange={toggle} aria-labelledby={switchId} className="data-checked:bg-brand" />
+          <Switch checked={on} readOnly={switchBusy} onCheckedChange={toggle} aria-labelledby={switchId} className="data-checked:bg-brand" />
         </div>
         <DaysField
           label="How many"
@@ -848,7 +850,7 @@ function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
             }}
             aria-disabled={blocked || undefined}
             aria-describedby={blockedBy ? reasonId : undefined}
-            className={cn("w-full sm:w-auto aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:active:scale-100", press)}
+            className={cn("w-full sm:w-auto", press, busyButton)}
           >
             {live || batchStarting ? <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden /> : <WandSparkles aria-hidden />}
             Tailor top matches now

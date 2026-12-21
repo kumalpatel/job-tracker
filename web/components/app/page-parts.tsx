@@ -94,7 +94,9 @@ export function Empty({ icon: Icon, title, children }: { icon: React.ElementType
 /**
  * After a row leaves its list (Save, Skip, Mark as applied), its button is gone and focus would
  * drop to the page. Call with the row that's leaving: focus moves to the row that takes its place,
- * or to the section heading (its toggle button in a collapsible section), or to the page heading.
+ * or to the section heading (its toggle button in a collapsible section), or, when the whole
+ * section goes, to the next block's heading (blockAfter), and only then the page heading.
+ * Focus moves without scrolling (DESIGN.md, Scroll and focus): the page heading is at the top.
  */
 /**
  * After Undo, the job is back where you are: focus its title link (marked `data-job-link`), or the
@@ -120,9 +122,32 @@ export function focusRestoredJob(jobId: string, toast: Element | null) {
         visible(`main [data-job-link="${id}"]`) ??
         visible(`main [data-job-ids~="${id}"] h2 button`) ??
         document.querySelector<HTMLElement>("main h1[tabindex]")
-      target?.focus({ preventScroll: false })
+      target?.focus({ preventScroll: true })
     }),
   )
+}
+
+/**
+ * Where focus goes if `block` leaves the page: the next block's heading, or else the one before it
+ * (DESIGN.md, Scroll and focus), so the next Tab carries on from about where you were instead of
+ * from the top. Worked out now, while `block` is still there to say what's next; call the result
+ * once it has gone. A heading that can't take focus is given tabIndex -1, as Block's headings have.
+ */
+export function blockAfter(block: Element | null): () => HTMLElement | null {
+  if (!block) return () => null
+  const others = Array.from(document.querySelectorAll("main section")).filter((s) => !s.contains(block) && !block.contains(s))
+  const after = others.filter((s) => block.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING)
+  const before = others.filter((s) => block.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_PRECEDING).reverse()
+  return () => {
+    for (const s of [...after, ...before]) {
+      if (!s.isConnected || s.getClientRects().length === 0) continue
+      const target = s.querySelector<HTMLElement>("h2 button") ?? s.querySelector<HTMLElement>("h2")
+      if (!target) continue
+      if (target.tagName === "H2" && !target.hasAttribute("tabindex")) target.tabIndex = -1
+      return target
+    }
+    return null
+  }
 }
 
 export function keepFocusAfter(row: Element | null | undefined) {
@@ -130,12 +155,13 @@ export function keepFocusAfter(row: Element | null | undefined) {
   if (!row || !list) return
   const index = Array.from(list.children).indexOf(row)
   const section = row.closest("section")
+  const neighbour = blockAfter(section)
   requestAnimationFrame(() => {
     const active = document.activeElement
     if (active && active !== document.body && document.contains(active)) return
     const rows = Array.from(list.isConnected ? list.children : [])
     const next = rows[Math.min(index, rows.length - 1)]?.querySelector<HTMLElement>("a[href], button:not([disabled])")
     const fallback = section?.isConnected ? section.querySelector<HTMLElement>("h2 button, h2[tabindex]") : null
-    ;(next ?? fallback ?? document.querySelector<HTMLElement>("main h1"))?.focus({ preventScroll: false })
+    ;(next ?? fallback ?? neighbour() ?? document.querySelector<HTMLElement>("main h1"))?.focus({ preventScroll: true })
   })
 }

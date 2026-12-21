@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils"
 import { useEmail } from "./email-provider"
 import { useLifecycle } from "./lifecycle-provider"
 import { useRun } from "./run-provider"
-import { press } from "./styles"
+import { busyButton, press } from "./styles"
 
 export const CONNECT_COMMAND = "uv run python -m inbox --connect"
 
@@ -90,7 +90,9 @@ export function EmailSettings() {
         </div>
         <Switch
           checked={state.on}
-          disabled={switching || (!state.connected && !state.on)}
+          disabled={!state.connected && !state.on}
+          // Read-only, not disabled, while it saves: focus stays on it.
+          readOnly={switching}
           onCheckedChange={(v) => setOn(v)}
           aria-labelledby={switchId}
           className="data-checked:bg-brand"
@@ -145,7 +147,15 @@ export function EmailSettings() {
       </div>
 
       <div className="flex flex-col gap-1">
-        <Button variant="outline" onClick={start} disabled={!!disabledWhy || starting} aria-describedby={nowId} className={cn("w-full sm:w-auto sm:self-start", press)}>
+        <Button
+          variant="outline"
+          onClick={start}
+          disabled={!!disabledWhy || starting}
+          // Stays focusable while it's busy: a disabled button drops focus to the page (DESIGN.md, Scroll and focus).
+          focusableWhenDisabled
+          aria-describedby={nowId}
+          className={cn("w-full sm:w-auto sm:self-start", press, busyButton)}
+        >
           <MailSearch aria-hidden />
           {/* As wide as its longest label, so it doesn't jump when the check starts. */}
           <span className="grid">

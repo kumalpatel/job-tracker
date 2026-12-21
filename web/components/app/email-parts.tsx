@@ -12,7 +12,6 @@
  */
 import { AlertTriangle, CalendarClock, ChevronDown, ExternalLink, Mail, Undo2 } from "lucide-react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
 import { useCallback, useMemo, useRef, useState } from "react"
 
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -26,9 +25,10 @@ import { cn } from "@/lib/utils"
 
 import { useEmail, type PutAway } from "./email-provider"
 import { useLifecycle } from "./lifecycle-provider"
-import { Block, keepFocusAfter } from "./page-parts"
+import { Block, blockAfter, keepFocusAfter } from "./page-parts"
 import { StatusChip } from "./status"
 import { aboveRowLink, chip, clickableRow, focusRing, kicker, press, stretchedLink, typeScale } from "./styles"
+import { useRefreshInPlace } from "./refresh-in-place"
 
 const SHOWN = 5
 
@@ -83,15 +83,16 @@ const titleOf = (job: Job | undefined, e: EmailItem) => (job ? job.title : e.rol
 
 /* ---------------- Actions ---------------- */
 
-/** Where focus goes once an email's row or invite leaves: the next one, the block heading, or the page heading. */
+/** Where focus goes once an email's row or invite leaves: the next one, the block heading, the next block's heading, or the page heading. */
 function leaving(): () => void {
   const at = document.activeElement
   const row = at instanceof HTMLElement ? at.closest("li") : null
+  const neighbour = blockAfter(at instanceof HTMLElement ? at.closest("section") : null)
   return () => {
     if (row) return keepFocusAfter(row)
     requestAnimationFrame(() => {
       const active = document.activeElement
-      if (!active || active === document.body || !document.contains(active)) document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: false })
+      if (!active || active === document.body || !document.contains(active)) (neighbour() ?? document.querySelector<HTMLElement>("main h1"))?.focus({ preventScroll: true })
     })
   }
 }
@@ -105,7 +106,7 @@ function focusRestoredEmail(id: string) {
     const free = !active || active === document.body || !document.contains(active) || active === atUndo || !!active.closest("[data-sonner-toast]")
     if (!free) return
     const el = Array.from(document.querySelectorAll<HTMLElement>(`main [data-email-focus="${CSS.escape(id)}"]`)).find((x) => x.getClientRects().length > 0)
-    if (el) el.focus({ preventScroll: false })
+    if (el) el.focus({ preventScroll: true })
     else if (++frames < 60) requestAnimationFrame(tick)
   }
   requestAnimationFrame(tick)
@@ -114,7 +115,7 @@ function focusRestoredEmail(id: string) {
 function useEmailActions() {
   const { writes, patch } = useEmail()
   const L = useLifecycle()
-  const router = useRouter()
+  const { refresh } = useRefreshInPlace()
 
   const failed = useCallback(
     (headline: string, error: string) => L.notify({ kind: "failed", headline, where: error, detail: "Nothing was changed", link: null }),
@@ -132,12 +133,12 @@ function useEmailActions() {
             L.notify({ kind: "refreshed", headline: "Undone", where: "the email is back", detail: e.subject || e.summary, link: null })
             focusRestoredEmail(e.id)
           }
-          router.refresh()
+          refresh()
         },
         () => failed("Couldn't undo", "the app didn't answer"),
       )
     },
-    [writes, patch, failed, L, router],
+    [writes, patch, failed, L, refresh],
   )
 
   /** Got it / Dismiss / Not in my tracker. */
@@ -157,7 +158,7 @@ function useEmailActions() {
           }
           const others = (r.marked ?? []).filter((id) => id !== e.id)
           L.notify({ kind: "refreshed", ...toast, detail: e.subject || e.summary, link: null, onUndo: () => revert(e, how, others) })
-          router.refresh()
+          refresh()
         },
         () => {
           for (const g of all) patch(g, null)
@@ -165,7 +166,7 @@ function useEmailActions() {
         },
       )
     },
-    [writes, patch, failed, L, revert, router],
+    [writes, patch, failed, L, revert, refresh],
   )
 
   const gotIt = useCallback(
@@ -201,6 +202,7 @@ function useEmailActions() {
           if (!r.ok) {
             patch(e, null)
             failed("Couldn't match it", r.error)
+            focusRestoredEmail(e.id) // the dialog closed: back to the email, not the top of the page
             return
           }
           patch(e, { outcome: r.outcome ?? "none" })
@@ -215,15 +217,16 @@ function useEmailActions() {
             link: null,
             onUndo: () => revert(e, "pick"),
           })
-          router.refresh()
+          refresh()
         },
         () => {
           patch(e, null)
           failed("Couldn't match it", "the app didn't answer")
+          focusRestoredEmail(e.id)
         },
       )
     },
-    [writes, patch, failed, L, revert, router],
+    [writes, patch, failed, L, revert, refresh],
   )
 
   const undoApplied = useCallback(
@@ -241,7 +244,7 @@ function useEmailActions() {
           }
           const job = L.get(e.jobId)
           L.notify({ kind: "refreshed", headline: "Moved back", where: `now in ${r.status ? placeOf(r.status, !!job?.moveFor) : "its list"}`, detail: job ? `${job.title} at ${job.company}` : e.subject, link: null })
-          router.refresh()
+          refresh()
         },
         () => {
           patch(e, null)
@@ -249,7 +252,7 @@ function useEmailActions() {
         },
       )
     },
-    [writes, patch, failed, L, router],
+    [writes, patch, failed, L, refresh],
   )
 
   return { gotIt, dismiss, notTracked, accept, pick, undoApplied, canWrite: !!writes }
@@ -332,7 +335,7 @@ function usePicker(onPick: (e: EmailItem, job: Job) => void) {
       email={email}
       onClose={() => {
         setEmail(null)
-        requestAnimationFrame(() => opener.current?.focus())
+        requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }))
       }}
       onPick={(job) => {
         if (email) onPick(email, job)

@@ -15,7 +15,7 @@
  *
  * Without `start` (the /styleguide sandbox, tests) nothing starts and nothing is polled.
  */
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname } from "next/navigation"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
 import type { StartTailorResult } from "@/lib/tailor"
@@ -23,6 +23,7 @@ import { batchHeadline, batchStopped, type TailorRunState } from "@/lib/tailor-s
 import { jobHref, ROUTES } from "@/lib/routes"
 
 import { useLifecycle } from "./lifecycle-provider"
+import { useRefreshInPlace } from "./refresh-in-place"
 
 const POLL_MS = 2000
 
@@ -69,7 +70,7 @@ export function TailorProvider({
   startBatch?: () => Promise<StartTailorResult>
   read?: () => Promise<TailorRunState | null>
 }) {
-  const router = useRouter()
+  const { refresh } = useRefreshInPlace()
   const pathname = usePathname()
   const { notify, get } = useLifecycle()
   const [state, setState] = useState<TailorRunState | null>(null)
@@ -92,7 +93,7 @@ export function TailorProvider({
         // A batch moved on from a job: its page (or Home, which lists the batch) reads fresh data.
         if (before.batch && before.jobId && before.jobId !== next.jobId) {
           const path = where.current.pathname
-          if (path === `/job/${before.jobId}` || path === ROUTES.home) router.refresh()
+          if (path === `/job/${before.jobId}` || path === ROUTES.home) refresh()
         }
         return
       }
@@ -115,14 +116,14 @@ export function TailorProvider({
             link: where.current.pathname === ROUTES.home ? undefined : { label: "Open Home", href: `${ROUTES.home}#tailored` },
           })
         }
-        router.refresh()
+        refresh()
         return
       }
       const jobId = last?.jobId ?? before.jobId
       if (!jobId) return
       const onItsPage = where.current.pathname === `/job/${jobId}`
       if (onItsPage) {
-        router.refresh()
+        refresh()
         return
       }
       const job = where.current.get(jobId)
@@ -135,9 +136,9 @@ export function TailorProvider({
         detail: last?.title ?? before.title ?? job?.title ?? (last?.finishedTime ? `Finished at ${last.finishedTime}` : "Details in data/logs/last-tailor.log"),
         link: { label: "Open job", href: `${jobHref(jobId)}#tailor` },
       })
-      router.refresh() // the job's "Needs answers" chip and the section read fresh data next time
+      refresh() // the job's "Needs answers" chip and the section read fresh data next time
     },
-    [notify, router],
+    [notify, refresh],
   )
 
   const poll = useCallback(async () => {
