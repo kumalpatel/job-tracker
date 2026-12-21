@@ -45,6 +45,23 @@ export default async function globalSetup() {
     writeFileSync(path.join(dir, "gmail-token.json"), "{}")
     const conn = new DatabaseSync(file)
     conn.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('gmail_account', ?, ?)").run(JSON.stringify("test@example.com"), new Date().toISOString())
+    // Networking: on one saved job, a person to message and one asked 6 days ago (a nudge is due on Home), with drafts.
+    const job = conn.prepare("SELECT id FROM jobs WHERE status = 'saved' AND id NOT IN (1, 3) ORDER BY id DESC LIMIT 1").get() as { id: number }
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+    const asked = new Date(Date.now() - 6 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z")
+    const addPerson = conn.prepare("INSERT INTO contacts (job_id, name, role, status, asked_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    addPerson.run(job.id, "Ada Park", "Software Engineer", "to_message", null, now, now)
+    addPerson.run(job.id, "Ben Cho", "Engineering Manager", "asked", asked, now, now)
+    const drafts: Record<string, string> = {
+      connection: "Hi {first_name}, I'm applying for this role and built a job tracker in Next.js. Would you be open to a quick chat?",
+      yes_reply: "Thanks {first_name}! Here's the job: {job_link}. My resume is attached.",
+      nudge: "Hi {first_name}, just bumping this in case it got buried.",
+      check_in: "Subject: Checking in on my application\n\nHi {first_name}, I applied last week and wanted to check in.",
+      thank_you: "Subject: Thank you\n\nHi {first_name}, thank you for your time today.",
+    }
+    const addDraft = conn.prepare("INSERT INTO outreach_drafts (job_id, kind, text, original, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+    for (const [kind, text] of Object.entries(drafts)) addDraft.run(job.id, kind, text, text, now, now)
+    process.env.E2E_OUTREACH_JOB = String(job.id)
     conn.close()
     mkdirSync(path.join(dir, "agents"), { recursive: true })
     const fakeUv = path.join(WEB, "e2e", "fake-uv.mjs")

@@ -106,6 +106,30 @@ async function tailor(jobId) {
   process.exitCode = 1
 }
 
+/** `-m outreach --job <id>`: a running row, then five drafts and the person the post names, like outreach/cli.py. */
+async function outreach(jobId) {
+  const conn = new DatabaseSync(dbFile)
+  const job = conn.prepare("SELECT company, title FROM jobs WHERE id = ?").get(Number(jobId))
+  const { lastInsertRowid: runId } = conn.prepare("INSERT INTO outreach_runs (job_id, state, pid, started_at) VALUES (?, 'running', ?, ?)").run(Number(jobId), process.pid, now())
+  await sleep(STEP_MS)
+  const role = job?.title ?? "this role"
+  const drafts = {
+    connection: `Hi {first_name}, I saw the ${role} role. I built a job tracker in Python. Open to a quick chat?`,
+    yes_reply: "Thank you, {first_name}! Here's the posting: {job_link}. My resume is attached.",
+    nudge: "Hi {first_name}, just bumping this in case it got buried.",
+    check_in: `Subject: ${role} application\n\nHi {first_name},\n\nI applied last week. Is there an update on timing?\n\nTest Person`,
+    thank_you: "Subject: Thank you\n\nHi {first_name},\n\nThanks for your time today.\n\nTest Person",
+  }
+  const t = now()
+  conn.exec("BEGIN")
+  conn.prepare("DELETE FROM outreach_drafts WHERE job_id = ?").run(Number(jobId))
+  for (const [kind, text] of Object.entries(drafts))
+    conn.prepare("INSERT INTO outreach_drafts (job_id, kind, text, original, evidence, created_at, updated_at) VALUES (?, ?, ?, ?, '[]', ?, ?)").run(Number(jobId), kind, text, text, t, t)
+  conn.prepare("UPDATE outreach_runs SET state = 'done', finished_at = ?, named_name = 'Jamie Rivera', named_role = 'recruiter' WHERE id = ?").run(now(), runId)
+  conn.exec("COMMIT")
+  conn.close()
+}
+
 const runFeed = args.some((a) => a.endsWith("run_feed.py"))
 if (has("inbox") && has("--check")) await emailCheck()
 else if (has("inbox") && has("--schedule")) schedule("local.job-tracker.email", after("--schedule") === "on")
@@ -115,3 +139,4 @@ else if (runFeed && has("--schedule")) {
 }
 else if (runFeed) await run(has("--score-only"))
 else if (has("tailor") && has("--job")) await tailor(after("--job"))
+else if (has("outreach") && has("--job")) await outreach(after("--job"))
