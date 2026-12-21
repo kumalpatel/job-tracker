@@ -76,7 +76,7 @@ resume/
 - Steps:
   1. **Parse the job**: top requirements, nice-to-haves, keywords, seniority, and anything asked that needs a direct answer.
   2. **Match**: map each top requirement to profile evidence (ids), or mark it as a gap.
-  3. **Resume**: choose and order the bullets that fit best, reword them toward the job's language only where it's still true, reorder skills, and keep to one page (if the compiled PDF runs over 1 page, drop the weakest bullet and rebuild).
+  3. **Resume**: choose and order the job bullets that fit best, reword them toward the job's language only where it's still true, reorder skills, pick and order 2-4 projects (each prints its one-sentence library summary, never bullets, like `base.yaml`), and keep to one page (if the compiled PDF runs over 1 page, drop the weakest bullet and rebuild).
   4. **Cover letter** (phase 2): (a) an opening tied to this company and role, using only what the job post says about them; (b) two proof paragraphs, each linking one of their top requirements to a specific story or result; (c) a gap paragraph that names the main thing I don't know yet and frames it as what I want to learn; (d) a short close. 250–350 words.
   5. **Fact check**: a second, separate headless call compares every claim in both outputs against the profile and fails anything unsupported. A failure means a rewrite (max 2 tries), then it stops and reports.
   6. **Questions**: anything the job asks that the profile can't answer goes into `questions.md`, and that job is marked "needs answers". No guessing, no blanks filled in.
@@ -105,6 +105,7 @@ Auto-apply or form filling, company research beyond the job post, multiple resum
 - **Separate fact-check pass.** Rejected: trusting the writer to check itself.
 - **The library lives in the resume project** (Kumal, Dec 2026), not its own folder: updating the base resume and the library happen in one place. Entries are picked by short name, not by position.
 - **Resume before cover letters** (Kumal, Dec 2026): ship the resume tailoring and use it first.
+- **Projects print their summary, never bullets** (Kumal, Dec 2026): a tailored resume shows each project the same way `base.yaml` does, its one-sentence library summary as written.
 - **Tailor lives in job-tracker but runs standalone.** Rejected: a fourth repo just for it.
 
 ## Open questions
