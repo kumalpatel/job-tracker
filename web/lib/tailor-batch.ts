@@ -34,6 +34,17 @@ export function readBatchSettings(): TailorBatchSettings {
   return parseBatchSettings(settingJson("tailor_batch"))
 }
 
+/**
+ * A batch job's outcome as it stands now: from the job's newest resume (tailored again by hand
+ * since, say), not what the batch recorded. Ready with no questions, Needs answers with some;
+ * Couldn't tailor only while there's still no resume. Skipped stays skipped. The batch's own
+ * record is left as it was.
+ */
+function currentOutcome(recorded: BatchOutcome, newestNeedsAnswers: number | null): BatchOutcome {
+  if (recorded === "skipped" || newestNeedsAnswers === null) return recorded
+  return newestNeedsAnswers === 1 ? "needs_answers" : "ready"
+}
+
 type BatchRow = { id: number; trigger: string; started_at: string; finished_at: string | null; state: string; total: number; stop_reason: string | null }
 
 /**
@@ -53,14 +64,15 @@ export function readBatch(id: number | null, live: (batchId: number) => boolean)
   const jobs = (
     db()
       .prepare(
-        `SELECT b.job_id, b.outcome, j.title, j.company, CASE WHEN ${VISIBLE} THEN 1 ELSE 0 END AS visible
+        `SELECT b.job_id, b.outcome, j.title, j.company, CASE WHEN ${VISIBLE} THEN 1 ELSE 0 END AS visible,
+                (SELECT a.needs_answers FROM applications a WHERE a.job_id = b.job_id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS newest
          FROM tailor_batch_jobs b JOIN jobs j ON j.id = b.job_id LEFT JOIN job_scores s ON s.job_id = j.id
          WHERE b.batch_id = ? ORDER BY b.position`,
       )
-      .all(row.id) as { job_id: number; outcome: string; title: string | null; company: string | null; visible: number }[]
+      .all(row.id) as { job_id: number; outcome: string; title: string | null; company: string | null; visible: number; newest: number | null }[]
   ).flatMap((j) =>
     OUTCOMES.includes(j.outcome as BatchOutcome)
-      ? [{ jobId: String(j.job_id), title: j.title ?? "", company: j.company ?? "", outcome: j.outcome as BatchOutcome, hasPage: j.visible === 1 }]
+      ? [{ jobId: String(j.job_id), title: j.title ?? "", company: j.company ?? "", outcome: currentOutcome(j.outcome as BatchOutcome, j.newest), hasPage: j.visible === 1 }]
       : [],
   )
   const known = (STATES as readonly string[]).includes(row.state) ? (row.state as BatchSummary["state"]) : "failed"

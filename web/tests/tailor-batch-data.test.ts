@@ -65,6 +65,28 @@ describe("reading a batch", () => {
     expect([s.startedOn, s.startedTime, s.trigger]).toEqual(["2026-12-20", "7:04 AM", "daily"])
   })
 
+  it("a job tailored again after the batch shows its newest resume, not the batch's outcome; the batch record is kept", () => {
+    const resume = (job: string, folder: string, at: string, needs: number) =>
+      raw.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at, needs_answers) VALUES (?, ?, ?, ?, ?)").run(Number(job), folder, at, at, needs)
+    const b = addBatch("done")
+    const batchAt = "2026-12-20T14:10:00+00:00"
+    const later = "2026-12-20T16:00:00+00:00"
+    addJob(b, id(1), 1, "needs_answers")
+    resume(id(1), "applications/one-batch", batchAt, 1)
+    resume(id(1), "applications/one-again", later, 0) // tailored by hand: no questions now
+    addJob(b, id(2), 2, "ready")
+    resume(id(2), "applications/two-batch", batchAt, 0)
+    resume(id(2), "applications/two-again", later, 1) // tailored again: now it asks something
+    addJob(b, id(3), 3, "failed", { kind: "fact_check", message: "m" })
+    resume(id(3), "applications/three-hand", later, 0) // couldn't tailor in the batch, tailored by hand since
+    addJob(b, id(4), 4, "failed", { kind: "too_long", message: "m", dropped: [] }) // still no resume
+    const s = batch.readBatch(null, () => false)!
+    expect(s.jobs.map((j) => [j.jobId, j.outcome])).toEqual([[id(1), "ready"], [id(2), "needs_answers"], [id(3), "ready"], [id(4), "failed"]])
+    expect([s.ready, s.needsLook]).toEqual([2, 2])
+    const stored = raw.prepare("SELECT outcome FROM tailor_batch_jobs WHERE batch_id = ? ORDER BY position").all(b) as { outcome: string }[]
+    expect(stored.map((r) => r.outcome)).toEqual(["needs_answers", "ready", "failed", "failed"])
+  })
+
   it("marks a job hidden since the batch (excluded now) as having no page", () => {
     const b = addBatch("done")
     addJob(b, id(1), 1, "ready")
