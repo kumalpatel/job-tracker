@@ -207,8 +207,9 @@ Each check ends with a table per source: found, after dedupe, after filters and 
 ```bash
 uv run pytest                     # Python
 cd web && npm test                # dashboard (Vitest)
+cd web && npm run test:e2e        # dashboard in Chromium: actions and refreshes never move the page (Playwright)
 cd web && npm run lint && npm run typecheck
 cd web && npm run screenshots     # every page, light and dark, 1440px and 390px, into web/screenshots/
 ```
 
-The tests never touch `data/job_tracker.db`: they build their own databases, and runs are faked.
+The tests never touch `data/job_tracker.db`: they build their own databases, and runs are faked. `test:e2e` builds the app into `web/.next-e2e` and starts it on port 3217 against a throwaway database, with the email check, Refresh and tailoring played by `web/e2e/fake-uv.mjs`, so it runs alongside `npm run dev`. The first time, Playwright may need `npx playwright install chromium`.
