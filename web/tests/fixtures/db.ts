@@ -5,14 +5,21 @@
  * Fixture ids ("gen-28") become numbers 1, 2, 3…; `idOf` maps them.
  */
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 import { FAKE_JOBS, FAKE_RESUME } from "./fake-data"
 
-const REPO = path.resolve(import.meta.dirname, "..", "..", "..")
+/** The repo: the nearest folder up from where the tests run that has run_feed.py (Playwright loads this file as CommonJS, without import.meta). */
+function findRepo(from: string): string {
+  for (let dir = path.resolve(from); ; dir = path.dirname(dir)) {
+    if (existsSync(path.join(dir, "run_feed.py"))) return dir
+    if (path.dirname(dir) === dir) throw new Error(`run_feed.py not found above ${from}`)
+  }
+}
+const REPO = findRepo(process.cwd())
 
 /** 7:00 AM in Phoenix (UTC-7) on an ISO day. */
 const at7am = (day: string) => `${day}T14:00:00+00:00`
