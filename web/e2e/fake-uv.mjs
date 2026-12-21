@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+/**
+ * Stands in for `uv run … python …` in the browser tests (JOB_TRACKER_UV points here), so an email
+ * check, a run and tailoring start and end the way the real ones do, without Gmail, Claude or the
+ * job boards. It writes what Python writes (the same tables and progress files), a little slower
+ * than instantly so the page sees "running" first.
+ *
+ * Its own command line keeps the real arguments (`-m inbox`, `run_feed.py`, `-m tailor`), which is
+ * how the app tells a live check, run or tailor apart from a reused pid.
+ */
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
+
+const args = process.argv.slice(2)
+const has = (a) => args.includes(a)
+const after = (a) => args[args.indexOf(a) + 1]
+// `run_feed.py --schedule upgrade` has no --db; nothing here reads the database for it.
+const dbFile = has("--db") ? after("--db") : null
+const dir = dbFile ? path.dirname(dbFile) : null
+const now = () => new Date().toISOString().replace("Z", "+00:00")
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const STEP_MS = Number(process.env.E2E_FAKE_MS ?? 1500)
+
+const bump = (conn) =>
+  conn
+    .prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('write_counter', '1', ?) ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT), updated_at = excluded.updated_at")
+    .run(now())
+
+/** Replaced in one step, like tailor/progress.py and the run's progress file. */
+function writeJson(file, value) {
+  const tmp = `${file}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify(value))
+  renameSync(tmp, file)
+}
+
+async function emailCheck() {
+  const conn = new DatabaseSync(dbFile)
+  const started = now()
+  const trigger = has("--trigger") ? after("--trigger") : "manual"
+  const { lastInsertRowid: id } = conn.prepare("INSERT INTO email_checks (trigger, started_at, state, pid) VALUES (?, ?, 'running', ?)").run(trigger, started, process.pid)
+  await sleep(STEP_MS)
+  // One interview invite for the best job, so Home grows above where you are when it lands.
+  const job = conn.prepare("SELECT id, company, title FROM jobs WHERE status = 'applied' ORDER BY id LIMIT 1").get()
+  const t = now()
+  conn.exec("BEGIN")
+  conn
+    .prepare(
+      `INSERT INTO email_messages (gmail_id, thread_id, received_at, sender, subject, kind, company, role, summary, job_id, matched_by, outcome, check_id, created_at, updated_at)
+       VALUES (?, ?, ?, 'recruiter@example.com', 'Interview invite', 'interview', ?, ?, 'Wants to set up a call', ?, 'auto', 'none', ?, ?, ?)`,
+    )
+    .run(`fake-${id}`, `thread-${id}`, t, job?.company ?? "Example Co", job?.title ?? "Analyst", job?.id ?? null, id, t, t)
+  conn.prepare("UPDATE email_checks SET state = 'ok', finished_at = ?, found = 1, sorted = 1 WHERE id = ?").run(now(), id)
+  bump(conn)
+  conn.exec("COMMIT")
+  conn.close()
+}
+
+/** A launchd agent's file on or off (the app reads only whether it's there). */
+function schedule(label, on) {
+  const agents = process.env.JOB_TRACKER_AGENTS_DIR
+  mkdirSync(agents, { recursive: true })
+  const plist = path.join(agents, `${label}.plist`)
+  if (on) writeFileSync(plist, "<plist/>")
+  else if (existsSync(plist)) rmSync(plist)
+}
+
+async function run(scoreOnly) {
+  const file = path.join(dir, "run-progress.json")
+  const kind = scoreOnly ? "score-only" : "collect"
+  const started = now()
+  writeJson(file, { state: "running", pid: process.pid, kind, started_at: started, stage: scoreOnly ? "scoring" : "checking", done: 1, total: 3, updated_at: started })
+  await sleep(STEP_MS)
+  const conn = new DatabaseSync(dbFile)
+  conn.exec("BEGIN")
+  // Every re-filter records the filters it used (job_tracker/targeting.py), so none is left pending.
+  const saved = conn.prepare("SELECT value FROM app_settings WHERE key = 'filters'").get()
+  conn.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('filters_applied', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(JSON.stringify(saved?.value ?? ""), now())
+  // Only a collect run is a row in `runs`; it found the same boards' results as the last one.
+  let runId = null
+  if (!scoreOnly) {
+    const last = conn.prepare("SELECT max(id) AS id FROM runs").get()?.id
+    runId = Number(conn.prepare("INSERT INTO runs (started_at, finished_at, status, companies_checked, jobs_found) VALUES (?, ?, 'ok', 3, 0)").run(started, now()).lastInsertRowid)
+    if (last)
+      conn
+        .prepare("INSERT INTO run_sources (run_id, company_id, source, started_at, duration_ms, ok, jobs_found, http_status, error) SELECT ?, company_id, source, ?, duration_ms, ok, jobs_found, http_status, error FROM run_sources WHERE run_id = ?")
+        .run(runId, started, last)
+  }
+  bump(conn)
+  conn.exec("COMMIT")
+  conn.close()
+  const finished = now()
+  writeJson(file, { state: "finished", pid: process.pid, kind, started_at: started, stage: "done", updated_at: finished, finished_at: finished, exit_code: 0, run_id: runId })
+}
+
+async function tailor(jobId) {
+  const file = path.join(dir, "tailor-progress.json")
+  const conn = new DatabaseSync(dbFile)
+  const job = conn.prepare("SELECT company, title FROM jobs WHERE id = ?").get(Number(jobId))
+  conn.close()
+  const base = { pid: process.pid, job: String(jobId), job_id: Number(jobId), company: job?.company ?? null, title: job?.title ?? null, started_at: now() }
+  writeJson(file, { ...base, state: "running", step: 1, rewrite: null, updated_at: now() })
+  await sleep(STEP_MS)
+  // Ends the way a run that couldn't finish does: the job page shows why, and refreshes in place.
+  writeJson(file, { ...base, state: "finished", step: 6, finished_at: now(), updated_at: now(), exit_code: 1, error: { kind: "error", message: "the test's fake tailor stopped here" } })
+  process.exitCode = 1
+}
+
+const runFeed = args.some((a) => a.endsWith("run_feed.py"))
+if (has("inbox") && has("--check")) await emailCheck()
+else if (has("inbox") && has("--schedule")) schedule("local.job-tracker.email", after("--schedule") === "on")
+// Check every morning (on/off); "upgrade" leaves the file as it is.
+else if (runFeed && has("--schedule")) {
+  if (after("--schedule") !== "upgrade") schedule("local.job-tracker.daily", after("--schedule") === "on")
+}
+else if (runFeed) await run(has("--score-only"))
+else if (has("tailor") && has("--job")) await tailor(after("--job"))
