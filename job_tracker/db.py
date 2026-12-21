@@ -401,6 +401,69 @@ CREATE INDEX tailor_batch_jobs_job ON tailor_batch_jobs(job_id);
 """
 
 
+_SCHEMA_V10 = """
+-- The email watcher (inbox/): one row per check of Gmail (hourly, after the daily run, or "Check
+-- email now"). state: running (pid is the check's process), ok, failed (failed_part and error say
+-- why, in words for Settings). resume_from is where the next check's search starts (less an
+-- hour): the oldest email this one couldn't finish, else the newest it read when it hit its cap,
+-- else its own start. A check that never got that far leaves it NULL, so the one before decides.
+CREATE TABLE email_checks (
+    id           INTEGER PRIMARY KEY,
+    trigger      TEXT NOT NULL CHECK (trigger IN ('hourly', 'daily', 'manual')),
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    state        TEXT NOT NULL CHECK (state IN ('running', 'ok', 'failed')),
+    pid          INTEGER,
+    since        TEXT,
+    found        INTEGER NOT NULL DEFAULT 0,
+    sorted       INTEGER NOT NULL DEFAULT 0,
+    failed_part  TEXT CHECK (failed_part IS NULL OR failed_part IN ('gmail', 'claude', 'other')),
+    error        TEXT,
+    resume_from  TEXT
+);
+-- An email Claude's answer for was unusable, by Gmail id: tried again by each check, and after 3
+-- tries stored as 'other' so it can't hold every later check back.
+CREATE TABLE email_unsorted (
+    gmail_id     TEXT PRIMARY KEY,
+    attempts     INTEGER NOT NULL,
+    last_error   TEXT,
+    updated_at   TEXT NOT NULL
+);
+-- One row per email the watcher has sorted, so it's never read again. Only what the dashboard shows
+-- is kept (never the body); an 'other' email keeps only its ids and date.
+-- outcome: none (nothing to do), unmatched (pick the job), not_tracked (you said it isn't one of
+-- yours), applied (it marked the job Applied: action_id is that status_history row's), suggested
+-- (a one-click move is waiting), accepted, dismissed, undone (you undid its Applied).
+-- An interview email is flagged at the top of Home until seen_at is set (you moved the job, said
+-- "Got it", or dismissed it); notified_at is when the Mac notification went out. opened keeps the
+-- job's "Did you apply?" record (posting_opens, as JSON) an Applied removed, so Undo restores it.
+CREATE TABLE email_messages (
+    id           INTEGER PRIMARY KEY,
+    gmail_id     TEXT NOT NULL UNIQUE,
+    thread_id    TEXT,
+    received_at  TEXT NOT NULL,
+    sender       TEXT,
+    subject      TEXT,
+    kind         TEXT NOT NULL CHECK (kind IN ('confirmation', 'interview', 'rejection', 'offer', 'other')),
+    company      TEXT,
+    role         TEXT,
+    summary      TEXT,
+    job_id       INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+    matched_by   TEXT CHECK (matched_by IS NULL OR matched_by IN ('auto', 'you')),
+    outcome      TEXT NOT NULL CHECK (outcome IN ('none', 'unmatched', 'not_tracked', 'applied', 'suggested', 'accepted', 'dismissed', 'undone')),
+    action_id    TEXT,
+    check_id     INTEGER REFERENCES email_checks(id) ON DELETE SET NULL,
+    notified_at  TEXT,
+    seen_at      TEXT,
+    opened       TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX email_messages_job ON email_messages(job_id);
+CREATE INDEX email_messages_outcome ON email_messages(outcome);
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -418,6 +481,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V7),
     Migration(_SCHEMA_V8),
     Migration(_SCHEMA_V9),
+    Migration(_SCHEMA_V10),
 )
 
 
