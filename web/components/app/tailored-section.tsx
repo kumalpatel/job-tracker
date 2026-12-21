@@ -24,7 +24,7 @@ import {
 import type { Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-import { chip, focusRing, kicker, press, typeScale } from "./styles"
+import { busyButton, chip, focusRing, kicker, press, typeScale } from "./styles"
 import { useTailor } from "./tailor-provider"
 
 /** A keyword chip that wraps a long term onto more lines instead of cutting it (390px). */
@@ -84,7 +84,7 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
               if (!blocked) start(job.id)
             }}
             aria-disabled={blocked || undefined}
-            className={cn("w-full sm:w-auto aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:active:scale-100", press)}
+            className={cn("w-full sm:w-auto", press, busyButton)}
           >
             {/* Always as wide as the widest label, so it keeps its width when it changes. */}
             <span className="grid place-items-center">

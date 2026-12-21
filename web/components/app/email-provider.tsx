@@ -14,7 +14,7 @@
  *
  * Without `writes` (the /styleguide sandbox, tests) nothing starts and nothing is polled.
  */
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname } from "next/navigation"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
 import { checkSummary, type EmailItem, type EmailOutcome, type EmailState } from "@/lib/email-shared"
@@ -22,6 +22,7 @@ import type { Status } from "@/lib/types"
 import { ROUTES } from "@/lib/routes"
 
 import { useLifecycle } from "./lifecycle-provider"
+import { useRefreshInPlace } from "./refresh-in-place"
 
 const POLL_MS = 2000
 const IDLE_POLL_MS = 30_000
@@ -73,7 +74,7 @@ const readState = async (): Promise<EmailState | null> => {
 }
 
 export function EmailProvider({ children, initial, writes, read = readState }: { children: React.ReactNode; initial: EmailState; writes?: EmailWrites; read?: () => Promise<EmailState | null> }) {
-  const router = useRouter()
+  const { refresh } = useRefreshInPlace()
   const pathname = usePathname()
   const { notify } = useLifecycle()
   const [state, setState] = useState<EmailState>(initial)
@@ -96,7 +97,7 @@ export function EmailProvider({ children, initial, writes, read = readState }: {
       const c = next.last
       const startedHere = mine.current !== null && Date.parse(c.startedAt) >= Date.parse(mine.current) - 5000
       const found = c.interviews + c.applied + c.suggested + c.unmatched
-      router.refresh()
+      refresh()
       // A failure from a check started elsewhere only the first time after one that worked, so a
       // broken sign-in doesn't toast every hour.
       const firstFailure = c.state === "failed" && before.last?.state !== "failed"
@@ -116,7 +117,7 @@ export function EmailProvider({ children, initial, writes, read = readState }: {
       }
       notify({ kind: "refreshed", headline: "Email checked", where: checkSummary(c), detail: c.finishedTime ? `Finished at ${c.finishedTime}` : "Email", link: found ? homeLink : null })
     },
-    [notify, router],
+    [notify, refresh],
   )
 
   const poll = useCallback(async () => {

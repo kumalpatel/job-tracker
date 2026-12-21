@@ -8,6 +8,8 @@
  * - Dismisses itself after 6s; the timer pauses while hovered or while focus is inside.
  * - Escape dismisses when focus is inside.
  * - After Undo, focus moves to the job's title, back in its list (the Undo button itself goes away).
+ * - Closed from inside (Dismiss, Escape), focus goes back to where it was before you moved into the
+ *   toast, without scrolling, instead of falling to the top of the page (DESIGN.md, Scroll and focus).
  */
 import { AlertTriangle, Check, Info, Undo2, X } from "lucide-react"
 import Link from "next/link"
@@ -34,8 +36,23 @@ export function ActionToast({
 }) {
   const { toast, dismissToast, undo } = useLifecycle()
   const region = useRef<HTMLDivElement>(null)
+  /** Where focus was before it moved into the toast. */
+  const cameFrom = useRef<HTMLElement | null>(null)
+  // The toast went (or a new one replaced it) and took focus with it: put focus back where it was.
+  const shownId = toast?.id ?? null
+  useEffect(() => {
+    const back = cameFrom.current
+    if (!back) return
+    requestAnimationFrame(() => {
+      const active = document.activeElement
+      if ((!active || active === document.body) && back.isConnected) back.focus({ preventScroll: true })
+    })
+    cameFrom.current = null
+  }, [shownId])
   // fromToast: the Undo button was used (a click doesn't focus a button in Safari, so it's passed in).
   const onUndo = (id: number, fromToast: boolean) => {
+    // Undo says where focus goes itself (the job's title, or the email): don't send it back too.
+    cameFrom.current = null
     if (toast?.onUndo) {
       // A notice with its own Undo (the email watcher): it puts the email back and says so itself.
       toast.onUndo()
@@ -45,7 +62,17 @@ export function ActionToast({
     if (done) focusRestoredJob(done.jobId, fromToast || region.current?.contains(document.activeElement) ? region.current : null)
   }
   return (
-    <div ref={region} role="status" aria-live="polite" aria-atomic="true" className={cn("pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4", className)}>
+    <div
+      ref={region}
+      onFocus={(e) => {
+        const from = e.relatedTarget
+        if (from instanceof HTMLElement && !region.current?.contains(from)) cameFrom.current = from
+      }}
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      className={cn("pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4", className)}
+    >
       {toast && <TimedToast key={toast.id} action={toast} onDismiss={dismissToast} onUndo={(fromToast) => onUndo(toast.id, fromToast)} link={link?.(toast) ?? null} />}
     </div>
   )

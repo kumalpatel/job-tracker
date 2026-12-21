@@ -8,6 +8,12 @@ export const focusRing = "outline-none focus-visible:ring-3 focus-visible:ring-r
 /** Small scale on press. Respects reduced motion. */
 export const press = "transition-transform active:scale-95 motion-reduce:active:scale-100"
 /**
+ * A button that's busy or can't be used but keeps focus (`aria-disabled`, not `disabled`: DESIGN.md,
+ * Scroll and focus). Looks like a disabled outline button, with no hover tint and no press motion.
+ */
+export const busyButton =
+  "aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:active:scale-100 aria-disabled:active:translate-y-0 aria-disabled:hover:bg-background dark:aria-disabled:hover:bg-input/30"
+/**
  * Whole-row click: the title link's hit area stretches over its row (which must be `relative`),
  * so the row opens the job page while there's still one link to Tab to and hear.
  */

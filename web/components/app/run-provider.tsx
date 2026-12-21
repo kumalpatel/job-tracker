@@ -19,11 +19,10 @@
  *   schedule; changes rarely) for pages and Settings, `useRunProgress()` (stage and count; changes
  *   on every poll) for the top bar's label and tooltip. A poll that brings nothing new changes
  *   nothing at all.
- * - When the lists reload after a run, the page stays where you were scrolled.
+ * - When the lists reload after a run, the page stays where you were scrolled (refresh-in-place.ts).
  *
  * Without `writes` (the /styleguide sandbox, tests) nothing starts and nothing is polled.
  */
-import { useRouter } from "next/navigation"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
 import type { DailyRunResult, RefreshResult } from "@/lib/actions"
@@ -31,7 +30,7 @@ import { buildLists } from "@/lib/lifecycle"
 import { ROUTES } from "@/lib/routes"
 import type { Job, RunKind, RunState, Schedule } from "@/lib/types"
 
-import { holdScroll, type ScrollHold } from "./keep-scroll"
+import { useRefreshInPlace } from "./refresh-in-place"
 import { useLifecycle, type Notice } from "./lifecycle-provider"
 
 export const POLL_MS = 2000
@@ -185,7 +184,7 @@ export function RunProvider({
   /** How to read the run state (tests pass a fake). */
   read?: () => Promise<RunState | null>
 }) {
-  const router = useRouter()
+  const { refresh } = useRefreshInPlace()
   const { notify, aging, cutoff, today } = useLifecycle()
   const [state, setState] = useState<RunState | null>(null)
   const stateRef = useRef<RunState | null>(null)
@@ -214,8 +213,8 @@ export function RunProvider({
   const seenKind = useRef<RunKind>("collect")
   /** True when this tab started the run we're watching ("Refreshed" rather than "Check finished"). */
   const startedHere = useRef(false)
-  /** Keeps the page where it was while the lists reload; `jobs` is the data from before. */
-  const scrollHold = useRef<{ hold: ScrollHold; jobs: Job[] } | null>(null)
+  /** The page data from before a reload, until the new data is here. */
+  const reloadingFrom = useRef<Job[] | null>(null)
   /** A finished run waiting for the page data to come back before its toast. */
   const settling = useRef<{ before: Set<string>; jobs: Job[]; last: Extract<RunState, { running: false }>["last"]; here: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
 
@@ -288,9 +287,8 @@ export function RunProvider({
       const here = startedHere.current
       startedHere.current = false
       // Whatever happened, show what's in the database now, without moving the page.
-      scrollHold.current?.hold.stop()
-      scrollHold.current = { hold: holdScroll(), jobs: latestJobs.current }
-      router.refresh()
+      reloadingFrom.current = latestJobs.current
+      refresh()
       // The file still describes an earlier run: the one we saw starting died before Python began.
       if (!next.last || Date.parse(next.last.startedAt) < Date.parse(since)) {
         const rescore = seenKind.current === "score-only"
@@ -318,17 +316,13 @@ export function RunProvider({
         timer: setTimeout(() => report(null), SETTLE_MS),
       }
     },
-    [report, router, notify, kickRescore],
+    [report, refresh, notify, kickRescore],
   )
 
   // The new page data has arrived: count jobs that weren't there before and are in New matches now.
   // Counted on the server's jobs, so a Save or Skip meanwhile doesn't change the answer.
   useEffect(() => {
-    const h = scrollHold.current
-    if (h && h.jobs !== serverJobs) {
-      scrollHold.current = null
-      h.hold.settle()
-    }
+    if (reloadingFrom.current && reloadingFrom.current !== serverJobs) reloadingFrom.current = null
     const s = settling.current
     if (!s || s.jobs === serverJobs) return
     const fresh = buildLists(serverJobs, { aging, cutoff, today }).newMatches.filter((j) => !s.before.has(j.id)).length
@@ -337,7 +331,6 @@ export function RunProvider({
 
   useEffect(() => () => {
     if (settling.current) clearTimeout(settling.current.timer)
-    scrollHold.current?.hold.stop()
   }, [])
 
   const poll = !!writes
@@ -478,7 +471,7 @@ export function RunProvider({
     later(() => {
       // Read again when it fires: a run that just ended reloads the page data, which may say
       // nothing is pending any more (settling: that data hasn't arrived yet; this runs again when it does).
-      if (!pendingRef.current || pendingTried.current || queuedRef.current || stateRef.current?.running || settling.current || scrollHold.current) return
+      if (!pendingRef.current || pendingTried.current || queuedRef.current || stateRef.current?.running || settling.current || reloadingFrom.current) return
       pendingTried.current = true
       rescore()
     }, PENDING_GRACE_MS)
