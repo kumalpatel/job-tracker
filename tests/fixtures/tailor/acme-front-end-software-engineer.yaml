@@ -1,0 +1,72 @@
+# Test fixture: tailored resume picks for Front End Software Engineer at Acme Corp (a made-up job).
+# The summary, reworded bullets and education are fake; the ids are real library ids so it
+# builds with the resume project's `build --picks <this file> --out <pdf>`.
+role_family: tech
+summary: Software engineer with a B.S. in Computer Science from Example State University. Builds web apps
+  in React and Python for an operations team, including a room booking tool and small FastAPI services
+  for a shared tracking app. Side projects in Next.js and TypeScript include a recipe planner and a word
+  puzzle game.
+sections:
+- summary
+- skills
+- experience
+- additional
+- projects
+- education
+skills:
+- group: web
+  items:
+  - react
+  - nextjs
+  - nodejs
+  - rest-apis
+  - fastapi
+  - tailwindcss
+  - css
+- group: languages
+  items:
+  - typescript
+  - javascript
+  - python
+  - sql
+- group: data-infra-testing
+  items:
+  - pytest
+  - git
+  - postgresql
+  - sqlite
+experience:
+- job: im-p-wellness
+  bullets:
+  - id: task-management-dashboard
+    text: Built a web app for booking shared rooms in React and Python with weekly calendars, sortable
+      booking tables, and equipment availability views, replacing an office's paper sign-up sheets and
+      long group email threads with one shared booking system
+  - dashboard-api-integration
+  - id: ai-chat-assistant
+    text: Helped replace twelve shared spreadsheets with one inventory app for a warehouse crew, adding
+      a simple search box that answers stock questions, so pickers spend less of each shift hunting for
+      parts
+- job: asu-swe-intern
+  bullets:
+  - id: hololens-playhouse-sim
+    text: 'Made a museum guide app for tablets in Unity and C# with two classmates: visitors tap a floor
+      plan to hear short audio stops at each exhibit. Over one school year the guide changed after each
+      round of visitor surveys, and the museum now lends the tablets out at the front desk'
+additional:
+- job: starbucks
+- job: lotus-garden
+projects:
+- project: streamflix
+  show: summary
+- project: gridsolver
+  show: summary
+- project: job-tracker
+  show: summary
+- project: revolve-3d
+  show: summary
+education:
+- id: example-bs-cs
+  degree: B.S. Computer Science
+  school: Example State University
+  location: Springfield, IL

@@ -1,0 +1,65 @@
+# Test fixture: tailored resume picks for Software Engineer I (remote) at Initech (a made-up job).
+# The summary, reworded bullets and education are fake; the ids are real library ids so it
+# builds with the resume project's `build --picks <this file> --out <pdf>`.
+role_family: tech
+summary: Software engineer with a B.S. in Computer Science from Example State University, building web
+  apps in React and Python and small Python automation tools for an operations team. Also making a weekly
+  reading tracker in spare time, from the first sketch to tests for every page.
+sections:
+- summary
+- skills
+- experience
+- additional
+- projects
+- education
+skills:
+- group: languages
+  items:
+  - python
+  - typescript
+  - javascript
+  - sql
+  - bash
+  - java
+- group: web
+  items:
+  - react
+  - nextjs
+  - nodejs
+  - rest-apis
+  - nextauth
+  - tailwindcss
+  - css
+- group: data-infra-testing
+  items:
+  - git
+  - pytest
+  - sqlite
+  - postgresql
+experience:
+- job: im-p-wellness
+  bullets:
+  - python-automation-scripts
+  - task-management-dashboard
+  - id: ai-chat-assistant
+    text: Merged a dozen team spreadsheets into a single tracking app with a built-in search assistant
+      to help coordinators with their everyday scheduling work
+- job: asu-swe-intern
+  bullets:
+  - hololens-playhouse-sim
+  - object-snapping
+additional:
+- job: starbucks
+- job: lotus-garden
+projects:
+- project: job-tracker
+  show: summary
+- project: gridsolver
+  show: summary
+- project: streamflix
+  show: summary
+education:
+- id: example-bs-cs
+  degree: B.S. Computer Science
+  school: Example State University
+  location: Springfield, IL

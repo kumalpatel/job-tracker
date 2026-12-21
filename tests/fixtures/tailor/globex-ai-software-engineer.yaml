@@ -1,0 +1,69 @@
+# Test fixture: tailored resume picks for AI Software Engineer at Globex Corporation (a made-up job).
+# The summary, reworded bullets and education are fake; the ids are real library ids so it
+# builds with the resume project's `build --picks <this file> --out <pdf>`.
+role_family: tech
+summary: Software engineer with a B.S. in Computer Science from Example State University, building web
+  apps in React and Python, small automation tools, and reporting dashboards for an operations team. Merged
+  a dozen team spreadsheets into one tracking app with a search assistant, and wrote scripts that cut
+  report prep time by a third.
+sections:
+- summary
+- skills
+- experience
+- additional
+- projects
+- education
+skills:
+- group: languages
+  items:
+  - python
+  - typescript
+  - javascript
+  - java
+  - sql
+  - csharp
+- group: web
+  items:
+  - react
+  - nodejs
+  - nextjs
+  - rest-apis
+  - tailwindcss
+  - nextauth
+  - css
+- group: data-infra-testing
+  items:
+  - sqlite
+  - postgresql
+  - git
+  - pytest
+experience:
+- job: im-p-wellness
+  bullets:
+  - id: ai-chat-assistant
+    text: Merged a dozen team spreadsheets into a single tracking app with a built-in search assistant
+      to help coordinators with their everyday scheduling work
+  - python-automation-scripts
+  - id: task-management-dashboard
+    text: Built a web app for booking shared rooms in React and Python with weekly calendars, sortable
+      booking tables, and equipment availability views, replacing an office's paper sign-up sheets and
+      group emails with one shared booking system
+- job: asu-swe-intern
+  bullets:
+  - hololens-playhouse-sim
+  - object-snapping
+additional:
+- job: starbucks
+- job: lotus-garden
+projects:
+- project: job-tracker
+  show: summary
+- project: gridsolver
+  show: summary
+- project: streamflix
+  show: summary
+education:
+- id: example-bs-cs
+  degree: B.S. Computer Science
+  school: Example State University
+  location: Springfield, IL
