@@ -306,7 +306,7 @@ describe("Settings", () => {
       <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} writes={lifecycleWrites()}>
         <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={runWrites} read={read}>
           <Shell>
-            <SettingsPage filters={f} passing={n} movingPassing={settings.movingPassing} sources={list} resume={resume} writes={{ saveFilters, saveSource }} />
+            <SettingsPage filters={f} passing={n} movingPassing={settings.movingPassing} salesHidden={settings.salesHidden} sources={list} resume={resume} writes={{ saveFilters, saveSource }} />
           </Shell>
         </RunProvider>
       </LifecycleProvider>
@@ -355,6 +355,42 @@ describe("Settings", () => {
     setup()
     expect(screen.getByRole("switch", { name: "Worth moving for" })).toBeChecked()
     expect(screen.getByText(/would need a move/)).toHaveTextContent("Right now: 40 untouched jobs would need a move.")
+  })
+
+  it("counts the sales roles hidden and lists their titles", async () => {
+    setup()
+    expect(screen.getByText("2 sales roles hidden")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "See titles" }))
+    const dialog = await screen.findByRole("dialog", { name: "2 sales roles hidden" })
+    const rows = within(within(dialog).getByRole("list", { name: "Hidden titles" })).getAllByRole("listitem")
+    expect(rows.map((r) => r.textContent)).toEqual(["Presales Systems EngineerMesa Grid", "Sales Engineer - Mid Market - WestFleetline"])
+  })
+
+  it("keeps the hidden titles open through a re-score, and doesn't open them during one", async () => {
+    const t = setup()
+    await vi.waitFor(() => expect(t.read).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole("button", { name: "See titles" }))
+    await screen.findByRole("dialog", { name: "2 sales roles hidden" })
+    t.finish({ running: true, kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", startedTime: "8:00 AM", stage: "processing", done: null, total: null })
+    await act(() => void window.dispatchEvent(new Event("focus")))
+    await vi.waitFor(() => expect(document.getElementById("sales")).toHaveTextContent("Right now: updating once the re-score is done."))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }))
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const button = screen.getByRole("button", { name: "See titles" })
+    expect(button).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(button)
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  })
+
+  it("says the hidden count is old while a filter change hasn't been applied", () => {
+    renderApp(<SettingsPage filters={settings.filters} passing={1} filtersPending sources={sources} resume={resume} />, "/settings")
+    expect(document.getElementById("sales")).toHaveTextContent("That count is from before the last change, which applies on the next check.")
+  })
+
+  it("says so, with no button, when no sales roles are hidden", () => {
+    renderApp(<SettingsPage filters={settings.filters} passing={1} sources={sources} resume={resume} />, "/settings")
+    expect(screen.getByText("No sales roles hidden")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "See titles" })).not.toBeInTheDocument()
   })
 
   it("saves a filter change, re-scores, and shows the count before and after", async () => {

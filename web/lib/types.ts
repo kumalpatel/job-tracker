@@ -90,6 +90,9 @@ export type Filters = {
   worthMoving: boolean
 }
 
+/** A job kept out of the lists, as Settings names it. */
+export type HiddenJob = { id: string; title: string; company: string }
+
 export type Settings = {
   aging: AgingRule
   /** Untouched jobs scoring below this are kept out of the lists. */
@@ -99,6 +102,8 @@ export type Settings = {
   passing: number
   /** Of those, how many are Worth moving for ones (not counted in `passing`). */
   movingPassing: number
+  /** Untouched open jobs only the sales rule hides (job_tracker/filters.py), for Settings to list. */
+  salesHidden: HiddenJob[]
   /** The saved filters aren't the ones the lists were last filtered with: a re-score is due. */
   filtersPending: boolean
 }

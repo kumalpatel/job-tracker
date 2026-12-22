@@ -31,6 +31,7 @@ async function WithData() {
       filters={settings.filters}
       passing={settings.passing}
       movingPassing={settings.movingPassing}
+      salesHidden={settings.salesHidden}
       filtersPending={settings.filtersPending}
       sources={sources}
       resume={resume}

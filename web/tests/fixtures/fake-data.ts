@@ -15,6 +15,10 @@ export const FAKE_SETTINGS: Settings = {
   filters: { maxRequiredYears: null, places: { phoenix_metro: true, tucson: true, prescott: true, casa_grande_maricopa: true }, remote: true, worthMoving: true },
   passing: 142,
   movingPassing: 40,
+  salesHidden: [
+    { id: "9001", title: "Presales Systems Engineer", company: "Mesa Grid" },
+    { id: "9002", title: "Sales Engineer - Mid Market - West", company: "Fleetline" },
+  ],
   filtersPending: false,
 }
 
