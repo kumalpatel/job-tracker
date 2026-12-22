@@ -416,8 +416,10 @@ def test_a_check_left_running_by_a_dead_process_is_closed(conn):
 
 
 def test_a_check_bumps_the_dashboards_write_counter(conn):
+    counter = "SELECT CAST(value AS INTEGER) FROM app_settings WHERE key = 'write_counter'"
+    before = conn.execute(counter).fetchone()[0]
     run_check(conn, FakeBox([]), {})
-    assert conn.execute("SELECT value FROM app_settings WHERE key = 'write_counter'").fetchone()[0] == "1"
+    assert conn.execute(counter).fetchone()[0] == before + 1
 
 
 def test_one_check_at_a_time(dbfile):
