@@ -414,3 +414,78 @@ describe("parseFilters", () => {
     expect(parseFilters({ places: { casa_grande_maricopa: false } }).places.casa_grande_maricopa).toBe(false)
   })
 })
+
+describe("the tailor queue (TAILORING_SPEC §5)", () => {
+  // Jobs no other test here touches: new, scored, not reposts, from the end of the list.
+  const fresh = FAKE_JOBS.filter((j) => j.status === "new" && !j.repostOf).slice(-6)
+  const idAt = (i: number) => fx.idOf(fresh[i].id)
+  const queued = () => peek<{ job_id: number }>("SELECT job_id FROM tailor_queue ORDER BY job_id").map((r) => String(r.job_id))
+  const status = (id: string) => peek<{ status: string }>("SELECT status FROM jobs WHERE id = ?", Number(id))[0].status
+  const write = (sql: string, ...args: (string | number)[]) => {
+    const c = new DatabaseSync(fx.file)
+    try {
+      return c.prepare(sql).run(...args)
+    } finally {
+      c.close()
+    }
+  }
+
+  it("Save queues the job; Skip from To apply takes it out", async () => {
+    const id = idAt(0)
+    expect((await actions.saveStatus({ jobId: id, from: "new", to: "saved", actionId: uuid() })).ok).toBe(true)
+    expect(queued()).toContain(id)
+    expect((await actions.saveStatus({ jobId: id, from: "saved", to: "skipped", actionId: uuid() })).ok).toBe(true)
+    expect(queued()).not.toContain(id)
+  })
+
+  it("Undo of the save takes it out; Undo of a Skip back into To apply queues it again", async () => {
+    const id = idAt(1)
+    const save = uuid()
+    expect((await actions.saveStatus({ jobId: id, from: "new", to: "saved", actionId: save })).ok).toBe(true)
+    expect(await actions.undoActions({ jobId: id, actionIds: [save], expect: "saved", restoreTo: "new" })).toEqual({ ok: true })
+    expect(queued()).not.toContain(id)
+    const again = uuid()
+    const skip = uuid()
+    await actions.saveStatus({ jobId: id, from: "new", to: "saved", actionId: again })
+    await actions.saveStatus({ jobId: id, from: "saved", to: "skipped", actionId: skip })
+    expect(queued()).not.toContain(id)
+    expect(await actions.undoActions({ jobId: id, actionIds: [skip], expect: "skipped", restoreTo: "saved" })).toEqual({ ok: true })
+    expect(status(id)).toBe("saved")
+    expect(queued()).toContain(id)
+  })
+
+  it("Applied and Close take it out", async () => {
+    const id = idAt(2)
+    await actions.saveStatus({ jobId: id, from: "new", to: "saved", actionId: uuid() })
+    await actions.saveStatus({ jobId: id, from: "saved", to: "applied", actionId: uuid() })
+    expect(queued()).not.toContain(id)
+  })
+
+  it("never queues a job that's tailored already, or failed the fact check or one page", async () => {
+    const [tailored, factCheck, plainError] = [idAt(3), idAt(4), idAt(5)]
+    write("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, 'applications/queue-test', 't', 't')", Number(tailored))
+    const b = Number(write("INSERT INTO tailor_batches (trigger, started_at, state, total) VALUES ('save', 't', 'done', 2)").lastInsertRowid)
+    const fail = "INSERT INTO tailor_batch_jobs (batch_id, job_id, position, outcome, error, finished_at) VALUES (?, ?, ?, 'failed', ?, 't')"
+    write(fail, b, Number(factCheck), 1, JSON.stringify({ kind: "fact_check", message: "m" }))
+    write(fail, b, Number(plainError), 2, JSON.stringify({ kind: "error", message: "m" }))
+    for (const id of [tailored, factCheck, plainError]) await actions.saveStatus({ jobId: id, from: "new", to: "saved", actionId: uuid() })
+    expect(queued()).not.toContain(tailored)
+    expect(queued()).not.toContain(factCheck)
+    expect(queued()).toContain(plainError) // may go away: tried again
+    const resumes = await data.getToApplyResumes()
+    expect(resumes[tailored].status).toBe("ready")
+    expect(resumes[factCheck].status).toBe("failed")
+    expect(resumes[plainError].status).toBe("waiting")
+  })
+
+  it("with the switch off, a save doesn't queue, and turning it off empties the queue", async () => {
+    expect(queued().length).toBeGreaterThan(0)
+    expect((await actions.saveTailorBatch({ on: false })).ok).toBe(true)
+    expect(queued()).toEqual([])
+    const id = idAt(0)
+    await actions.undoActions({ jobId: id, actionIds: peek<{ action_id: string }>("SELECT action_id FROM status_history WHERE job_id = ? AND status = 'skipped'", Number(id)).map((r) => r.action_id), expect: "skipped", restoreTo: "saved" })
+    expect(status(id)).toBe("saved")
+    expect(queued()).toEqual([])
+    expect((await actions.saveTailorBatch({ on: true })).ok).toBe(true)
+  })
+})

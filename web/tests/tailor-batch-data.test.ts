@@ -1,8 +1,9 @@
 // @vitest-environment node
 /**
- * Overnight tailoring's server side: reading the latest batch and how each job went, which jobs a
- * batch passes over, a batch's failure for a job page, saving the Settings (and its beacon path),
- * refusing "Tailor top matches now" while a check runs, and the old daily-check file.
+ * Tailoring the To apply list, server side: reading the latest run and today's runs and how each
+ * job went, how many To apply jobs have no resume, a run's failure for a job page, saving the
+ * Settings (and its beacon path), refusing "Tailor my To apply list now" at 0, and the old
+ * daily-check file.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -137,15 +138,37 @@ describe("reading a batch", () => {
   })
 })
 
-describe("which jobs a batch passes over", () => {
-  it("tailored ones and ones that failed the fact check or one page; not skipped ones or plain errors", () => {
-    raw.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, 'applications/a', 't', 't')").run(Number(id(1)))
-    const b = addBatch("done")
-    addJob(b, id(2), 1, "failed", { kind: "fact_check", message: "m" })
-    addJob(b, id(3), 2, "skipped")
-    addJob(b, id(4), 3, "failed", { kind: "error", message: "the build didn't run" })
-    addJob(b, id(5), 4, "failed", { kind: "too_long", message: "m", dropped: [] })
-    expect(batch.readTailoredOrTried().sort()).toEqual([id(1), id(2), id(5)].sort())
+describe("today's runs, for Home", () => {
+  it("every run that started today as one summary: each job once, as its latest run left it; the latest run's state", () => {
+    const today = "2026-12-20"
+    addBatch("done", "2026-12-19T14:04:00+00:00") // yesterday: left out
+    const morning = addBatch("done", "2026-12-20T14:04:00+00:00")
+    addJob(morning, id(1), 1, "ready", null, "2026-12-20T14:10:00+00:00")
+    addJob(morning, id(2), 2, "failed", { kind: "error", message: "m" }, "2026-12-20T14:12:00+00:00")
+    const save = Number(raw.prepare("INSERT INTO tailor_batches (trigger, started_at, finished_at, state, total, stop_reason) VALUES ('save', ?, ?, 'stopped', 2, ?)").run("2026-12-20T20:00:00+00:00", "2026-12-20T20:05:00+00:00", "Claude's usage limit was reached").lastInsertRowid)
+    addJob(save, id(2), 1, "needs_answers", null, "2026-12-20T20:03:00+00:00") // tried again and tailored
+    const t = batch.readToday(today, () => false)!
+    expect(t.id).toBe(save)
+    expect(t.trigger).toBe("save")
+    expect(t.jobs.map((j) => [j.jobId, j.outcome])).toEqual([[id(1), "ready"], [id(2), "needs_answers"]])
+    expect([t.ready, t.needsLook, t.reached, t.total]).toEqual([1, 1, 1, 2])
+    expect(batchStopped(t)).toBe("Stopped after 1 of 2: Claude's usage limit was reached.")
+    expect(batch.readToday("2026-12-21", () => false)).toBeNull()
+    // A run from 11:55 PM that ended after midnight counts on the day it ended too.
+    raw.prepare("INSERT INTO tailor_batches (trigger, started_at, finished_at, state, total) VALUES ('save', ?, ?, 'done', 1)").run("2026-12-21T06:55:00+00:00", "2026-12-21T07:02:00+00:00")
+    expect(batch.readToday("2026-12-21", () => false)).not.toBeNull()
+  })
+})
+
+describe("To apply jobs with no resume yet", () => {
+  it("counts saved jobs that can be tailored: not tailored, not failed the fact check or one page", () => {
+    const saved = (raw.prepare("SELECT id FROM jobs WHERE status = 'saved' AND listing_closed_at IS NULL ORDER BY id").all() as { id: number }[]).map((r) => String(r.id))
+    expect(saved.length).toBeGreaterThan(2)
+    expect(batch.readUntailoredCount()).toBe(saved.length)
+    raw.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, 'applications/a', 't', 't')").run(Number(saved[0]))
+    addJob(addBatch("done"), saved[1], 1, "failed", { kind: "too_long", message: "m", dropped: [] })
+    addJob(addBatch("done"), saved[2], 1, "failed", { kind: "error", message: "m" })
+    expect(batch.readUntailoredCount()).toBe(saved.length - 2)
   })
 })
 
@@ -194,20 +217,21 @@ describe("the Settings", () => {
   })
 })
 
-describe("Tailor top matches now", () => {
-  it("is refused while a check or re-score is going", async () => {
-    const run = await import("@/lib/run")
-    const spy = vi.spyOn(run, "readRunState").mockReturnValue({ running: true, kind: "collect", startedAt: "x", startedTime: "7:02 AM", stage: "boards", done: 1, total: 9 })
-    try {
-      expect(await tailor.startTailorBatch()).toEqual({ ok: false, busy: false, error: "a check or re-score is going; try again once it's done" })
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
+describe("Tailor my To apply list now", () => {
   it("is refused with the count at 0", async () => {
     store.storeTailorBatch({ count: 0 })
     expect(await tailor.startTailorBatch()).toEqual({ ok: false, busy: false, error: "the number to tailor is 0" })
+  })
+
+  it("at 0, still works what's already queued (left there by a usage-limit stop, say)", async () => {
+    store.storeTailorBatch({ count: 0 })
+    const saved = (raw.prepare("SELECT id FROM jobs WHERE status = 'saved' AND listing_closed_at IS NULL LIMIT 1").get() as { id: number }).id
+    raw.prepare("INSERT OR IGNORE INTO tailor_queue (job_id, queued_at) VALUES (?, 't')").run(saved)
+    try {
+      expect(await tailor.startTailorBatch()).not.toEqual({ ok: false, busy: false, error: "the number to tailor is 0" })
+    } finally {
+      raw.prepare("DELETE FROM tailor_queue").run()
+    }
   })
 })
 

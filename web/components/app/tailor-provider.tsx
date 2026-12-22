@@ -9,9 +9,14 @@
  * - When a run it saw going ends: on that job's page, the page data reloads and the Tailored resume
  *   section updates in place; anywhere else, a toast says how it went with an "Open job" link.
  * - One run at a time: the server refuses a second start and says which run is going.
- * - An overnight batch tailors one job after another: as it moves on, the page of the job it
- *   finished (or Home) reloads in place, with no toast; when the whole batch ends, one toast says
- *   how it went ("Tailored top matches · 4 resumes ready, 1 needs a look").
+ * - A run of the tailor queue (started by a save, the morning catch-up or "Tailor my To apply list
+ *   now") tailors one job after another: as it moves on, the page of the job it finished (or Home,
+ *   or To apply) reloads in place, with no toast; when the whole run ends, one toast says how it
+ *   went ("Tailored · Reddit's resume is ready", "Tailored your To apply list · 4 resumes ready").
+ * - A save starts the queue's worker on the server without telling this tab, so a job arriving in
+ *   To apply makes it look again a few times, to see the run start.
+ * - A queue run that waited for a job page's run takes over the moment it ends; the progress file
+ *   keeps how that run ended ("previous"), so its page still updates and its toast still shows.
  *
  * Without `start` (the /styleguide sandbox, tests) nothing starts and nothing is polled.
  */
@@ -35,7 +40,7 @@ type Ctx = {
   /** Why the last start didn't happen (not busy: busy shows as the run that's going). */
   startError: { jobId: string; error: string } | null
   start: (jobId: string) => void
-  /** Settings' "Tailor top matches now". */
+  /** Settings' "Tailor my To apply list now". */
   startBatch: () => void
   batchStarting: boolean
   /** Why the last batch start didn't happen. */
@@ -72,7 +77,7 @@ export function TailorProvider({
 }) {
   const { refresh } = useRefreshInPlace()
   const pathname = usePathname()
-  const { notify, get } = useLifecycle()
+  const { notify, get, lists } = useLifecycle()
   const [state, setState] = useState<TailorRunState | null>(null)
   const stateRef = useRef<TailorRunState | null>(null)
   const [startingId, setStartingId] = useState<string | null>(null)
@@ -82,6 +87,29 @@ export function TailorProvider({
     where.current = { pathname, get }
   }, [pathname, get])
 
+  /** A single job's run ended: its page reloads in place; anywhere else, a toast. */
+  const singleEnded = useCallback(
+    (jobId: string, ended: { exitCode: number | null; company: string | null; title: string | null; finishedTime: string | null }) => {
+      if (where.current.pathname === `/job/${jobId}`) {
+        refresh()
+        return
+      }
+      const job = where.current.get(jobId)
+      const company = ended.company ?? job?.company ?? "this job"
+      const ok = ended.exitCode === 0
+      notify({
+        kind: ok ? "refreshed" : "failed",
+        headline: ok ? "Tailored" : "Tailoring didn't finish",
+        where: ok ? `${company}'s resume is ready` : company,
+        detail: ended.title ?? job?.title ?? (ended.finishedTime ? `Finished at ${ended.finishedTime}` : "Details in data/logs/last-tailor.log"),
+        link: { label: "Open job", href: `${jobHref(jobId)}#tailor` },
+      })
+      refresh() // the job's "Needs answers" chip and the section read fresh data next time
+    },
+    [notify, refresh],
+  )
+
+  const handledPrevious = useRef<string | null>(null)
   const apply = useCallback(
     (next: TailorRunState) => {
       const before = stateRef.current
@@ -89,11 +117,19 @@ export function TailorProvider({
       stateRef.current = next
       setState(next)
       if (!before?.running) return
+      // A queue run took over straight from a single job's run (or a poll landed in the moment
+      // between them): that run has ended, and the file keeps how as "previous". Told once.
+      const prev = next.previous
+      if (!before.batch && prev?.jobId && prev.startedAt && handledPrevious.current !== prev.startedAt && (before.jobId === null || before.jobId === prev.jobId)) {
+        handledPrevious.current = prev.startedAt
+        singleEnded(prev.jobId, { exitCode: prev.exitCode, company: prev.company ?? before.company, title: prev.title ?? before.title, finishedTime: null })
+        if (next.running) return
+      }
       if (next.running) {
-        // A batch moved on from a job: its page (or Home, which lists the batch) reads fresh data.
+        // A queue run moved on from a job: its page (or Home and To apply, which list it) reads fresh data.
         if (before.batch && before.jobId && before.jobId !== next.jobId) {
           const path = where.current.pathname
-          if (path === `/job/${before.jobId}` || path === ROUTES.home) refresh()
+          if (path === `/job/${before.jobId}` || path === ROUTES.home || path === ROUTES.toApply) refresh()
         }
         return
       }
@@ -101,19 +137,24 @@ export function TailorProvider({
       const last = next.last
       if (before.batch || last?.batch) {
         const b = last?.batch
+        const elsewhere = where.current.pathname !== ROUTES.toApply
+        const openToApply = elsewhere ? { label: "Open To apply", href: ROUTES.toApply } : undefined
         if (!b) {
-          // It ended before it began (another run held the lock, a check was going).
-          notify({ kind: "failed", headline: "Tailoring didn't start", where: last?.failure?.message || "see data/logs/last-tailor-batch.log", detail: "Top matches" })
+          // It ended before it began (another run held the lock).
+          notify({ kind: "failed", headline: "Tailoring didn't start", where: last?.failure?.message || "see data/logs/last-tailor-batch.log", detail: "Your To apply list" })
         } else if (b.total === 0) {
-          notify({ kind: "refreshed", headline: "Nothing to tailor", where: "every new match is tailored, saved or skipped", detail: `Finished at ${b.finishedTime ?? ""}`.trim() })
+          notify({ kind: "refreshed", headline: "Nothing to tailor", where: "every job in To apply has a resume", detail: `Finished at ${b.finishedTime ?? ""}`.trim() })
         } else {
           const stopped = batchStopped(b)
+          const one = !stopped && b.jobs.length === 1 && b.jobs[0].outcome === "ready" ? b.jobs[0] : null
+          // Nothing came of it: every job it tried couldn't be tailored.
+          const none = !stopped && b.jobs.length > 0 && b.jobs.every((j) => j.outcome === "failed")
           notify({
-            kind: stopped ? "failed" : "refreshed",
-            headline: stopped ? "Tailoring stopped" : "Tailored top matches",
-            where: batchHeadline(b),
-            detail: stopped ?? (b.finishedTime ? `Finished at ${b.finishedTime}` : "Top matches"),
-            link: where.current.pathname === ROUTES.home ? undefined : { label: "Open Home", href: `${ROUTES.home}#tailored` },
+            kind: stopped || none ? "failed" : "refreshed",
+            headline: stopped ? "Tailoring stopped" : none ? "Couldn't tailor" : one ? "Tailored" : "Tailored your To apply list",
+            where: one ? `${one.company || "the job"}'s resume is ready` : batchHeadline(b),
+            detail: stopped ?? (one ? one.title : b.finishedTime ? `Finished at ${b.finishedTime}` : "Your To apply list"),
+            link: openToApply,
           })
         }
         refresh()
@@ -121,24 +162,9 @@ export function TailorProvider({
       }
       const jobId = last?.jobId ?? before.jobId
       if (!jobId) return
-      const onItsPage = where.current.pathname === `/job/${jobId}`
-      if (onItsPage) {
-        refresh()
-        return
-      }
-      const job = where.current.get(jobId)
-      const company = last?.company ?? before.company ?? job?.company ?? "this job"
-      const ok = last?.exitCode === 0
-      notify({
-        kind: ok ? "refreshed" : "failed",
-        headline: ok ? "Tailored" : "Tailoring didn't finish",
-        where: ok ? `${company}'s resume is ready` : company,
-        detail: last?.title ?? before.title ?? job?.title ?? (last?.finishedTime ? `Finished at ${last.finishedTime}` : "Details in data/logs/last-tailor.log"),
-        link: { label: "Open job", href: `${jobHref(jobId)}#tailor` },
-      })
-      refresh() // the job's "Needs answers" chip and the section read fresh data next time
+      singleEnded(jobId, { exitCode: last?.exitCode ?? null, company: last?.company ?? before.company, title: last?.title ?? before.title, finishedTime: last?.finishedTime ?? null })
     },
-    [notify, refresh],
+    [notify, refresh, singleEnded],
   )
 
   const poll = useCallback(async () => {
@@ -157,6 +183,20 @@ export function TailorProvider({
     document.addEventListener("visibilitychange", onVisible)
     return () => document.removeEventListener("visibilitychange", onVisible)
   }, [startAction, poll])
+
+  // A job just arrived in To apply: its save may have started the queue's worker, which holds a
+  // just-saved job for 15 s (tailor/batch.py GRACE_SECONDS, room for Undo) before it starts. Look a
+  // few times past that; once it's seen going, the 2s polling below takes over.
+  const toApplyIds = lists.toApply.map((j) => j.id).join(",")
+  const seenToApply = useRef<Set<string> | null>(null)
+  useEffect(() => {
+    const ids = new Set(toApplyIds ? toApplyIds.split(",") : [])
+    const before = seenToApply.current
+    seenToApply.current = ids
+    if (!startAction || !before || ![...ids].some((id) => !before.has(id))) return
+    const timers = [1500, 16_500, 19_000, 25_000, 40_000].map((ms) => setTimeout(() => void poll(), ms))
+    return () => timers.forEach(clearTimeout)
+  }, [startAction, toApplyIds, poll])
 
   // Every 2s while a run is going (and the tab is visible).
   const running = !!state?.running

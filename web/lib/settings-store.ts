@@ -8,7 +8,7 @@ import "server-only"
 import { bumpWriteCounter, inTransaction, utcNow } from "./db"
 import { isFiltersInput, parseFilters, storedFilters, withPlacesFrom } from "./filters"
 import { clampAging, clampCutoff } from "./lifecycle"
-import { parseBatchSettings } from "./tailor-batch"
+import { clearQueue, parseBatchSettings } from "./tailor-batch"
 import { clampBatchCount } from "./tailor-shared"
 import type { AgingRule } from "./types"
 
@@ -67,8 +67,10 @@ export function storeLists(input: unknown): StoreResult {
 }
 
 /**
- * Overnight tailoring (`tailor_batch`): its switch and how many to tailor (0 to 15). Either may be
- * left out; the other keeps its saved value. Throws if the database can't be written.
+ * Tailoring the To apply list (`tailor_batch`): its switch and how many a morning catch-up adds (0
+ * to 15). Either may be left out; the other keeps its saved value. Turning it off empties the queue
+ * (nothing is tailored on its own); a job being tailored right now finishes. Throws if the
+ * database can't be written.
  */
 export function storeTailorBatch(input: unknown): StoreResult {
   const { on, count } = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as { on?: unknown; count?: unknown }
@@ -88,6 +90,7 @@ export function storeTailorBatch(input: unknown): StoreResult {
     conn
       .prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('tailor_batch', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
       .run(JSON.stringify(next), utcNow())
+    if (!next.on) clearQueue(conn)
     bumpWriteCounter(conn)
   })
   return { ok: true }

@@ -31,7 +31,7 @@ import type { WriteResult } from "@/lib/actions"
 import { isFiltersInput, PLACE_KEYS, PLACE_LABEL, REMOTE_LABEL, sameFilters, withPlacesFrom, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
 import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
-import { isLockedRepost, MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
+import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
 import { BATCH_MAX, batchHeadline, batchStep, batchStopped, type TailorBatchInfo } from "@/lib/tailor-shared"
 import type { Filters, Resume, SourceInfo, SourceKey } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -65,7 +65,7 @@ export function SettingsPage({
   filtersPending?: boolean
   sources: SourceInfo[]
   resume: Resume
-  /** Overnight tailoring; without it (the styleguide) the card isn't shown. */
+  /** Resume tailoring; without it (the styleguide) the card isn't shown. */
   tailorBatch?: TailorBatchInfo
   writes?: SettingsWrites
 }) {
@@ -80,7 +80,7 @@ export function SettingsPage({
   }, [])
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, overnight tailoring, email, and your resume.</PageHeader>
+      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, resume tailoring, email, and your resume.</PageHeader>
 
       {/* grid-cols-1 (minmax(0, 1fr)): a long line inside can't widen the page on phones. */}
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
@@ -112,7 +112,7 @@ export function SettingsPage({
           <Card id="sources" title="Where jobs come from" note="Each check reads these job boards.">
             <SourcesList initial={sources} save={writes?.saveSource} />
           </Card>
-          {tailorBatch && <Overnight info={tailorBatch} save={writes?.saveTailorBatch} />}
+          {tailorBatch && <Tailoring info={tailorBatch} save={writes?.saveTailorBatch} />}
         </div>
       </div>
     </main>
@@ -670,12 +670,13 @@ function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: Settings
 const COUNT_DEBOUNCE_MS = 1000
 
 /**
- * Overnight tailoring (DESIGN.md, Settings: Overnight tailoring): its switch, how many, how many new
- * matches are waiting, how the last batch went, and "Tailor top matches now".
+ * Resume tailoring (DESIGN.md, Settings: Resume tailoring): the switch (tailor jobs as you save
+ * them, and catch up each morning), how many a morning catch-up takes, how many To apply jobs have
+ * no resume, how the last run went, and "Tailor my To apply list now".
  */
-function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrites["saveTailorBatch"] }) {
-  const { lists, notify, today } = useLifecycle()
-  const { running: checking, rescoring, schedule } = useRun()
+function Tailoring({ info, save }: { info: TailorBatchInfo; save?: SettingsWrites["saveTailorBatch"] }) {
+  const { notify, today } = useLifecycle()
+  const { schedule } = useRun()
   const { state, startBatch, batchStarting, batchStartError } = useTailor()
   const switchId = useId()
   const reasonId = useId()
@@ -750,27 +751,27 @@ function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
           if (r.ok)
             notify({
               kind: "refreshed",
-              headline: next ? "Overnight tailoring on" : "Overnight tailoring off",
-              where: next ? "after each morning's check" : "nothing is tailored on its own",
-              detail: next ? `The top ${count} new ${count === 1 ? "match" : "matches"}, best first` : "Tailor top matches now still works",
+              headline: next ? "Resume tailoring on" : "Resume tailoring off",
+              where: next ? "jobs you save to To apply are tailored" : "nothing is tailored on its own",
+              detail: next ? "Saved jobs from now on, and a catch-up each morning" : "Tailor my To apply list now still works",
             })
           else {
             setOn(!next)
-            notify({ kind: "failed", headline: `Couldn't turn overnight tailoring ${next ? "on" : "off"}`, where: r.error, detail: `It's still ${next ? "off" : "on"}` })
+            notify({ kind: "failed", headline: `Couldn't turn resume tailoring ${next ? "on" : "off"}`, where: r.error, detail: `It's still ${next ? "off" : "on"}` })
           }
         },
         () => {
           setOn(!next)
-          notify({ kind: "failed", headline: `Couldn't turn overnight tailoring ${next ? "on" : "off"}`, where: "the app didn't answer", detail: `It's still ${next ? "off" : "on"}` })
+          notify({ kind: "failed", headline: `Couldn't turn resume tailoring ${next ? "on" : "off"}`, where: "the app didn't answer", detail: `It's still ${next ? "off" : "on"}` })
         },
       )
       .finally(() => setSwitchBusy(false))
   }
 
-  // What the next batch picks from (tailor/batch.py candidates): New matches not tailored, not
-  // tried by a batch that couldn't tailor them, and not reposts that can only be skipped.
-  const tried = new Set(info.tried)
-  const waiting = lists.newMatches.filter((j) => !tried.has(j.id) && !isLockedRepost(j)).length
+  // What a catch-up picks from (tailor/batch.py catch_up): To apply jobs with no resume that can be tailored.
+  const waiting = info.untailored
+  // A catch-up tailors every queued job plus up to "How many" more (tailor/batch.py catch_up).
+  const takes = Math.min(waiting, info.queued + Math.min(count, Math.max(0, waiting - info.queued)))
   const live = state?.running && state.batch ? state.batch : null
   const tailoringOne = !!state?.running && !live
   const last = info.latest
@@ -778,33 +779,31 @@ function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
     ? null
     : tailoringOne
       ? "One at a time: wait for the resume being tailored now."
-      : checking
-        ? "A check or re-score is going. Try again once it's done."
-        : count === 0
+      : waiting === 0
+        ? "No job in To apply is waiting for a resume."
+        : takes === 0
           ? "Set how many above 0 first."
-          : waiting === 0
-            ? "No new matches are waiting to be tailored."
-            : null
+          : null
   const blocked = !!live || batchStarting || !!blockedBy
 
   return (
-    <Card id="tailoring" title="Overnight tailoring" note="Resumes for your best new matches, ready when you wake up.">
+    <Card id="tailoring" title="Resume tailoring" note="A tailored resume for each job you save, waiting on To apply.">
       <div className="flex flex-col gap-3">
         <div className="flex items-center gap-4 rounded-xl border px-4 py-3">
           <div className="min-w-0 flex-1">
             <p id={switchId} className="text-sm font-semibold">
-              Tailor after the morning check
+              Tailor jobs I save
             </p>
             <p className="text-sm text-muted-foreground">
               {on
-                ? `On: after the ${schedule.time} check, tailors your top new matches one at a time, best first. Scores never change.`
-                : "Off: nothing is tailored on its own."}
+                ? `On: a job you save to To apply is tailored in the background, one at a time. After the ${schedule.time} check, it catches up on any that still have no resume.`
+                : "Off: nothing is tailored on its own. Saving a job doesn't tailor it."}
             </p>
             {on && !schedule.on && (
               <p className="mt-0.5 flex items-start gap-1.5 text-sm text-warning">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
                 <span>
-                  Check every morning is off, so this waits until it&apos;s on.{" "}
+                  Check every morning is off, so the morning catch-up waits until it&apos;s on.{" "}
                   <a href="#daily" className={cn("font-semibold text-brand underline-offset-4 hover:underline", focusRing, "rounded-sm")}>
                     Turn it on
                   </a>
@@ -815,29 +814,25 @@ function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
           <Switch checked={on} readOnly={switchBusy} onCheckedChange={toggle} aria-labelledby={switchId} className="data-checked:bg-brand" />
         </div>
         <DaysField
-          label="How many"
+          label="Morning catch-up"
           value={count}
           min={0}
           max={BATCH_MAX}
           onChange={changeCount}
           onBlur={saveCount}
           unit={count === 1 ? "resume" : "resumes"}
-          hint="Each takes about 2 minutes and uses your Claude plan; if it hits the usage limit, the batch stops and the rest wait. 0 tailors none."
+          hint="To apply jobs with no resume yet, oldest saved first. About 2 minutes each on your Claude plan; if it hits the usage limit, the rest wait. Saving a job always queues it."
         />
       </div>
       <p className="mt-3 text-sm text-muted-foreground" aria-live="polite">
-        {rescoring ? (
-          "Right now: updating once the re-score is done."
-        ) : (
-          <>
-            Right now: <span className="font-semibold text-foreground">{waiting}</span> new {waiting === 1 ? "match hasn't" : "matches haven't"} been tailored
-            {waiting > 0 && count > 0 ? `; the next batch takes the top ${Math.min(count, waiting)}.` : "."}
-          </>
-        )}
+        Right now: <span className="font-semibold text-foreground">{waiting}</span> {waiting === 1 ? "job" : "jobs"} in To apply {waiting === 1 ? "has" : "have"} no resume yet
+        {takes > 0
+          ? `; ${on && schedule.on ? "the next catch-up" : "Tailor my To apply list now"} takes ${takes === waiting ? (waiting === 1 ? "it" : "all of them") : `${takes} of them`}.`
+          : "."}
       </p>
       {last && last.total > 0 && !live && (
         <p className="mt-1 text-sm text-muted-foreground">
-          Last batch: {last.startedOn === today ? "today" : formatDate(last.startedOn)}, {batchWhen(last)}. {batchHeadline(last)}.{" "}
+          Last run: {last.startedOn === today ? "today" : formatDate(last.startedOn)}, {batchWhen(last)}. {batchHeadline(last)}.{" "}
           {batchStopped(last) && <span className="text-warning">{batchStopped(last)}</span>}
         </p>
       )}
@@ -853,7 +848,7 @@ function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
             className={cn("w-full sm:w-auto", press, busyButton)}
           >
             {live || batchStarting ? <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden /> : <WandSparkles aria-hidden />}
-            Tailor top matches now
+            Tailor my To apply list now
           </Button>
         </div>
         <div aria-live="polite" className="text-sm">
@@ -867,7 +862,9 @@ function Overnight({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
               {blockedBy}
             </p>
           ) : (
-            <p className="text-muted-foreground">Tailors the top {Math.min(count, waiting)} now, the same way the morning batch does. Home shows how it went.</p>
+            <p className="text-muted-foreground">
+              Tailors {takes === 1 ? "1 job" : `${takes} jobs`} in To apply now, oldest saved first, the same way the morning catch-up does. To apply shows how each one goes.
+            </p>
           )}
           {batchStartError && !live && (
             <p className="mt-1 flex items-start gap-2 text-warning">

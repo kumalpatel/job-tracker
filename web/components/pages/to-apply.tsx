@@ -1,20 +1,25 @@
 "use client"
 
-/** Saved jobs as cards: why it matched, when saved, next step, Mark as applied + Open posting. */
+/**
+ * Saved jobs as cards: why it matched, when saved, next step, its tailored resume's status, Mark as
+ * applied + Open posting (+ Resume once it's tailored).
+ */
 import { Bookmark } from "lucide-react"
 
 import { OpenedReminder } from "@/components/app/check-in"
+import { ResumeButton, ResumeChip, useResumeStatus } from "@/components/app/resume-status"
 import { justSavedLabel, MarkAppliedButton, MoveBackMenu, MoveChip, PostingButton, TitleLink, useSavedWhen } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Empty, MoreLink, PageHeader } from "@/components/app/page-parts"
 import { JustMoved, Score } from "@/components/app/status"
 import { aboveRowLink, clickableCard, shell } from "@/components/app/styles"
 import { salaryText } from "@/lib/format"
+import type { ToApplyResume } from "@/lib/tailor-shared"
 import { ROUTES } from "@/lib/routes"
 import type { Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-export function ToApply() {
+export function ToApply({ resumes }: { /** Each job's tailored resume, by job id (read per request); undefined while it loads, so no chip guesses. */ resumes?: Record<string, ToApplyResume> }) {
   const { lists, counts } = useLifecycle()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
@@ -27,7 +32,7 @@ export function ToApply() {
       {lists.toApply.length ? (
         <ul className="grid gap-4 md:grid-cols-2 md:gap-6 2xl:grid-cols-3">
           {lists.toApply.map((j) => (
-            <Card key={j.id} job={j} />
+            <Card key={j.id} job={j} resume={resumes?.[j.id]} known={!!resumes} />
           ))}
         </ul>
       ) : (
@@ -42,8 +47,9 @@ export function ToApply() {
   )
 }
 
-function Card({ job }: { job: Job }) {
+function Card({ job, resume, known }: { job: Job; resume?: ToApplyResume; known: boolean }) {
   const { recent } = useLifecycle()
+  const status = useResumeStatus(job.id, resume)
   const savedWhen = useSavedWhen()
   const just = justSavedLabel(recent[job.id])
   return (
@@ -78,12 +84,14 @@ function Card({ job }: { job: Job }) {
         <span>{savedWhen(job)}</span>
         {job.next && <span>· {job.next}</span>}
         <MoveChip job={job} />
+        {(known || status === "tailoring") && <ResumeChip status={status} />}
       </div>
       <OpenedReminder job={job} className={aboveRowLink} />
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t pt-4">
         <MarkAppliedButton job={job} size="default" className={aboveRowLink} />
         <PostingButton job={job} size="default" className={aboveRowLink} />
+        <ResumeButton jobTitle={job.title} resume={resume} className={aboveRowLink} />
       </div>
     </li>
   )

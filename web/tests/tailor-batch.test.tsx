@@ -10,7 +10,8 @@ import { ActionToast } from "@/components/app/action-toast"
 import { LifecycleProvider } from "@/components/app/lifecycle-provider"
 import { TailoredBatch } from "@/components/app/tailored-batch"
 import { TailorProvider } from "@/components/app/tailor-provider"
-import { batchHeadline, batchStopped, type BatchSummary, type TailorRunState } from "@/lib/tailor-shared"
+import { ToApply } from "@/components/pages/to-apply"
+import { batchHeadline, batchStopped, type BatchSummary, type TailorRunState, type ToApplyResume } from "@/lib/tailor-shared"
 import type { Job } from "@/lib/types"
 
 import { FAKE_JOBS, FAKE_RUN, FAKE_SETTINGS, FAKE_TODAY } from "./fixtures/fake-data"
@@ -106,7 +107,7 @@ describe("Home's Tailored resumes block", () => {
     await flush()
     const block = within(screen.getByRole("region", { name: "Tailored resumes" }))
     expect(block.getByText("1 resume ready, 2 need a look")).toBeInTheDocument()
-    expect(block.getByText(/after the morning check at 7:04 AM/)).toBeInTheDocument()
+    expect(block.getByText(/last one at/)).toBeInTheDocument()
     const links = block.getAllByRole("link")
     expect(links.map((l) => l.getAttribute("href"))).toEqual(summary().jobs.map((j) => `/job/${j.jobId}?from=home#tailor`))
     expect(block.getByText("Ready")).toBeInTheDocument()
@@ -184,15 +185,15 @@ describe("following a batch", () => {
     expect(screen.getByRole("status")).not.toHaveTextContent(/Tailor/)
   })
 
-  it("one toast at the end: how many are ready and need a look, with a link to Home", async () => {
+  it("one toast at the end: how many are ready and need a look, with a link to To apply", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     const r = renderWith(<p>New matches</p>, running(3, "9"), "/new")
     await flush()
     r.set(ended(summary()))
     await act(async () => vi.advanceTimersByTime(2000))
     const toast = screen.getByRole("status")
-    expect(toast).toHaveTextContent("Tailored top matches · 1 resume ready, 2 need a look")
-    expect(within(toast).getByRole("link", { name: "Open Home" })).toHaveAttribute("href", "/#tailored")
+    expect(toast).toHaveTextContent("Tailored your To apply list · 1 resume ready, 2 need a look")
+    expect(within(toast).getByRole("link", { name: "Open To apply" })).toHaveAttribute("href", "/to-apply")
     expect(nav.refresh).toHaveBeenCalled()
   })
 
@@ -205,6 +206,94 @@ describe("following a batch", () => {
     const toast = screen.getByRole("status")
     expect(toast).toHaveTextContent("Tailoring stopped · 1 resume ready")
     expect(toast).toHaveTextContent("Stopped after 1 of 3: Claude Code isn't signed in.")
-    expect(within(toast).queryByRole("link", { name: "Open Home" })).toBeNull() // already on Home
+    expect(within(toast).getByRole("link", { name: "Open To apply" })).toHaveAttribute("href", "/to-apply")
+  })
+
+  it("a save's run of one job says that job's resume is ready, with no link while on To apply", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    const r = renderWith(<p>To apply</p>, running(1, "9"), "/to-apply")
+    await flush()
+    const one = summary().jobs[0]
+    r.set(ended(summary({ trigger: "save", total: 1, jobs: [{ ...one, outcome: "ready" }], ready: 1, needsLook: 0 })))
+    await act(async () => vi.advanceTimersByTime(2000))
+    const toast = screen.getByRole("status")
+    expect(toast).toHaveTextContent(`Tailored · ${one.company}'s resume is ready`)
+    expect(within(toast).queryByRole("link", { name: "Open To apply" })).toBeNull()
+  })
+
+  it("a run where nothing could be tailored gets a warning toast, not \"Tailored\"", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    const r = renderWith(<p>New matches</p>, running(1, "9"), "/new")
+    await flush()
+    const one = summary().jobs[2]
+    r.set(ended(summary({ trigger: "save", total: 1, jobs: [one], ready: 0, needsLook: 1 })))
+    await act(async () => vi.advanceTimersByTime(2000))
+    expect(screen.getByRole("status")).toHaveTextContent("Couldn't tailor · 1 resume needs a look")
+  })
+
+  it("a queue run that takes over from a job page's run still tells that job how it ended", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    const single: TailorRunState = { running: true, jobId: "5", company: "Acme", title: "Analyst", step: 4, rewrite: null, startedAt: "2026-12-20T20:00:00+00:00", startedTime: "1:00 PM" }
+    const r = renderWith(<p>New matches</p>, single, "/new")
+    await flush()
+    const took: TailorRunState = {
+      ...(running(1, "9") as Extract<TailorRunState, { running: true }>),
+      previous: { jobId: "5", company: "Acme", title: "Analyst", startedAt: "x", exitCode: 0, failure: null },
+    }
+    r.set(took)
+    await act(async () => vi.advanceTimersByTime(2000))
+    const toast = screen.getByRole("status")
+    expect(toast).toHaveTextContent("Tailored · Acme's resume is ready")
+    expect(within(toast).getByRole("link", { name: "Open job" })).toHaveAttribute("href", "/job/5#tailor")
+  })
+})
+
+describe("the hand-over from a job page's run", () => {
+  it("a poll that lands between the two runs still tells that job, once", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    const single: TailorRunState = { running: true, jobId: "5", company: "Acme", title: "Analyst", step: 4, rewrite: null, startedAt: "2026-12-20T20:00:00+00:00", startedTime: "1:00 PM" }
+    const r = renderWith(<p>New matches</p>, single, "/new")
+    await flush()
+    const previous = { jobId: "5", company: "Acme", title: "Analyst", startedAt: "2026-12-20T20:00:00+00:00", exitCode: 3, failure: null }
+    // The worker has the lock but hasn't started its run yet: no job, no batch.
+    r.set({ running: true, jobId: null, company: null, title: null, step: 0, rewrite: null, startedAt: "y", startedTime: "1:03 PM", previous })
+    await act(async () => vi.advanceTimersByTime(2000))
+    expect(screen.getByRole("status")).toHaveTextContent("Tailoring didn't finish · Acme")
+    const toasts = () => screen.getAllByRole("status").length
+    const before = toasts()
+    r.set({ ...(running(1, "9") as Extract<TailorRunState, { running: true }>), previous })
+    await act(async () => vi.advanceTimersByTime(2000))
+    expect(toasts()).toBe(before)
+    expect(screen.getByRole("status")).toHaveTextContent("Tailoring didn't finish · Acme")
+  })
+})
+
+describe("To apply: each job's resume", () => {
+  const saved = jobs.filter((j) => j.status === "saved")
+
+  it("a chip per card, the run going now first; a Resume button once there's a PDF", async () => {
+    expect(saved.length).toBeGreaterThanOrEqual(3)
+    const [a, b, c, d] = saved
+    const resumes: Record<string, ToApplyResume> = {
+      [a.id]: { status: "ready", pdfId: 41 },
+      [b.id]: { status: "waiting", pdfId: null },
+      [c.id]: { status: "failed", pdfId: null },
+    }
+    renderWith(<ToApply resumes={resumes} />, { ...(running(1, b.id) as Extract<TailorRunState, { running: true }>), batch: { id: 4, index: 1, total: 2, trigger: "save" } }, "/to-apply")
+    await flush()
+    // By the job's own link: two saved jobs can share a title.
+    const card = (j: Job) => within(document.querySelector(`a[href^="/job/${j.id}?"]`)!.closest("li")!)
+    expect(card(a).getByText("Ready")).toBeInTheDocument()
+    expect(card(a).getByText("Resume").closest("a")).toHaveAttribute("href", "/api/tailor/pdf/41")
+    expect(card(b).getByText("Tailoring…")).toBeInTheDocument() // the run is on it now
+    expect(card(c).getByText("Couldn't tailor")).toBeInTheDocument()
+    expect(card(c).queryByText("Resume")).toBeNull()
+    if (d) expect(card(d).getByText("No resume yet")).toBeInTheDocument()
+  })
+
+  it("no chip guesses while the resumes are still loading", async () => {
+    renderWith(<ToApply />, { running: false, last: null }, "/to-apply")
+    await flush()
+    expect(screen.queryByText("No resume yet")).toBeNull()
   })
 })

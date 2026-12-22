@@ -18,20 +18,29 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync 
 import path from "node:path"
 
 import { db, dbPath, localDay, localTime, utcNow } from "./db"
-import { isAlive, projectDir, readRunState, uvCommand } from "./run"
-import { readBatch, readBatchSettings } from "./tailor-batch"
-import { parseQuestions, MISSING_ORDER, type BatchProgress, type MissingStatus, type Tailored, type TailoredResume, type TailorFailure, type TailorPlan, type TailorRunState } from "./tailor-shared"
+import { isAlive, projectDir, uvCommand } from "./run"
+import { readBatch, readBatchSettings, readQueuedCount, readUntailoredCount } from "./tailor-batch"
+import { parseQuestions, MISSING_ORDER, type BatchProgress, type MissingStatus, type PreviousRun, type Tailored, type TailoredResume, type TailorFailure, type TailorPlan, type TailorRunState, type ToApplyResume } from "./tailor-shared"
 
 const SENT_STATUSES = ["applied", "interviewing", "offer"]
 
 export const tailorProgressFile = () => path.join(path.dirname(dbPath()), "tailor-progress.json")
 export const tailorLog = () => path.join(path.dirname(dbPath()), "logs", "last-tailor.log")
-/** "Tailor top matches now"'s output (the daily batch writes to daily.log with the 7:00 run). */
+/** "Tailor my To apply list now"'s output (the 7:00 run's goes to daily.log). */
 export const batchLog = () => path.join(path.dirname(dbPath()), "logs", "last-tailor-batch.log")
+/** The queue worker a save starts. Appended to, not overwritten: a start that finds a worker going exits at once and mustn't wipe its log. */
+export const queueLog = () => path.join(path.dirname(dbPath()), "logs", "tailor-queue.log")
 export const applicationsRoot = () => path.join(projectDir(), "applications")
 
 type Spawned = { pid: number; at: string; jobId: string | null; batch: boolean; exited: boolean; code: number | null; /** The progress file as it was at the spawn. */ fileStamp: string }
 const holder = globalThis as unknown as { __jobTrackerTailor?: Spawned }
+
+/** What a catch-up will take on: every queued job plus up to "How many" more (tailor/batch.py catch_up). */
+function catchUpSize(): number {
+  const untailored = readUntailoredCount()
+  const queued = readQueuedCount()
+  return Math.min(untailored, queued + Math.min(readBatchSettings().count, Math.max(0, untailored - queued)))
+}
 
 /** A live pid that is really a tailor process (after a reboot, a stale pid may be something else). */
 export function isTailor(pid: unknown): boolean {
@@ -98,7 +107,15 @@ function batchOf(raw: unknown): BatchProgress | null {
   const id = int(b?.id)
   const total = int(b?.total)
   if (!b || id === null || total === null) return null
-  return { id, index: Math.max(0, int(b.index) ?? 0), total: Math.max(0, total), trigger: b.trigger === "daily" ? "daily" : "manual" }
+  return { id, index: Math.max(0, int(b.index) ?? 0), total: Math.max(0, total), trigger: b.trigger === "daily" || b.trigger === "save" ? b.trigger : "manual" }
+}
+
+/** The progress file's "previous": the single job's run a queue run took over from (tailor/progress.py). */
+function previousOf(raw: unknown): PreviousRun | null {
+  const p = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null
+  if (!p) return null
+  const exitCode = int(p.exit_code)
+  return { jobId: idOf(p.job_id), company: str(p.company), title: str(p.title), startedAt: str(p.started_at), exitCode, failure: failureOf(p.error, exitCode) }
 }
 
 /** Where tailoring stands: a run going (with its step), or how the last one ended. */
@@ -122,6 +139,7 @@ export function readTailorState(): TailorRunState {
       startedAt: startedAt!,
       startedTime: timeOf(jobStartedAt) ?? "",
       ...(batch ? { batch } : {}),
+      ...(p.previous ? { previous: previousOf(p.previous) } : {}),
     }
   }
   const spawned = holder.__jobTrackerTailor
@@ -136,7 +154,7 @@ export function readTailorState(): TailorRunState {
       rewrite: null,
       startedAt: spawned.at,
       startedTime: timeOf(spawned.at) ?? "",
-      ...(spawned.batch ? { batch: { id: 0, index: 0, total: readBatchSettings().count, trigger: "manual" as const } } : {}),
+      ...(spawned.batch ? { batch: { id: 0, index: 0, total: catchUpSize(), trigger: "manual" as const } } : {}),
     }
   }
   // It ended before Python wrote its file (exit 2, or 5: another run held the lock). Only while
@@ -173,6 +191,7 @@ export function readTailorState(): TailorRunState {
       failure: batch ? null : failureOf(p.error, exitCode),
       ...(batch ? { batch: readBatch(batch.id, () => false) } : {}),
     },
+    ...(p.previous ? { previous: previousOf(p.previous) } : {}),
   }
 }
 
@@ -198,20 +217,51 @@ export function startTailor(jobId: string): Promise<StartTailorResult> {
 }
 
 /**
- * "Tailor top matches now": `python -m tailor --batch` in the background, with Settings' count.
- * Refused while a tailor run is going (busy), while a check or re-score is (the scores aren't final
- * until it ends), or with the count at 0.
+ * "Tailor my To apply list now": `python -m tailor --batch` in the background, which queues up to
+ * Settings' count of To apply jobs with no resume and works the queue. Refused while a tailor run
+ * is going (busy), or with the count at 0 and nothing queued.
  */
 export function startTailorBatch(): Promise<StartTailorResult> {
   if (starting) return starting.then((r) => (r.ok ? { ok: false, busy: true, state: readTailorState() } : r))
   starting = (async (): Promise<StartTailorResult> => {
-    if (readRunState().running) return { ok: false, busy: false, error: "a check or re-score is going; try again once it's done" }
-    if (readBatchSettings().count === 0) return { ok: false, busy: false, error: "the number to tailor is 0" }
+    if (readBatchSettings().count === 0 && readQueuedCount() === 0) return { ok: false, busy: false, error: "the number to tailor is 0" }
     return spawnTailor(null)
   })().finally(() => {
     starting = null
   })
   return starting
+}
+
+/**
+ * A save queued its job: start `python -m tailor --queue` in the background, and don't wait for it.
+ * Python keeps it to one worker (tailor-queue.lock): if one is going, or waiting for a job page's
+ * run to finish, this start exits at once and that worker takes the job. Never throws.
+ */
+export function kickTailorQueue(): void {
+  const project = projectDir()
+  const log = queueLog()
+  let out: number
+  try {
+    mkdirSync(/*turbopackIgnore: true*/ path.dirname(log), { recursive: true })
+    out = openSync(/*turbopackIgnore: true*/ log, "a")
+  } catch (e) {
+    console.error("[tailor] couldn't open the queue log:", (e as Error).message)
+    return
+  }
+  try {
+    const child = spawn(/*turbopackIgnore: true*/ uvCommand(), ["run", "--project", project, "python", "-m", "tailor", "--queue", "--db", dbPath()], {
+      cwd: project,
+      detached: true,
+      stdio: ["ignore", out, out],
+      env: process.env,
+    })
+    child.once("error", (e) => console.error("[tailor] the queue worker didn't start:", e.message))
+    child.unref()
+  } catch (e) {
+    console.error("[tailor] the queue worker didn't start:", (e as Error).message)
+  } finally {
+    closeSync(out)
+  }
 }
 
 async function spawnTailor(jobId: string | null): Promise<StartTailorResult> {
@@ -375,4 +425,34 @@ export function resumePdfPath(applicationId: number): string | null {
   } catch {
     return null
   }
+}
+
+/**
+ * Each To apply job's resume, for its card (keyed by job id): its newest resume (Ready or Needs
+ * answers, with the PDF to open), else waiting in the queue, else a run that couldn't tailor it.
+ * Jobs with none of those are left out ("none").
+ */
+export function readToApplyResumes(): Record<string, ToApplyResume> {
+  let rows: { id: number; app_id: number | null; needs: number | null; queued: number; failed: number }[]
+  try {
+    rows = db()
+      .prepare(
+        `SELECT j.id,
+                (SELECT a.id FROM applications a WHERE a.job_id = j.id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS app_id,
+                (SELECT a.needs_answers FROM applications a WHERE a.job_id = j.id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS needs,
+                EXISTS (SELECT 1 FROM tailor_queue q WHERE q.job_id = j.id) AS queued,
+                EXISTS (SELECT 1 FROM tailor_batch_jobs b WHERE b.job_id = j.id AND b.outcome = 'failed') AS failed
+         FROM jobs j WHERE j.status = 'saved'`,
+      )
+      .all() as typeof rows
+  } catch {
+    return {} // a database from before the queue
+  }
+  const out: Record<string, ToApplyResume> = {}
+  for (const r of rows) {
+    if (r.app_id !== null) out[String(r.id)] = { status: r.needs === 1 ? "needs_answers" : "ready", pdfId: resumePdfPath(r.app_id) ? r.app_id : null }
+    else if (r.queued) out[String(r.id)] = { status: "waiting", pdfId: null }
+    else if (r.failed) out[String(r.id)] = { status: "failed", pdfId: null }
+  }
+  return out
 }

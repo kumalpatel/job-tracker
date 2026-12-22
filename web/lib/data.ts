@@ -25,9 +25,9 @@ import { readEmailState, readHomeEmails, readJobEmails } from "./email"
 import type { EmailInfo, EmailItem, EmailState } from "./email-shared"
 import { readFollowups, readOutreach } from "./outreach"
 import type { Followup, Outreach } from "./outreach-shared"
-import { readTailored, readTailorState } from "./tailor"
-import { readBatch, readBatchFailure, readBatchSettings, readTailoredOrTried } from "./tailor-batch"
-import type { Tailored, TailorBatchInfo } from "./tailor-shared"
+import { readTailored, readTailorState, readToApplyResumes } from "./tailor"
+import { readBatch, readBatchFailure, readBatchSettings, readQueuedCount, readToday, readUntailoredCount } from "./tailor-batch"
+import type { BatchSummary, Tailored, TailorBatchInfo, ToApplyResume } from "./tailor-shared"
 import { clampAging, clampCutoff, isFamily, isJobId, isStatus } from "./lifecycle"
 import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Schedule, Settings, Source, SourceCheck, SourceInfo, SourceKey, Status, StatusEvent } from "./types"
 
@@ -100,17 +100,32 @@ export async function getSettings(): Promise<Settings> {
   return cachedSettings(dataVersion())
 }
 
+/** A batch the database calls running is live while a tailor run is going for it (or is just starting: the file names no job or batch for its first moment). */
+function liveBatch(): (id: number) => boolean {
+  const state = readTailorState()
+  return (id: number) => state.running && (state.batch ? state.batch.id === id : state.jobId === null)
+}
+
 /**
- * Overnight tailoring: its Settings, the latest batch and which jobs a batch passes over. Read per
- * request, like the tailor run itself (a batch writes outside the dashboard).
+ * Tailoring the To apply list, for Settings: its switch and count, the latest run and how many To
+ * apply jobs have no resume yet. Read per request, like the tailor run itself (it writes outside
+ * the dashboard).
  */
 export async function getTailorBatch(): Promise<TailorBatchInfo> {
   await connection()
-  const state = readTailorState()
-  // A batch the database calls running is live while a tailor run is going for it (or is just
-  // starting: the file names no job or batch for its first moment).
-  const live = (id: number) => state.running && (state.batch ? state.batch.id === id : state.jobId === null)
-  return { settings: readBatchSettings(), latest: readBatch(null, live), tried: readTailoredOrTried() }
+  return { settings: readBatchSettings(), latest: readBatch(null, liveBatch()), untailored: readUntailoredCount(), queued: readQueuedCount() }
+}
+
+/** Home's Tailored resumes: every run of the queue that started today, as one summary. */
+export async function getTodayTailoring(): Promise<BatchSummary | null> {
+  await connection()
+  return readToday(localDay(new Date()), liveBatch())
+}
+
+/** Each To apply job's resume, for its card (read per request: the queue changes outside the dashboard). */
+export async function getToApplyResumes(): Promise<Record<string, ToApplyResume>> {
+  await connection()
+  return readToApplyResumes()
 }
 
 /** Postings you opened, by job id: when, and the "Did you apply?" answer so far. */

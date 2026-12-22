@@ -1,12 +1,13 @@
 "use client"
 
 /**
- * Overnight tailoring on Home (DESIGN.md, Home: Tailored resumes): while a batch runs, "Tailoring 3
- * of 5 · <Role> at <Company>"; when it's done, "4 resumes ready, 1 needs a look" and a row per job,
- * each opening its job page's Tailored resume section. Shown on the day the batch ran; hidden when
- * there's no batch today (or it had nothing to tailor).
+ * Today's tailoring on Home (DESIGN.md, Home: Tailored resumes): the resumes made today for jobs
+ * you saved to To apply, from every run of the queue (each save, the morning catch-up, Tailor my
+ * To apply list now). While one runs, "Tailoring 3 of 5 · <Role> at <Company>"; otherwise "4
+ * resumes ready, 1 needs a look" and a row per job, each opening its job page's Tailored resume
+ * section. Hidden when nothing was tailored today.
  */
-import { AlertTriangle, Check, ChevronDown, LoaderCircle, MessageCircleQuestion } from "lucide-react"
+import { AlertTriangle, ChevronDown, LoaderCircle } from "lucide-react"
 import Link from "next/link"
 import { useState } from "react"
 
@@ -16,49 +17,50 @@ import { batchHeadline, batchStep, batchStopped, type BatchOutcome, type BatchSu
 import { cn } from "@/lib/utils"
 
 import { Block } from "./page-parts"
-import { chip, clickableRow, focusRing, press, stretchedLink } from "./styles"
+import { clickableRow, focusRing, press, stretchedLink } from "./styles"
+import { ResumeChip } from "./resume-status"
 import { useTailor } from "./tailor-provider"
 
 /** Rows shown before "Show N more" (calm home: a handful, then more on request). */
 const SHOWN = 5
 
-const OUTCOME: Record<Exclude<BatchOutcome, "skipped">, { label: string; icon: React.ElementType; className: string }> = {
-  ready: { label: "Ready", icon: Check, className: "bg-success/10 text-success" },
-  needs_answers: { label: "Needs answers", icon: MessageCircleQuestion, className: "bg-warning/10 text-warning" },
-  failed: { label: "Couldn't tailor", icon: AlertTriangle, className: "bg-warning/10 text-warning" },
-}
-
+/** The same chips as To apply's, so the two never drift apart. */
 export function OutcomeChip({ outcome }: { outcome: Exclude<BatchOutcome, "skipped"> }) {
-  const o = OUTCOME[outcome]
-  return (
-    <span className={cn(chip, "gap-1", o.className)}>
-      <o.icon className="size-3.5" aria-hidden />
-      {o.label}
-    </span>
-  )
+  return <ResumeChip status={outcome} />
 }
 
-/** "from the 7:00 AM check" / "started from Settings at 2:14 PM". */
+/** "after the morning check at 7:04 AM" / "started from Settings at 2:14 PM" / "after you saved a job at 2:14 PM". */
 export function batchWhen(b: Pick<BatchSummary, "trigger" | "startedTime">) {
-  return b.trigger === "daily" ? `after the morning check at ${b.startedTime}` : `started from Settings at ${b.startedTime}`
+  if (b.trigger === "daily") return `after the morning check at ${b.startedTime}`
+  if (b.trigger === "save") return `after you saved a job at ${b.startedTime}`
+  return `started from Settings at ${b.startedTime}`
 }
 
-export function TailoredBatch({ latest, today, dailyOn = true }: { latest: BatchSummary | null; today: string; /** Check every morning is on (where the rest get tailored). */ dailyOn?: boolean }) {
+/**
+ * Today's summary with a run that just ended merged in (the page hasn't reloaded yet): its jobs
+ * replace their earlier rows, and its state, stop reason and times are the news.
+ */
+function withEnded(today: BatchSummary | null, ended: BatchSummary | null | undefined, day: string): BatchSummary | null {
+  if (!ended || ended.startedOn !== day || (today && ended.id < today.id)) return today
+  const ids = new Set(ended.jobs.map((j) => j.jobId))
+  const jobs = [...(today?.jobs ?? []).filter((j) => !ids.has(j.jobId)), ...ended.jobs]
+  const count = (o: BatchOutcome) => jobs.filter((j) => j.outcome === o).length
+  return { ...ended, jobs, ready: count("ready"), needsLook: count("needs_answers") + count("failed"), skipped: count("skipped") }
+}
+
+export function TailoredBatch({ latest, today, dailyOn = true }: { /** Today's runs as one summary (lib/tailor-batch readToday). */ latest: BatchSummary | null; today: string; /** Check every morning is on (where the rest get tailored). */ dailyOn?: boolean }) {
   const { state } = useTailor()
   const [all, setAll] = useState(false)
   const live = state?.running && state.batch ? state.batch : null
-  // A batch that just ended: the provider read its summary as it ended, before this page reloaded.
+  // A run that just ended: the provider read its summary as it ended, before this page reloaded.
   const ended = state && !state.running ? state.last?.batch : null
-  const freshest = ended && (!latest || ended.id >= latest.id) ? ended : latest
-  const b = freshest && freshest.startedOn === today ? freshest : null
-  // The batch going now may be newer than the one the page was read with.
-  const current = live && b && live.id !== b.id ? null : b
-  if (!live && (!current || current.total === 0)) return null
+  const b = withEnded(latest && latest.startedOn === today ? latest : null, ended, today)
+  const rows = (b?.jobs ?? []).filter((j) => j.outcome !== "skipped")
+  const stopped = b && !live ? batchStopped(b) : null
+  if (!live && rows.length === 0 && !stopped) return null
 
-  const rows = (current?.jobs ?? []).filter((j) => j.outcome !== "skipped")
   const shown = all ? rows : rows.slice(0, SHOWN)
-  const stopped = current && !live ? batchStopped(current) : null
-  const skipped = current?.skipped ?? 0
+  const skipped = b?.skipped ?? 0
 
   const note = live ? (
     <span aria-live="polite" className="inline-flex items-center gap-2">
@@ -70,7 +72,7 @@ export function TailoredBatch({ latest, today, dailyOn = true }: { latest: Batch
     </span>
   ) : (
     <>
-      <span className="font-semibold text-foreground">{batchHeadline(current!)}</span> · {batchWhen(current!)}
+      <span className="font-semibold text-foreground">{batchHeadline(b!)}</span> · {rows.length ? `last one at ${b!.finishedTime ?? b!.startedTime}` : batchWhen(b!)}
     </>
   )
 
@@ -80,7 +82,7 @@ export function TailoredBatch({ latest, today, dailyOn = true }: { latest: Batch
         <p className="mx-5 mb-3 flex items-start gap-2 rounded-2xl bg-warning/10 p-3 text-sm md:mx-6">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
           <span>
-            <span className="font-bold text-warning">{stopped}</span> {dailyOn ? "The rest are tailored on the next morning check." : "The rest are tailored when you use Tailor top matches now."}
+            <span className="font-bold text-warning">{stopped}</span> {dailyOn ? "The rest wait in To apply for the next morning check, or the next job you save." : "The rest wait in To apply for the next job you save, or Tailor my To apply list now."}
           </span>
         </p>
       )}

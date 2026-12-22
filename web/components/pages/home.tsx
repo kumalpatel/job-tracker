@@ -2,8 +2,8 @@
 
 /**
  * The calm home. Four blocks, each a doorway to its own page: the lifecycle in numbers, best new
- * matches, to apply, and where applications stand. On a day overnight tailoring ran, a Tailored
- * resumes block sits under the numbers. The email watcher adds an interview flag above the numbers
+ * matches, to apply, and where applications stand. On a day resumes were tailored for jobs you
+ * saved, a Tailored resumes block sits under the numbers. The email watcher adds an interview flag above the numbers
  * and a From your email block under them, each only while it has something in it. Networking adds
  * Follow-ups due after From your email, on days a nudge, check-in or thank-you is due.
  */
@@ -24,14 +24,25 @@ import { freshPhrase } from "@/lib/lifecycle"
 import { applicationsHref, ROUTES } from "@/lib/routes"
 import type { EmailItem } from "@/lib/email-shared"
 import type { Followup } from "@/lib/outreach-shared"
-import type { BatchSummary } from "@/lib/tailor-shared"
+import type { BatchSummary, ToApplyResume } from "@/lib/tailor-shared"
 import { cn } from "@/lib/utils"
 
 const TOP_MATCHES = 5
 const TOP_TO_APPLY = 3
 const TOP_APPLICATIONS = 6
 
-export function Home({ batch = null, emails = [], followups = [] }: { batch?: BatchSummary | null; emails?: EmailItem[]; followups?: Followup[] }) {
+export function Home({
+  batch = null,
+  emails = [],
+  followups = [],
+  resumes,
+}: {
+  batch?: BatchSummary | null
+  emails?: EmailItem[]
+  followups?: Followup[]
+  /** Each To apply job's resume, by job id; undefined while it loads. */
+  resumes?: Record<string, ToApplyResume>
+}) {
   const L = useLifecycle()
   const { lists, counts } = L
   const nextCheck = useNextCheck()
@@ -93,7 +104,7 @@ export function Home({ batch = null, emails = [], followups = [] }: { batch?: Ba
           {lists.toApply.length ? (
             <ul className="flex flex-col divide-y border-t">
               {lists.toApply.slice(0, TOP_TO_APPLY).map((j) => (
-                <ToApplyRow key={j.id} job={j} from="to-apply" />
+                <ToApplyRow key={j.id} job={j} from="to-apply" resume={resumes?.[j.id]} known={!!resumes} />
               ))}
             </ul>
           ) : (
