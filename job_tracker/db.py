@@ -545,6 +545,35 @@ CREATE TABLE followups (
 """
 
 
+_SCHEMA_V12 = """
+-- Tailoring the To apply list (TAILORING_SPEC.md §5, Kumal, Dec 2026): saving a job to To apply
+-- queues it, and `python -m tailor --queue` works through the queue one job at a time, oldest
+-- first. The 7:00 run and "Tailor my To apply list now" add To apply jobs that still have no resume.
+-- A row leaves the queue when its job is tailored, fails, or leaves To apply (Skip, Close, Undo,
+-- Applied). The job being tailored stays queued until it ends, so a crash leaves it waiting.
+CREATE TABLE tailor_queue (
+    job_id     INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    queued_at  TEXT NOT NULL
+);
+
+-- tailor_batches.trigger gains 'save': a run of the queue a save started. SQLite can't change a
+-- CHECK in place, so the table is rebuilt (foreign keys off, so tailor_batch_jobs keeps its rows).
+CREATE TABLE tailor_batches_v12 (
+    id           INTEGER PRIMARY KEY,
+    trigger      TEXT NOT NULL CHECK (trigger IN ('daily', 'manual', 'save')),
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    state        TEXT NOT NULL CHECK (state IN ('running', 'done', 'stopped', 'failed')),
+    total        INTEGER NOT NULL DEFAULT 0,
+    stop_reason  TEXT
+);
+INSERT INTO tailor_batches_v12 (id, trigger, started_at, finished_at, state, total, stop_reason)
+    SELECT id, trigger, started_at, finished_at, state, total, stop_reason FROM tailor_batches;
+DROP TABLE tailor_batches;
+ALTER TABLE tailor_batches_v12 RENAME TO tailor_batches;
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -564,6 +593,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V9),
     Migration(_SCHEMA_V10),
     Migration(_SCHEMA_V11),
+    Migration(_SCHEMA_V12, foreign_keys_off=True),
 )
 
 
@@ -612,7 +642,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             )
 
 
-_COUNTED_TABLES = ("jobs", "status_history", "companies", "runs", "run_sources")
+_COUNTED_TABLES = ("jobs", "status_history", "companies", "runs", "run_sources", "tailor_batches", "tailor_batch_jobs")
 
 
 def _row_counts(conn: sqlite3.Connection) -> dict[str, int]:

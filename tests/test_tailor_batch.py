@@ -1,7 +1,8 @@
-"""Overnight tailoring (tailor/batch.py): which jobs it picks, going on past a job's failure,
-stopping when Claude fails, its records, the progress file, Settings, and the daily run's hook.
+"""Tailoring the To apply list (tailor/batch.py): which jobs the queue takes and in what order, the
+morning catch-up, going on past a job's failure, stopping when Claude fails, one worker at a time,
+its records, the progress file, Settings, and the daily run's hook.
 
-The tailor step itself is faked: these tests are about the batch, not the resume."""
+The tailor step itself is faked: these tests are about the queue, not the resume."""
 
 from __future__ import annotations
 
@@ -9,7 +10,8 @@ import fcntl
 import json
 import logging
 import os
-from datetime import date
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,9 +22,11 @@ from job_tracker import db, runlock, schedule
 from tailor import batch, build, cli, pipeline, progress
 from tailor.claude import ClaudeUnavailable, TailorError, plain_reason
 
-TODAY = date(2026, 12, 20)
-NOW = "2026-12-20T14:00:00+00:00"  # 7:00 AM in Phoenix
-DAYS_AGO = {0: NOW, 1: "2026-12-19T14:00:00+00:00", 2: "2026-12-18T14:00:00+00:00", 3: "2026-12-17T14:00:00+00:00"}
+NOW = "2026-12-20T14:00:00+00:00"
+
+
+def at(minutes: int) -> str:
+    return f"2026-12-20T{12 + minutes // 60:02d}:{minutes % 60:02d}:00+00:00"
 
 
 @pytest.fixture
@@ -37,20 +41,22 @@ def conn(dbfile):
     c.close()
 
 
-def add_job(conn, job_id: int, score: int | None, *, status="new", age=0, family="software", **cols) -> int:
+def add_job(conn, job_id: int, *, status="saved", saved=0, queue: int | None = None, **cols) -> int:
+    """A job (in To apply by default, saved `saved` minutes after noon UTC), queued at minute `queue`."""
     fields = {
         "id": job_id, "source": "greenhouse", "external_id": f"x{job_id}", "company": f"Co {job_id}",
-        "title": f"Engineer {job_id}", "first_seen_at": DAYS_AGO[age], "last_seen_at": NOW,
-        "status": status, "status_changed_at": NOW, "role_family": family, "description": "Python " * 60,
+        "title": f"Engineer {job_id}", "first_seen_at": at(0), "last_seen_at": NOW,
+        "status": status, "status_changed_at": at(saved), "role_family": "software", "description": "Python " * 60,
         **cols,
     }  # fmt: skip
     names = ", ".join(fields)
     conn.execute(f"INSERT INTO jobs ({names}) VALUES ({', '.join('?' for _ in fields)})", list(fields.values()))
-    conn.execute("INSERT INTO status_history (job_id, status, changed_at) VALUES (?, ?, ?)", (job_id, "new", DAYS_AGO[age]))
+    conn.execute("INSERT INTO status_history (job_id, status, changed_at) VALUES (?, 'new', ?)", (job_id, at(0)))
     if status != "new":
-        conn.execute("INSERT INTO status_history (job_id, status, changed_at) VALUES (?, ?, ?)", (job_id, status, NOW))
-    if score is not None:
-        conn.execute("INSERT INTO job_scores (job_id, score, scored_at) VALUES (?, ?, ?)", (job_id, score, NOW))
+        conn.execute("INSERT INTO status_history (job_id, status, changed_at) VALUES (?, ?, ?)", (job_id, status, at(saved)))
+    conn.execute("INSERT INTO job_scores (job_id, score, scored_at) VALUES (?, 80, ?)", (job_id, NOW))
+    if queue is not None:
+        conn.execute("INSERT INTO tailor_queue (job_id, queued_at) VALUES (?, ?)", (job_id, at(queue)))
     conn.commit()
     return job_id
 
@@ -63,84 +69,61 @@ def set_setting(conn, key: str, value) -> None:
     conn.commit()
 
 
-def ids(conn, count=15):
-    return [c.job_id for c in batch.candidates(conn, count, today=TODAY)]
+def queue_ids(conn):
+    return [c.job_id for c in batch.queued(conn)]
+
+
+def in_queue(conn):
+    return [r[0] for r in conn.execute("SELECT job_id FROM tailor_queue ORDER BY job_id")]
+
+
+def fail(conn, job_id: int, kind: str) -> None:
+    conn.execute("INSERT OR IGNORE INTO tailor_batches (id, trigger, started_at, state, total) VALUES (1, 'daily', ?, 'done', 1)", (NOW,))
+    conn.execute(
+        "INSERT INTO tailor_batch_jobs (batch_id, job_id, position, outcome, error, finished_at) VALUES (1, ?, ?, 'failed', ?, ?)",
+        (job_id, job_id, json.dumps({"kind": kind, "message": "m"}), NOW),
+    )
+    conn.commit()
 
 
 # ---------------- which jobs ----------------
 
 
-def test_picks_new_matches_best_first_then_newest_id(conn):
-    add_job(conn, 1, 70)
-    add_job(conn, 2, 90)
-    add_job(conn, 3, 70)
-    add_job(conn, 4, 80)
-    assert ids(conn) == [2, 4, 3, 1]
-    assert ids(conn, 2) == [2, 4]
-    assert ids(conn, 0) == []
-
-
-def test_only_whats_in_new_matches(conn):
-    add_job(conn, 1, 90)  # in
-    add_job(conn, 2, 90, status="saved")
-    add_job(conn, 3, 90, status="skipped")
-    add_job(conn, 4, 59)  # below the default cutoff of 60
-    add_job(conn, 5, 90, age=3)  # Older (the default "older after" is 3 days)
-    add_job(conn, 6, 90, excluded_reason="not remote")
-    add_job(conn, 7, 90, duplicate_of=1)
-    add_job(conn, 8, 90, listing_closed_at=NOW)
-    add_job(conn, 9, 90, move_for="Boston, MA")  # Worth moving for, not New matches
-    add_job(conn, 10, None)  # not scored
-    add_job(conn, 11, 90, age=2)  # in: found 2 days ago
-    add_job(conn, 12, 60)  # in: at the cutoff
-    assert ids(conn) == [11, 1, 12]
-
-
-def test_cutoff_and_aging_follow_settings(conn):
-    add_job(conn, 1, 75, age=2)
-    add_job(conn, 2, 65)
-    set_setting(conn, "cutoff", 70)
-    assert ids(conn) == [1]
-    set_setting(conn, "aging", {"olderAfterDays": 2, "hideAfterDays": 14})
-    assert ids(conn) == []
-    set_setting(conn, "cutoff", "oops")  # unreadable: the default 60
-    assert ids(conn) == [2]
-
-
-def test_never_tailored_and_never_failed_in_a_batch(conn):
-    add_job(conn, 1, 90)
-    add_job(conn, 2, 80)
-    add_job(conn, 3, 70)
-    conn.execute("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (1, 'applications/a', ?, ?)", (NOW, NOW))
-    conn.execute("INSERT INTO tailor_batches (id, trigger, started_at, state, total) VALUES (1, 'daily', ?, 'done', 2)", (NOW,))
-    add_job(conn, 4, 60)
-    fail = "INSERT INTO tailor_batch_jobs (batch_id, job_id, position, outcome, error, finished_at) VALUES (1, ?, ?, ?, ?, ?)"
-    conn.execute(fail, (2, 1, "failed", json.dumps({"kind": "fact_check", "message": "m"}), NOW))
-    conn.execute(fail, (3, 2, "skipped", None, NOW))
-    conn.execute(fail, (4, 3, "failed", json.dumps({"kind": "error", "message": "the resume build didn't run"}), NOW))
+def test_the_queue_is_oldest_first_and_only_to_apply_jobs_that_can_be_tailored(conn):
+    add_job(conn, 1, queue=5)
+    add_job(conn, 2, queue=1)
+    add_job(conn, 3, queue=3)
+    add_job(conn, 4, status="new", queue=0)  # not in To apply
+    add_job(conn, 5, status="skipped", queue=0)  # never tailor a skipped job
+    add_job(conn, 6, status="applied", queue=0)
+    add_job(conn, 7, listing_closed_at=NOW, queue=0)  # the run found the listing closed
+    add_job(conn, 8, queue=0)  # tailored already
+    conn.execute("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (8, 'applications/a', ?, ?)", (NOW, NOW))
+    add_job(conn, 9, queue=0)
+    add_job(conn, 10, queue=0)
+    add_job(conn, 11, queue=0)
     conn.commit()
-    # Skipped (you acted first) and plain errors (maybe not the job's fault) aren't held against a job.
-    assert ids(conn) == [3, 4]
+    fail(conn, 9, "fact_check")  # never retried
+    fail(conn, 10, "too_long")  # never retried
+    fail(conn, 11, "error")  # retried
+    assert queue_ids(conn) == [11, 2, 3, 1]
+    batch.drop_stale(conn)
+    assert in_queue(conn) == [1, 2, 3, 11]
 
 
-def test_reposts_only_when_the_earlier_one_was_dismissed(conn):
-    add_job(conn, 1, 50, status="applied")
-    add_job(conn, 2, 50, status="saved")
-    add_job(conn, 3, 50, status="skipped")
-    add_job(conn, 4, 50)  # moved back to New: the dashboard hides its repost
-    add_job(conn, 11, 90, repost_of=1)
-    add_job(conn, 12, 90, repost_of=2)
-    add_job(conn, 13, 90, repost_of=3)
-    add_job(conn, 14, 90, repost_of=4)
-    assert ids(conn) == [13]
-
-
-def test_the_day_is_phoenix_not_utc(conn, monkeypatch):
-    # 11:30 PM on Dec 17 in Phoenix is Dec 18 in UTC: 3 days before Dec 20 in Phoenix, so Older.
-    add_job(conn, 1, 90, first_seen_at="2026-12-18T06:30:00+00:00")
-    assert ids(conn) == []
-    monkeypatch.setenv("JOB_TRACKER_TZ", "UTC")
-    assert ids(conn) == [1]
+def test_a_catch_up_queues_to_apply_jobs_with_no_resume_oldest_saved_first(conn):
+    add_job(conn, 1, saved=30)
+    add_job(conn, 2, saved=10)
+    add_job(conn, 3, saved=20)
+    add_job(conn, 4, saved=0, queue=40)  # already queued: not added again, not counted
+    add_job(conn, 5, saved=5, status="skipped")
+    add_job(conn, 6, saved=1)
+    fail(conn, 6, "fact_check")
+    assert batch.catch_up(conn, 2) == [2, 3]
+    assert batch.catch_up(conn, 0) == []
+    assert batch.catch_up(conn, 15) == [1]
+    # Already waiting goes first; jobs a catch-up queued go oldest saved first.
+    assert queue_ids(conn) == [4, 2, 3, 1]
 
 
 def test_settings_default_on_and_5_and_are_clamped(conn):
@@ -153,7 +136,21 @@ def test_settings_default_on_and_5_and_are_clamped(conn):
     assert batch.load_settings(conn) == batch.Settings()
 
 
-# ---------------- running a batch ----------------
+def test_the_migration_keeps_earlier_batches_and_allows_save(conn):
+    conn.execute("INSERT INTO tailor_batches (trigger, started_at, state) VALUES ('save', ?, 'done')", (NOW,))
+    conn.commit()
+    with pytest.raises(Exception):
+        conn.execute("INSERT INTO tailor_batches (trigger, started_at, state) VALUES ('hourly', ?, 'done')", (NOW,))
+    # tailor_batch_jobs still points at tailor_batches (a rebuild could have left it pointing nowhere).
+    add_job(conn, 1)
+    bid = conn.execute("SELECT id FROM tailor_batches").fetchone()[0]
+    conn.execute("INSERT INTO tailor_batch_jobs (batch_id, job_id, position, outcome, finished_at) VALUES (?, 1, 1, 'ready', ?)", (bid, NOW))
+    conn.execute("DELETE FROM tailor_batches")
+    assert conn.execute("SELECT COUNT(*) FROM tailor_batch_jobs").fetchone()[0] == 0
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+# ---------------- working the queue ----------------
 
 
 class FakeTailor:
@@ -181,199 +178,228 @@ class FakeTailor:
         return SimpleNamespace(folder=folder, questions=questions)
 
 
-def run_batch(dbfile, conn, tmp_path, fake, *, count=15, trigger="daily", lines=None):
+def run_queue(dbfile, conn, tmp_path, fake, *, trigger="save", count=5, lines=None, load_library=lambda: None, check_tools=lambda: None, sleep=None):
     return batch.run(
-        dbfile, conn, trigger=trigger, count=count, runner=None, builder=None, load_library=lambda: None,
+        dbfile, conn, trigger=trigger, count=count, runner=None, builder=None, load_library=load_library,
         applications_root=tmp_path / "applications", say=(lines.append if lines is not None else lambda _m: None),
-        tailor=fake, today=TODAY, check_tools=lambda: None,
+        tailor=fake, check_tools=check_tools, sleep=sleep or (lambda s: pytest.fail(f"slept {s}s for a job queued long ago")),
     )  # fmt: skip
 
 
 def outcomes(conn):
-    return [tuple(r) for r in conn.execute("SELECT job_id, position, outcome FROM tailor_batch_jobs ORDER BY position")]
+    return [tuple(r) for r in conn.execute("SELECT job_id, position, outcome FROM tailor_batch_jobs ORDER BY batch_id, position")]
 
 
-def test_a_failing_job_is_recorded_and_the_batch_goes_on(dbfile, conn, tmp_path):
-    for i, s in enumerate([95, 90, 85, 80], start=1):
-        add_job(conn, i, s)
+def test_a_failing_job_is_recorded_and_the_queue_goes_on(dbfile, conn, tmp_path):
+    for i in range(1, 5):
+        add_job(conn, i, queue=i)
     fake = FakeTailor(tmp_path, {
         2: pipeline.FactCheckFailed("still not backed", [], failures=[{"claim_id": "summary", "text": "Led 12", "problem": "No"}], questions=["Did you lead?"]),
         3: build.StillTooLong("over one page", ["job/bullet"]),
         4: "questions",
     })  # fmt: skip
-    scores_before = conn.execute("SELECT job_id, score FROM job_scores ORDER BY job_id").fetchall()
-    assert run_batch(dbfile, conn, tmp_path, fake) == 0
+    assert run_queue(dbfile, conn, tmp_path, fake) == 0
     assert fake.calls == [1, 2, 3, 4]
     assert outcomes(conn) == [(1, 1, "ready"), (2, 2, "failed"), (3, 3, "failed"), (4, 4, "needs_answers")]
     errors = [json.loads(r[0]) for r in conn.execute("SELECT error FROM tailor_batch_jobs WHERE outcome = 'failed' ORDER BY position")]
     assert errors[0]["kind"] == "fact_check" and errors[0]["failures"][0]["text"] == "Led 12" and errors[0]["questions"] == ["Did you lead?"]
     assert errors[1] == {"kind": "too_long", "message": "over one page", "dropped": ["job/bullet"]}
     b = conn.execute("SELECT trigger, state, total, stop_reason, finished_at FROM tailor_batches").fetchone()
-    assert (b["trigger"], b["state"], b["total"], b["stop_reason"]) == ("daily", "done", 4, None) and b["finished_at"]
-    # It never changes a score or a status.
-    assert conn.execute("SELECT job_id, score FROM job_scores ORDER BY job_id").fetchall() == scores_before
-    assert {r[0] for r in conn.execute("SELECT status FROM jobs")} == {"new"}
+    assert (b["trigger"], b["state"], b["total"], b["stop_reason"]) == ("save", "done", 4, None) and b["finished_at"]
+    assert in_queue(conn) == []
+    # It never changes a status.
+    assert {r[0] for r in conn.execute("SELECT status FROM jobs")} == {"saved"}
 
 
 def test_an_unexpected_error_is_one_jobs_failure_too(dbfile, conn, tmp_path):
-    add_job(conn, 1, 90)
-    add_job(conn, 2, 80)
+    add_job(conn, 1, queue=1)
+    add_job(conn, 2, queue=2)
     fake = FakeTailor(tmp_path, {1: KeyError("boom")})
-    assert run_batch(dbfile, conn, tmp_path, fake) == 0
+    assert run_queue(dbfile, conn, tmp_path, fake) == 0
     assert outcomes(conn) == [(1, 1, "failed"), (2, 2, "ready")]
 
 
-def test_claude_failing_stops_the_batch_and_says_why(dbfile, conn, tmp_path):
-    for i, s in enumerate([95, 90, 85], start=1):
-        add_job(conn, i, s)
+def test_claude_failing_stops_and_leaves_the_rest_queued(dbfile, conn, tmp_path):
+    for i in range(1, 4):
+        add_job(conn, i, queue=i)
     fake = FakeTailor(tmp_path, {2: ClaudeUnavailable("resume: claude exited 1: Claude AI usage limit reached|1766300000")})
     lines: list[str] = []
-    assert run_batch(dbfile, conn, tmp_path, fake, lines=lines) == batch.STOPPED
+    assert run_queue(dbfile, conn, tmp_path, fake, lines=lines) == batch.STOPPED
     assert fake.calls == [1, 2]
     assert outcomes(conn) == [(1, 1, "ready")]  # job 2 isn't held against it
-    b = conn.execute("SELECT state, stop_reason FROM tailor_batches").fetchone()
-    assert tuple(b) == ("stopped", "Claude's usage limit was reached")
+    b = conn.execute("SELECT state, stop_reason, total FROM tailor_batches").fetchone()
+    assert tuple(b) == ("stopped", "Claude's usage limit was reached", 3)  # 1 done, 2 still waiting
     assert any("stopped" in l for l in lines)
-    assert ids(conn) == [2, 3]  # the next batch picks them up again
+    assert in_queue(conn) == [2, 3]  # the next save or morning picks them up again
 
 
-def test_a_job_you_act_on_meanwhile_is_skipped(dbfile, conn, tmp_path):
-    add_job(conn, 1, 95)
-    add_job(conn, 2, 90)
+def test_a_job_you_skip_or_undo_meanwhile_is_never_tailored(dbfile, conn, tmp_path):
+    add_job(conn, 1, queue=1)
+    add_job(conn, 2, queue=2)
+    add_job(conn, 3, queue=3)
 
-    def skip_job_2(job_id):
+    def act(job_id):
         if job_id == 1:
             conn.execute("UPDATE jobs SET status = 'skipped' WHERE id = 2")
+            conn.execute("UPDATE jobs SET status = 'new' WHERE id = 3")  # Undo of the save
             conn.commit()
 
-    fake = FakeTailor(tmp_path, {}, on_call=skip_job_2)
-    assert run_batch(dbfile, conn, tmp_path, fake) == 0
+    fake = FakeTailor(tmp_path, {}, on_call=act)
+    assert run_queue(dbfile, conn, tmp_path, fake) == 0
     assert fake.calls == [1]
-    assert outcomes(conn) == [(1, 1, "ready"), (2, 2, "skipped")]
+    assert outcomes(conn) == [(1, 1, "ready")]
+    assert in_queue(conn) == []
+    assert conn.execute("SELECT total FROM tailor_batches").fetchone()[0] == 1
 
 
-def test_nothing_to_tailor_is_a_done_batch_of_0(dbfile, conn, tmp_path):
-    assert run_batch(dbfile, conn, tmp_path, FakeTailor(tmp_path, {})) == 0
-    assert tuple(conn.execute("SELECT state, total FROM tailor_batches").fetchone()) == ("done", 0)
+def test_a_job_saved_while_it_runs_joins_the_same_run(dbfile, conn, tmp_path):
+    add_job(conn, 1, queue=1)
+    add_job(conn, 2, status="new")
+    seen = []
+
+    def save_2(job_id):
+        seen.append(progress.read(progress.progress_path(dbfile))["batch"]["total"])
+        if job_id == 1:
+            conn.execute("UPDATE jobs SET status = 'saved' WHERE id = 2")
+            conn.execute("INSERT INTO tailor_queue (job_id, queued_at) VALUES (2, ?)", (NOW,))
+            conn.commit()
+
+    fake = FakeTailor(tmp_path, {}, on_call=save_2)
+    assert run_queue(dbfile, conn, tmp_path, fake) == 0
+    assert fake.calls == [1, 2] and seen == [1, 2]
+    assert outcomes(conn) == [(1, 1, "ready"), (2, 2, "ready")]
+    assert conn.execute("SELECT total FROM tailor_batches").fetchone()[0] == 2
 
 
-def test_a_library_that_wont_load_fails_the_batch(dbfile, conn, tmp_path):
-    add_job(conn, 1, 90)
+def test_a_save_with_nothing_queued_records_nothing(dbfile, conn, tmp_path):
+    assert run_queue(dbfile, conn, tmp_path, FakeTailor(tmp_path, {})) == 0
+    assert conn.execute("SELECT COUNT(*) FROM tailor_batches").fetchone()[0] == 0
+
+
+def test_a_morning_with_nothing_to_tailor_is_a_done_batch_of_0(dbfile, conn, tmp_path):
+    assert run_queue(dbfile, conn, tmp_path, FakeTailor(tmp_path, {}), trigger="daily") == 0
+    assert tuple(conn.execute("SELECT trigger, state, total FROM tailor_batches").fetchone()) == ("daily", "done", 0)
+
+
+def test_the_morning_catches_up_then_works_the_queue(dbfile, conn, tmp_path):
+    add_job(conn, 1, saved=50, queue=0)  # still queued from yesterday's stop
+    add_job(conn, 2, saved=10)
+    add_job(conn, 3, saved=20)
+    add_job(conn, 4, saved=30)
+    fake = FakeTailor(tmp_path, {})
+    assert run_queue(dbfile, conn, tmp_path, fake, trigger="daily", count=2) == 0
+    assert fake.calls == [1, 2, 3]  # count limits what it adds, not what was already waiting
+    assert conn.execute("SELECT trigger FROM tailor_batches").fetchone()[0] == "daily"
+
+
+def test_a_library_that_wont_load_fails_the_run(dbfile, conn, tmp_path):
+    add_job(conn, 1, queue=1)
 
     def bad():
         raise TailorError("missing library file: /x/experience.yaml")
 
-    code = batch.run(dbfile, conn, trigger="manual", count=5, runner=None, builder=None, load_library=bad,
-                     applications_root=tmp_path, say=lambda _m: None, tailor=FakeTailor(tmp_path, {}), today=TODAY,
-                     check_tools=lambda: None)
-    assert code == 1
+    assert run_queue(dbfile, conn, tmp_path, FakeTailor(tmp_path, {}), load_library=bad, trigger="manual") == 1
     assert tuple(conn.execute("SELECT state, stop_reason FROM tailor_batches").fetchone()) == (
         "failed", "the library couldn't be read: missing library file: /x/experience.yaml")
-
-
-def test_any_library_error_still_closes_the_batch(dbfile, conn, tmp_path):
-    add_job(conn, 1, 90)
-
-    def broken():
-        raise KeyError("experience")
-
-    code = batch.run(dbfile, conn, trigger="manual", count=5, runner=None, builder=None, load_library=broken,
-                     applications_root=tmp_path, say=lambda _m: None, tailor=FakeTailor(tmp_path, {}), today=TODAY,
-                     check_tools=lambda: None)
-    assert code == 1
-    assert conn.execute("SELECT state FROM tailor_batches").fetchone()[0] == "failed"
+    assert in_queue(conn) == [1]
 
 
 def test_missing_tools_stop_before_the_first_job(dbfile, conn, tmp_path):
-    add_job(conn, 1, 90)
+    add_job(conn, 1, queue=1)
     fake = FakeTailor(tmp_path, {})
-    code = batch.run(dbfile, conn, trigger="daily", count=5, runner=None, builder=None, load_library=lambda: None,
-                     applications_root=tmp_path, say=lambda _m: None, tailor=fake, today=TODAY,
-                     check_tools=lambda: "xelatex isn't installed (or isn't on the daily check's PATH), so no resume can be built")
+    code = run_queue(dbfile, conn, tmp_path, fake, check_tools=lambda: "xelatex isn't installed (or isn't on the daily check's PATH), so no resume can be built")
     assert code == batch.STOPPED and fake.calls == []
-    assert tuple(conn.execute("SELECT state, stop_reason FROM tailor_batches").fetchone())[0] == "stopped"
-    assert outcomes(conn) == []
+    assert conn.execute("SELECT state FROM tailor_batches").fetchone()[0] == "stopped"
+    assert outcomes(conn) == [] and in_queue(conn) == [1]
 
 
-def test_two_plain_errors_in_a_row_stop_the_batch_but_job_failures_dont(dbfile, conn, tmp_path):
-    for i, s in enumerate([95, 90, 85, 80, 75], start=1):
-        add_job(conn, i, s)
+def test_two_plain_errors_in_a_row_stop_the_run_but_job_failures_dont(dbfile, conn, tmp_path):
+    for i in range(1, 6):
+        add_job(conn, i, queue=i)
     fake = FakeTailor(tmp_path, {
         1: TailorError("couldn't build: uv didn't run"),
         2: build.StillTooLong("over one page", []),  # the job's own: resets the count
         3: TailorError("couldn't build: uv didn't run"),
         4: TailorError("couldn't build: uv didn't run"),
     })  # fmt: skip
-    assert run_batch(dbfile, conn, tmp_path, fake) == batch.STOPPED
+    assert run_queue(dbfile, conn, tmp_path, fake) == batch.STOPPED
     assert fake.calls == [1, 2, 3, 4]
     reason = conn.execute("SELECT stop_reason FROM tailor_batches").fetchone()[0]
     assert reason.startswith("2 jobs in a row couldn't be tailored") and "uv didn't run" in reason
-    assert ids(conn) == [1, 3, 4, 5]  # only the one-page failure is left out of later batches
+    assert in_queue(conn) == [5]
+    # The morning tries the plain errors again, never the one-page failure.
+    assert sorted(batch.catch_up(conn, 15)) == [1, 3, 4]
 
 
 def test_a_stop_mid_job_leaves_no_job_in_the_progress_file(dbfile, conn, tmp_path):
-    add_job(conn, 1, 90)
+    add_job(conn, 1, queue=1)
     with pytest.raises(SystemExit):
-        run_batch(dbfile, conn, tmp_path, FakeTailor(tmp_path, {1: SystemExit(143)}))
+        run_queue(dbfile, conn, tmp_path, FakeTailor(tmp_path, {1: SystemExit(143)}))
     end = progress.read(progress.progress_path(dbfile))
     assert (end["state"], end["exit_code"], end["job_id"]) == ("finished", 143, None)
     assert tuple(conn.execute("SELECT state, stop_reason FROM tailor_batches").fetchone()) == ("failed", "it was stopped before it finished")
+    assert in_queue(conn) == [1]  # a crash leaves it waiting
 
 
-def test_progress_file_follows_the_batch_and_ends_without_a_job(dbfile, conn, tmp_path):
-    add_job(conn, 1, 95)
-    add_job(conn, 2, 90)
+def test_progress_file_follows_the_queue_and_ends_without_a_job(dbfile, conn, tmp_path):
+    add_job(conn, 1, queue=1)
+    add_job(conn, 2, queue=2)
     seen = []
 
     def look(job_id):
         seen.append(progress.read(progress.progress_path(dbfile)))
 
-    assert run_batch(dbfile, conn, tmp_path, FakeTailor(tmp_path, {}, on_call=look), count=2) == 0
+    assert run_queue(dbfile, conn, tmp_path, FakeTailor(tmp_path, {}, on_call=look)) == 0
     assert [(s["state"], s["job_id"], s["batch"]["index"], s["batch"]["total"]) for s in seen] == [("running", 1, 1, 2), ("running", 2, 2, 2)]
     end = progress.read(progress.progress_path(dbfile))
     assert (end["state"], end["exit_code"], end["job_id"], end["company"]) == ("finished", 0, None, None)
-    assert end["batch"]["id"] == 1 and end["batch"]["trigger"] == "daily"
+    assert end["batch"]["id"] == 1 and end["batch"]["trigger"] == "save"
 
 
-def test_another_tailor_run_means_no_batch(dbfile, conn, tmp_path):
-    add_job(conn, 1, 90)
-    fd = os.open(progress.lock_path(dbfile), os.O_RDWR | os.O_CREAT)
+def test_one_worker_at_a_time_a_second_leaves_its_jobs_to_the_first(dbfile, conn, tmp_path):
+    add_job(conn, 1, saved=1)
+    fd = os.open(batch.queue_lock_path(dbfile), os.O_RDWR | os.O_CREAT)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        assert run_batch(dbfile, conn, tmp_path, FakeTailor(tmp_path, {})) == 5
+        fake = FakeTailor(tmp_path, {})
+        assert run_queue(dbfile, conn, tmp_path, fake, trigger="manual") == 0
+        assert fake.calls == []
     finally:
         os.close(fd)
+    assert in_queue(conn) == [1]  # queued for the worker that's going
     assert conn.execute("SELECT COUNT(*) FROM tailor_batches").fetchone()[0] == 0
 
 
-def test_tailor_now_waits_for_a_check_but_the_daily_one_doesnt_ask(dbfile, conn, tmp_path):
-    add_job(conn, 1, 90)
-    assert runlock.running(dbfile) is False
-    with runlock.hold(dbfile, "collect") as p:
-        assert runlock.running(dbfile) is True
-        assert run_batch(dbfile, conn, tmp_path, FakeTailor(tmp_path, {}), trigger="manual") == batch.SCORING
-        p.finish(0)
-    assert conn.execute("SELECT COUNT(*) FROM tailor_batches").fetchone()[0] == 0
-    assert runlock.running(dbfile) is False
+def test_it_waits_its_turn_behind_another_tailor_run(dbfile, conn, tmp_path):
+    add_job(conn, 1, queue=1)
+    fd = os.open(progress.lock_path(dbfile), os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    threading.Timer(0.3, lambda: os.close(fd)).start()
+    started = time.monotonic()
+    fake = FakeTailor(tmp_path, {})
+    assert run_queue(dbfile, conn, tmp_path, fake) == 0
+    assert time.monotonic() - started >= 0.25 and fake.calls == [1]
 
 
-def test_a_job_rescored_below_the_cutoff_mid_batch_is_skipped(dbfile, conn, tmp_path):
-    add_job(conn, 1, 95)
-    add_job(conn, 2, 90)
+def test_a_job_queued_as_the_worker_lets_go_isnt_left_waiting(dbfile, conn, tmp_path, monkeypatch):
+    add_job(conn, 1, queue=1)
+    add_job(conn, 2, status="new")
+    real = batch._work
+    rounds = []
 
-    def rescore(job_id):
-        if job_id == 1:
-            conn.execute("UPDATE job_scores SET score = 40 WHERE job_id = 2")
+    def work(*a, **kw):
+        code = real(*a, **kw)
+        rounds.append(code)
+        if len(rounds) == 1:  # saved after the queue looked empty, before the lock was let go
+            conn.execute("UPDATE jobs SET status = 'saved' WHERE id = 2")
+            conn.execute("INSERT INTO tailor_queue (job_id, queued_at) VALUES (2, ?)", (NOW,))
             conn.commit()
+        return code
 
-    fake = FakeTailor(tmp_path, {}, on_call=rescore)
-    assert run_batch(dbfile, conn, tmp_path, fake) == 0
-    assert outcomes(conn) == [(1, 1, "ready"), (2, 2, "skipped")]
-
-
-def test_whitespace_only_move_for_counts_as_none(conn):
-    add_job(conn, 1, 90, move_for="\n\t ")
-    assert ids(conn) == [1]
+    monkeypatch.setattr(batch, "_work", work)
+    fake = FakeTailor(tmp_path, {})
+    assert run_queue(dbfile, conn, tmp_path, fake) == 0
+    assert fake.calls == [1, 2] and len(rounds) == 2
 
 
 @pytest.mark.parametrize(
@@ -396,21 +422,22 @@ def test_plain_reasons(message, reason):
 # ---------------- the CLI ----------------
 
 
-def test_cli_batch_obeys_settings_for_the_daily_trigger(dbfile, conn, capsys):
+def test_cli_batch_obeys_the_switch_for_the_daily_trigger(dbfile, conn, capsys):
     set_setting(conn, "tailor_batch", {"on": False, "count": 5})
+    add_job(conn, 1)
     assert cli.main(["--batch", "--trigger", "daily", "--db", str(dbfile)]) == 0
     assert "off in Settings" in capsys.readouterr().err
-    set_setting(conn, "tailor_batch", {"on": True, "count": 0})
-    assert cli.main(["--batch", "--db", str(dbfile)]) == 0
-    assert "is 0 in Settings" in capsys.readouterr().err
     assert conn.execute("SELECT COUNT(*) FROM tailor_batches").fetchone()[0] == 0
+    assert in_queue(conn) == []
 
 
-def test_cli_job_and_batch_dont_mix(dbfile, conn, capsys):
-    with pytest.raises(SystemExit) as e:
-        cli.main(["--batch", "--job", "1", "--db", str(dbfile)])
-    assert e.value.code == 2
+def test_cli_job_batch_and_queue_dont_mix(dbfile, conn, capsys):
+    for flags in (["--batch", "--job", "1"], ["--queue", "--batch"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main([*flags, "--db", str(dbfile)])
+        assert e.value.code == 2
     assert cli.main(["--job", "1", "--count", "3", "--db", str(dbfile)]) == 2
+    assert cli.main(["--queue", "--count", "3", "--db", str(dbfile)]) == 2
 
 
 # ---------------- the daily run's hook ----------------
@@ -438,20 +465,22 @@ def test_only_the_daily_run_tailors(hooked, dbfile, conn):
     assert hooked.started == [str(dbfile)]
 
 
-def test_the_daily_run_tailors_only_after_a_run_that_worked(hooked, dbfile, conn, caplog):
+def test_the_daily_run_tailors_whatever_the_run_did(hooked, dbfile, conn, caplog):
+    # To apply doesn't depend on this morning's scores, so a run that failed or was busy still tailors.
     caplog.set_level(logging.INFO)
     assert hooked.main("--db", str(dbfile), "--daily", code=1) == 1
     assert hooked.main("--db", str(dbfile), "--daily", code=run_feed.BUSY) == run_feed.BUSY
-    assert hooked.started == []
+    assert hooked.started == [str(dbfile)] * 2
     assert "another run was going at 7:00" in caplog.text and "the run didn't finish" in caplog.text
 
 
-def test_the_daily_run_follows_the_switch_and_count(hooked, dbfile, conn):
+def test_the_daily_run_follows_the_switch(hooked, dbfile, conn):
     set_setting(conn, "tailor_batch", {"on": False, "count": 5})
     hooked.main("--db", str(dbfile), "--daily")
-    set_setting(conn, "tailor_batch", {"on": True, "count": 0})
-    hooked.main("--db", str(dbfile), "--daily")
     assert hooked.started == []
+    set_setting(conn, "tailor_batch", {"on": True, "count": 0})  # 0 still works what's queued
+    hooked.main("--db", str(dbfile), "--daily")
+    assert hooked.started == [str(dbfile)]
 
 
 def test_daily_doesnt_mix_with_one_off_flags(dbfile):
@@ -576,3 +605,95 @@ def test_the_daily_file_isnt_changed_while_a_run_is_going(tmp_path, monkeypatch)
             schedule.turn_off(launchctl=loaded)
         p.finish(0)
     assert schedule.is_outdated(schedule.plist_path())  # left as it was
+
+
+# ---------------- review fixes ----------------
+
+
+def just_now(seconds_ago=0):
+    from datetime import UTC, datetime, timedelta
+
+    return (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat(timespec="seconds")
+
+
+def test_a_just_saved_job_waits_out_the_undo_and_an_undo_then_stops_it(dbfile, conn, tmp_path):
+    add_job(conn, 1)
+    conn.execute("INSERT INTO tailor_queue (job_id, queued_at) VALUES (1, ?)", (just_now(),))
+    conn.commit()
+    slept = []
+
+    def undo_while_waiting(seconds):
+        slept.append(seconds)
+        conn.execute("UPDATE jobs SET status = 'new' WHERE id = 1")
+        conn.execute("DELETE FROM tailor_queue WHERE job_id = 1")
+        conn.commit()
+
+    fake = FakeTailor(tmp_path, {})
+    assert run_queue(dbfile, conn, tmp_path, fake, sleep=undo_while_waiting) == 0
+    assert fake.calls == [] and len(slept) == 1 and 0 < slept[0] <= batch.GRACE_SECONDS
+    assert conn.execute("SELECT COUNT(*) FROM tailor_batches").fetchone()[0] == 0
+    assert not progress.progress_path(dbfile).exists()  # it never took over the progress file
+
+
+def test_a_just_saved_job_is_tailored_once_its_grace_is_up(dbfile, conn, tmp_path):
+    add_job(conn, 1)
+    conn.execute("INSERT INTO tailor_queue (job_id, queued_at) VALUES (1, ?)", (just_now(batch.GRACE_SECONDS - 1),))
+    conn.commit()
+    slept = []
+    fake = FakeTailor(tmp_path, {})
+    assert run_queue(dbfile, conn, tmp_path, fake, sleep=lambda s: (slept.append(s), time.sleep(s))) == 0
+    assert fake.calls == [1] and len(slept) == 1
+
+
+def test_a_queue_that_empties_while_waiting_for_the_lock_leaves_the_other_runs_file_alone(dbfile, conn, tmp_path):
+    add_job(conn, 1, queue=1)
+    with progress.hold(dbfile, "7") as p:
+        p.job_found(7, "Acme", "Analyst")
+        p.finish(3, error={"kind": "fact_check", "message": "m"})
+    fd = os.open(progress.lock_path(dbfile), os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def skip_then_release():
+        conn2 = db.connect(dbfile)
+        conn2.execute("UPDATE jobs SET status = 'skipped' WHERE id = 1")
+        conn2.commit()
+        conn2.close()
+        os.close(fd)
+
+    threading.Timer(0.3, skip_then_release).start()
+    assert run_queue(dbfile, conn, tmp_path, FakeTailor(tmp_path, {})) == 0
+    end = progress.read(progress.progress_path(dbfile))
+    assert (end["job_id"], end["exit_code"]) == (7, 3)  # still the job page run's ending
+
+
+def test_the_previous_run_stays_in_the_file_after_the_queue_run_ends(dbfile, conn, tmp_path):
+    add_job(conn, 1, queue=1)
+    with progress.hold(dbfile, "7") as p:
+        p.job_found(7, "Acme", "Analyst")
+        p.finish(3, error={"kind": "fact_check", "message": "m"})
+    assert run_queue(dbfile, conn, tmp_path, FakeTailor(tmp_path, {})) == 0
+    end = progress.read(progress.progress_path(dbfile))
+    assert end["state"] == "finished" and end["previous"]["job_id"] == 7 and end["previous"]["exit_code"] == 3
+
+
+def test_a_job_saved_again_after_failing_in_this_run_waits_for_the_next(dbfile, conn, tmp_path):
+    add_job(conn, 1, queue=1)
+    add_job(conn, 2, queue=2)
+
+    def requeue_1(job_id):
+        if job_id == 2:  # job 1 failed and left the queue; you save it again
+            conn.execute("INSERT OR IGNORE INTO tailor_queue (job_id, queued_at) VALUES (1, ?)", (NOW,))
+            conn.commit()
+
+    fake = FakeTailor(tmp_path, {1: TailorError("couldn't build: uv didn't run")}, on_call=requeue_1)
+    assert run_queue(dbfile, conn, tmp_path, fake) == 0
+    assert fake.calls == [1, 2, 1]  # a second run, not a crash on tailor_batch_jobs' UNIQUE
+    assert conn.execute("SELECT COUNT(*) FROM tailor_batches").fetchone()[0] == 2
+
+
+def test_a_stop_counts_the_jobs_still_waiting(dbfile, conn, tmp_path):
+    for i in range(1, 5):
+        add_job(conn, i, queue=i)
+    fake = FakeTailor(tmp_path, {2: ClaudeUnavailable("resume: claude exited 1: Claude AI usage limit reached|1766300000")})
+    assert run_queue(dbfile, conn, tmp_path, fake) == batch.STOPPED
+    assert conn.execute("SELECT total FROM tailor_batches").fetchone()[0] == 4  # "Stopped after 1 of 4"

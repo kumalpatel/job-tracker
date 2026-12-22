@@ -1,11 +1,14 @@
 """python -m tailor --job <file|url|job-id>
+python -m tailor --queue
 python -m tailor --batch [--trigger daily|manual] [--count N]
 python -m tailor --questions
 
 --questions lists every open question from the jobs' questions.md in one numbered list and saves it
 to data/open-questions.md (tailor/questions.py). It changes nothing else.
 
---batch tailors the top new matches one at a time (tailor/batch.py, which lists its exit codes).
+--queue tailors the jobs waiting in the tailor queue (saved to To apply), one at a time; --batch
+first queues To apply jobs that still have no resume, then does the same (tailor/batch.py, which
+lists their exit codes).
 
 Exit codes: 0 done, 1 error (nothing written), 2 bad arguments (argparse), 3 the fact check still
 failed after 2 rewrites (nothing written; it lists what it caught), 4 still over one page after
@@ -34,7 +37,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m tailor", description="Tailor the resume for one job (phase 1: resume only).")
     what = p.add_mutually_exclusive_group(required=True)
     what.add_argument("--job", help="a job id from the feed, a job posting URL, or a text file with the description")
-    what.add_argument("--batch", action="store_true", help="tailor the top new matches, best first (overnight tailoring)")
+    what.add_argument("--queue", action="store_true", help="tailor the jobs waiting in the queue (saved to To apply), oldest first")
+    what.add_argument("--batch", action="store_true", help="queue To apply jobs with no resume yet (up to --count), then tailor the queue")
     what.add_argument("--questions", action="store_true", help="list every open question across jobs, numbered (read-only)")
     p.add_argument("--trigger", choices=("daily", "manual"), default="manual", help="with --batch: who started it (default: manual)")
     p.add_argument("--count", type=int, default=None, help=f"with --batch: how many (0 to {batch.MAX_COUNT}; default: what Settings says)")
@@ -91,11 +95,12 @@ def main(argv: list[str] | None = None) -> int:
     if not db_path.is_file():
         _say(f"tailor: error: no database at {db_path} (check --db)")
         return 1
-    if args.batch:
-        return _batch(args, resume_dir, db_path)
     if args.count is not None or args.trigger != "manual":
-        _say("tailor: error: --trigger and --count go with --batch")
-        return 2
+        if not args.batch:
+            _say("tailor: error: --trigger and --count go with --batch")
+            return 2
+    if args.batch or args.queue:
+        return _batch(args, resume_dir, db_path)
     if args.questions:
         try:
             print(questions.run(db_path, resume_dir, say=_say), end="")
@@ -126,16 +131,14 @@ def _batch(args, resume_dir: Path, db_path: Path) -> int:
         conn.execute(f"PRAGMA busy_timeout = {DB_WAIT_MS}")
         settings = batch.load_settings(conn)
         count = settings.count if args.count is None else max(0, min(batch.MAX_COUNT, args.count))
-        if args.trigger == "daily" and not settings.on:
-            _say("tailor: overnight tailoring is off in Settings; nothing to do")
-            return 0
-        if count == 0:
-            _say("tailor: the number to tailor is 0 in Settings; nothing to do")
+        trigger = "save" if args.queue else args.trigger
+        if trigger == "daily" and not settings.on:
+            _say("tailor: tailoring your To apply list is off in Settings; nothing to do")
             return 0
         return batch.run(
             db_path,
             conn,
-            trigger=args.trigger,
+            trigger=trigger,
             count=count,
             runner=claude_runner(args.model),
             builder=build.cli_builder(resume_dir),

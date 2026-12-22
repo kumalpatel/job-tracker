@@ -171,3 +171,21 @@ def test_cli_exits_5_while_another_tailor_run_holds_the_lock(cli_env, tmp_path, 
 def test_no_database_exits_1_without_a_progress_file(tmp_path):
     assert cli.main(["--job", "1", "--db", str(tmp_path / "missing.db")]) == 1
     assert not progress.progress_path(tmp_path / "missing.db").exists()
+
+
+def test_a_batch_keeps_how_the_single_run_before_it_ended(tmp_path):
+    dbf = tmp_path / "job_tracker.db"
+    with progress.hold(dbf, "12") as p:
+        p.job_found(12, "Reddit", "Engineer")
+        p.finish(3, error={"kind": "fact_check", "message": "m"})
+    with progress.hold(dbf, "batch") as b:
+        assert b.state["previous"]["job_id"] == 12 and b.state["previous"]["exit_code"] == 3
+        assert b.state["previous"]["error"]["kind"] == "fact_check"
+        b.finish(0)
+    # A batch after a batch carries nothing over.
+    with progress.hold(dbf, "batch") as b:
+        b.batch_started(1, 0, "save")
+        b.finish(0)
+    with progress.hold(dbf, "batch") as b:
+        assert "previous" not in b.state
+        b.finish(0)

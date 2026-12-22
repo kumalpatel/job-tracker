@@ -11,11 +11,15 @@ While it holds the lock, a run keeps `tailor-progress.json` (next to the databas
     {"state": "running", "pid": 123, "job": "10765", "job_id": 10765, "company": "Reddit",
      "title": "...", "started_at": "...", "step": 3, "rewrite": 1, "updated_at": "..."}
 
-An overnight batch (tailor/batch.py) holds the lock for every job it tailors and keeps one
+A run of the tailor queue (tailor/batch.py) holds the lock for every job it tailors and keeps one
 "running" file the whole time, with the job it's on and a "batch" field:
 
     {"job": "batch", "job_id": 10765, ..., "batch": {"id": 4, "trigger": "daily", "index": 3,
      "total": 5, "started_at": "..."}}
+
+A batch that took the lock straight after a single job's run keeps that run's ending as
+"previous" ({"job_id", "company", "title", "started_at", "finished_at", "exit_code", "folder",
+"error"}), so the dashboard still sees how it ended.
 
 At the end the batch's file has no job in it (job_id null), so no job page takes the batch's ending
 as its own; how each job went is in the tailor_batch_jobs table.
@@ -36,7 +40,7 @@ import fcntl
 import json
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -88,6 +92,14 @@ class Progress:
 
     def __post_init__(self) -> None:
         now = utc_now()
+        # A queue run that waited its turn takes over the file the moment a job page's run lets go:
+        # keep how that run ended, so the dashboard can still tell its page (and toast) about it.
+        before = read(self.path) if self.job == "batch" else None
+        previous = (
+            {k: before.get(k) for k in ("job_id", "company", "title", "started_at", "finished_at", "exit_code", "folder", "error")}
+            if before and before.get("state") == "finished" and "batch" not in before
+            else None
+        )
         self.state = {
             "state": "running",
             "pid": os.getpid(),
@@ -100,6 +112,8 @@ class Progress:
             "rewrite": None,
             "updated_at": now,
         }
+        if previous:
+            self.state["previous"] = previous
         self._write()
 
     def job_found(self, job_id: int | None, company: str | None, title: str | None) -> None:
@@ -114,14 +128,17 @@ class Progress:
         )
         self._write()
 
-    def next_job(self, index: int, job_id: int, company: str | None, title: str | None) -> None:
-        """A batch moves on to its `index`-th job (from 1): the step starts again at 0."""
+    def next_job(self, index: int, job_id: int, company: str | None, title: str | None, total: int | None = None) -> None:
+        """A batch moves on to its `index`-th job (from 1): the step starts again at 0. `total`
+        changes as the queue grows (a job saved while the batch runs joins it)."""
         now = utc_now()
         self.state.update(
             job=str(job_id), job_id=job_id, company=company or None, title=title or None,
             started_at=now, step=0, rewrite=None, updated_at=now,
         )  # fmt: skip
         self.state["batch"]["index"] = index
+        if total is not None:
+            self.state["batch"]["total"] = total
         self._write()
 
     def between_jobs(self) -> None:
@@ -157,8 +174,11 @@ class Progress:
 
 
 @contextmanager
-def hold(db_path: str | Path, job: str) -> Iterator[Progress]:
-    """Take the tailor lock for the whole block, or raise TailorBusy at once. The caller marks the
+def hold(db_path: str | Path, job: str, *, wait: bool = False, ready: Callable[[], bool] | None = None) -> Iterator[Progress | None]:
+    """Take the tailor lock for the whole block, or raise TailorBusy at once (with `wait`, wait
+    for its turn instead: the queue worker, behind a job page's run). With `ready`, it's asked
+    once the lock is held: False yields None and writes no progress file (a queue that emptied
+    while it waited must not take over the file from the run it waited for). The caller marks the
     progress finished; if the block raises first, it's marked finished with exit code 1."""
     lock = lock_path(db_path)
     try:
@@ -168,10 +188,13 @@ def hold(db_path: str | Path, job: str) -> Iterator[Progress]:
         raise LockError(f"can't create {lock}: {exc.strerror or exc}") from exc
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             other = read(progress_path(db_path))
             raise TailorBusy(other if other and other.get("state") == "running" else None) from None
+        if ready is not None and not ready():
+            yield None
+            return
         progress = Progress(progress_path(db_path), job)
         try:
             yield progress
