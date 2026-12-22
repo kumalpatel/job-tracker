@@ -20,6 +20,7 @@ import type { Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 import { shortcutBlocked } from "./keys"
+import { markGoingBack } from "./nav-history"
 import { useLifecycle } from "./lifecycle-provider"
 import { useStepMemory, type StepSnapshot } from "./step-memory"
 import { focusRing, press, shell } from "./styles"
@@ -130,7 +131,7 @@ export function StepBar({
   const back = list ?? backFallback
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <Link href={back.href} className={cn("inline-flex items-center gap-1.5 rounded-md text-sm font-semibold text-muted-foreground hover:text-foreground", focusRing)}>
+      <Link href={back.href} onClick={markGoingBack} className={cn("inline-flex items-center gap-1.5 rounded-md text-sm font-semibold text-muted-foreground hover:text-foreground", focusRing)}>
         <ArrowLeft className="size-4" aria-hidden />
         Back to {back.label}
       </Link>

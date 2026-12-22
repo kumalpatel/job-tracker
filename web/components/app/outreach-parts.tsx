@@ -1180,7 +1180,7 @@ export function FollowupsDue({ items }: { items: Followup[] }) {
         {shown.map((f) => (
           <li key={f.key} className={cn("flex flex-col gap-3 border-t px-5 py-3 sm:flex-row sm:items-center md:px-6", clickableRow)}>
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <Link href={`${jobHref(f.jobId)}#draft-${f.kind}`} data-outreach-focus={`followup:${f.key}`} className={cn("truncate rounded-sm font-bold underline-offset-4 hover:underline", focusRing, stretchedLink)}>
+              <Link href={`${jobHref(f.jobId, "home")}#draft-${f.kind}`} data-outreach-focus={`followup:${f.key}`} className={cn("truncate rounded-sm font-bold underline-offset-4 hover:underline", focusRing, stretchedLink)}>
                 {FOLLOWUP_TITLE(f)}
               </Link>
               <p className="flex min-w-0 text-sm text-muted-foreground">
@@ -1202,7 +1202,7 @@ export function FollowupsDue({ items }: { items: Followup[] }) {
                   Copy {f.kind === "nudge" ? "nudge" : f.kind === "check_in" ? "email" : "note"}
                 </Button>
               ) : (
-                <Link href={`${jobHref(f.jobId)}#reach-out`} className={cn(buttonVariants({ variant: "outline", size: "sm" }), press)}>
+                <Link href={`${jobHref(f.jobId, "home")}#reach-out`} className={cn(buttonVariants({ variant: "outline", size: "sm" }), press)}>
                   <PenLine aria-hidden />
                   Write drafts
                 </Link>

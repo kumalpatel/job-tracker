@@ -21,10 +21,16 @@ export const newMatchesHref = (family?: Family | null, hash?: string) =>
 export const movingHref = (family?: Family | null, hash?: string) =>
   `${ROUTES.moving}${family ? `?family=${family}` : ""}${hash ? `#${hash}` : ""}`
 
-/** A job page, remembering the list it was opened from (and its role family or stage filter). */
-export function jobHref(id: string, from?: From | null, filter?: ListFilter | null, opts?: { done?: boolean }) {
+/**
+ * Where a job page was opened from: one of the lists you can step through, or Home (its blocks:
+ * Tailored resumes, Follow-ups due, From your email, the interview flag), which has no stepping.
+ */
+export type Origin = From | "home"
+
+/** A job page, remembering where it was opened from (and its list's role family or stage filter). */
+export function jobHref(id: string, from?: Origin | null, filter?: ListFilter | null, opts?: { done?: boolean }) {
   const q = new URLSearchParams()
-  const f = from ? filterFor(from, filter) : null
+  const f = from && from !== "home" ? filterFor(from, filter) : null
   if (from) q.set("from", from)
   if (f) q.set(isFamily(f) ? "family" : "stage", f)
   if (opts?.done) q.set("done", "1")
@@ -88,6 +94,43 @@ export function homeOf(status: Status, moving = false): { label: string; href: s
       return { label: "Closed applications", href: applicationsHref("closed") }
     case "skipped":
       return { label: "Skipped", href: moving ? movingHref(null, "skipped") : newMatchesHref(null, "skipped") }
+  }
+}
+
+export const HOME_BACK = { label: "Home", href: ROUTES.home } as const
+
+/**
+ * The back link for an in-app URL you came from (path and ?query, no #hash), with the page's name:
+ * "Applications · Interviewing", "New matches · Data", a job's title. Anything else is Home.
+ * `titleOf` names a job page; one it can't name is Home too.
+ */
+export function backTo(url: string | null, titleOf: (id: string) => string | null | undefined): { label: string; href: string } {
+  if (!url || !url.startsWith("/") || url.startsWith("//")) return HOME_BACK
+  const u = new URL(url, "http://app.local")
+  const family = u.searchParams.get("family")
+  const stage = u.searchParams.get("stage")
+  const path = u.pathname
+  const job = path.match(/^\/job\/([^/]+)$/)
+  if (job) {
+    const title = titleOf(decodeURIComponent(job[1]))
+    return title ? { label: title, href: url } : HOME_BACK
+  }
+  switch (path) {
+    case ROUTES.newMatches:
+      return { ...fromLink("new", isFamily(family) ? family : null), href: url }
+    case ROUTES.moving:
+      return { ...fromLink("moving", isFamily(family) ? family : null), href: url }
+    case ROUTES.toApply:
+      return { label: "To apply", href: url }
+    case ROUTES.applications:
+      if (stage === "closed") return { label: "Closed applications", href: url }
+      return { ...fromLink("applications", isStage(stage) ? stage : null), href: url }
+    case ROUTES.settings:
+      return { label: "Settings", href: url }
+    case ROUTES.styleguide:
+      return { label: "Styleguide", href: url }
+    default:
+      return HOME_BACK
   }
 }
 

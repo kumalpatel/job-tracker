@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { safeUrl } from "@/lib/format"
 import { FAMILIES, FAMILY_LABEL, isFamily, listFor } from "@/lib/lifecycle"
-import { fromLink, homeOf, jobHref } from "@/lib/routes"
+import { backTo, fromLink, homeOf, jobHref } from "@/lib/routes"
 
 describe("routes", () => {
   it("carries the list and its filter in the job link", () => {
@@ -14,6 +14,25 @@ describe("routes", () => {
     // A filter only goes with the list it belongs to.
     expect(jobHref("abc", "applications", "data")).toBe("/job/abc?from=applications")
     expect(jobHref("abc", "new", "offer")).toBe("/job/abc?from=new")
+  })
+
+  it("marks a job opened from Home, with no list filter", () => {
+    expect(jobHref("abc", "home")).toBe("/job/abc?from=home")
+    expect(jobHref("abc", "home", "data")).toBe("/job/abc?from=home")
+  })
+
+  it("names the page you came from for the back link, and falls back to Home", () => {
+    const titleOf = (id: string) => (id === "7" ? "Data Analyst" : null)
+    expect(backTo("/", titleOf)).toEqual({ label: "Home", href: "/" })
+    expect(backTo("/new", titleOf)).toEqual({ label: "New matches", href: "/new" })
+    expect(backTo("/new?family=data", titleOf)).toEqual({ label: "New matches · Data", href: "/new?family=data" })
+    expect(backTo("/applications?stage=interviewing", titleOf)).toEqual({ label: "Applications · Interviewing", href: "/applications?stage=interviewing" })
+    expect(backTo("/applications?stage=closed", titleOf)).toEqual({ label: "Closed applications", href: "/applications?stage=closed" })
+    expect(backTo("/to-apply", titleOf)).toEqual({ label: "To apply", href: "/to-apply" })
+    expect(backTo("/settings", titleOf)).toEqual({ label: "Settings", href: "/settings" })
+    expect(backTo("/job/7?from=new", titleOf)).toEqual({ label: "Data Analyst", href: "/job/7?from=new" })
+    // None, a job it can't name, a page it doesn't know, or not this app: Home.
+    for (const url of [null, "/job/99", "/nowhere", "https://example.com/", "//example.com/new"]) expect(backTo(url, titleOf)).toEqual({ label: "Home", href: "/" })
   })
 
   it("names the filtered list and links back to it", () => {
