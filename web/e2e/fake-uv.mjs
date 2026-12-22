@@ -139,4 +139,6 @@ else if (runFeed && has("--schedule")) {
 }
 else if (runFeed) await run(has("--score-only"))
 else if (has("tailor") && has("--job")) await tailor(after("--job"))
+// The queue worker a save starts: nothing to do here (the browser tests don't follow the queue).
+else if (has("tailor") && has("--queue")) process.exit(0)
 else if (has("outreach") && has("--job")) await outreach(after("--job"))
