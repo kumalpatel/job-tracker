@@ -4,8 +4,10 @@ Read-only: the database is opened read-only, and the library and the resumes are
 one file it writes is the list itself, `open-questions.md` next to the database.
 
 Which questions:
-- Each job's newest tailored resume (applications row, newest updated_at), only while it still
-  needs answers. Jobs that are skipped or closed are left out.
+- Each job's newest tailored resume (applications row, newest updated_at). Jobs that are skipped or
+  closed are left out.
+- What the job itself asks comes first (output.BLOCKING: it makes the resume Needs answers); every
+  other section is a suggestion, listed after them (left out of what's printed with --blocking-only).
 - Every section of its questions.md. The same question from several jobs becomes one, with the
   jobs that ask it. Keyword questions merge by the keyword (required or preferred alike); the rest
   merge when their text is the same.
@@ -25,17 +27,18 @@ from pathlib import Path
 from . import keywords, library, output
 
 GROUPS = (
+    *output.BLOCKING,
     "Claims the fact check couldn't back",
     "Keywords you might have",
     "Library additions to consider",
-    "Questions the job asks",
     "Requirements the library doesn't cover",
 )
-"""The order they print in. A section heading not listed here prints after these."""
+"""The order they print in: the blocking ones, then the suggestions. A section heading not listed here prints after these."""
 
 LEFT_OUT = ("skipped", "closed")
 OUTPUT_NAME = "open-questions.md"
 NONE_OPEN = "No open questions."
+NONE_BLOCKING = "No questions to answer."
 
 _KEYWORD_RE = re.compile(r"^(?P<term>.+?) \((?P<kind>[a-z]+) keyword\) (?P<rest>.+)$")
 
@@ -46,6 +49,8 @@ class OpenJob:
     company: str
     title: str
     questions_md: Path
+    expected: bool = False
+    """The database says this resume needs answers, so its questions.md should be there."""
 
     @property
     def label(self) -> str:
@@ -64,7 +69,7 @@ class Question:
 
 
 def open_jobs(db_path: Path) -> list[OpenJob]:
-    """Jobs whose newest tailored resume still needs answers, skipped and closed ones left out."""
+    """Every tailored job's newest resume, skipped and closed jobs left out."""
     conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
@@ -82,11 +87,9 @@ def open_jobs(db_path: Path) -> list[OpenJob]:
         conn.close()
     jobs = []
     for r in rows:
-        if not r["needs_answers"]:
-            continue
         folder = Path(r["folder"])
         folder = folder if folder.is_absolute() else output.REPO_ROOT / folder
-        jobs.append(OpenJob(r["id"], r["company"] or "", r["title"] or "", folder / "questions.md"))
+        jobs.append(OpenJob(r["id"], r["company"] or "", r["title"] or "", folder / "questions.md", bool(r["needs_answers"])))
     return jobs
 
 
@@ -165,7 +168,8 @@ def collect(jobs: list[OpenJob], facts: Facts, warn=lambda msg: None) -> dict[st
         try:
             md = job.questions_md.read_text(encoding="utf-8")
         except OSError:
-            warn(f"tailor: {job.label} needs answers but has no readable {job.questions_md}; left out")
+            if job.expected:  # else it had nothing to ask or suggest
+                warn(f"tailor: {job.label} needs answers but has no readable {job.questions_md}; left out")
             continue
         for group, items in parse(md).items():
             for item in items:
@@ -185,30 +189,40 @@ def collect(jobs: list[OpenJob], facts: Facts, warn=lambda msg: None) -> dict[st
     return grouped
 
 
-def render(grouped: dict[str, list[Question]]) -> str:
-    if not grouped:
-        return NONE_OPEN + "\n"
-    total = sum(len(qs) for qs in grouped.values())
-    jobs = {j for qs in grouped.values() for q in qs for j in q.jobs}
-    lines = [
-        "# Open questions",
-        "",
-        f"{total} question{'s' * (total != 1)} from {len(jobs)} job{'s' * (len(jobs) != 1)}. Answer by number.",
-        "",
-    ]
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'s' * (n != 1)}"
+
+
+def render(grouped: dict[str, list[Question]], blocking_only: bool = False) -> str:
+    """The questions to answer, then the suggestions under their own heading, numbered through."""
+    asked = {g: qs for g, qs in grouped.items() if g in output.BLOCKING}
+    suggested = {} if blocking_only else {g: qs for g, qs in grouped.items() if g not in output.BLOCKING}
+    if not asked and not suggested:
+        return (NONE_BLOCKING if blocking_only else NONE_OPEN) + "\n"
+    shown = [q for qs in (*asked.values(), *suggested.values()) for q in qs]
+    counts = [_count(sum(map(len, asked.values())), "question") + " to answer"] if asked else []
+    if suggested:
+        counts.append(_count(sum(map(len, suggested.values())), "suggestion"))
+    jobs = {j for q in shown for j in q.jobs}
+    lines = ["# Open questions", "", f"{' and '.join(counts)} from {_count(len(jobs), 'job')}. Answer by number.", ""]
+    if not asked:
+        lines += [NONE_BLOCKING, ""]
     n = 0
-    for group, qs in grouped.items():
-        lines += [f"## {group}", ""]
-        for q in qs:
-            n += 1
-            lines.append(f"{n}. {q.text}")
-            lines.append(f"   ({'; '.join(q.jobs)})")
-        lines.append("")
+    for part in (asked, suggested):
+        if part is suggested and suggested:
+            lines += ["# Suggestions", "", "None of these holds a resume back.", ""]
+        for group, qs in part.items():
+            lines += [f"## {group}", ""]
+            for q in qs:
+                n += 1
+                lines += [f"{n}. {q.text}", f"   ({'; '.join(q.jobs)})"]
+            lines.append("")
     return "\n".join(lines)
 
 
-def run(db_path: Path, resume_dir: Path, say=lambda msg: None) -> str:
-    """The list as printed; also saved to open-questions.md next to the database."""
-    text = render(collect(open_jobs(db_path), load_facts(resume_dir), warn=say))
-    (db_path.parent / OUTPUT_NAME).write_text(text, encoding="utf-8")
-    return text
+def run(db_path: Path, resume_dir: Path, say=lambda msg: None, blocking_only: bool = False) -> str:
+    """The list as printed. All of it, suggestions included, is also saved to open-questions.md next
+    to the database."""
+    grouped = collect(open_jobs(db_path), load_facts(resume_dir), warn=say)
+    (db_path.parent / OUTPUT_NAME).write_text(render(grouped), encoding="utf-8")
+    return render(grouped, blocking_only)

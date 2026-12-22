@@ -9,6 +9,7 @@ own checks (ids, rules) can ask for one retry with the errors spelled out.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,17 +34,39 @@ class ClaudeUnavailable(TailorError):
     def reason(self) -> str:
         return plain_reason(str(self))
 
+    @property
+    def is_limit(self) -> bool:
+        """The plan's usage limit: it goes away by itself, so tailoring pauses (tailor/pause.py)."""
+        return _is_limit(str(self))
 
-_LIMIT = ("usage limit", "limit reached", "rate limit", "rate_limit")
+
+_LIMIT_RE = re.compile(
+    r"usage limit|out of (?:extra usage|usage credits)"
+    r"|(?:session|daily|weekly|monthly|\d+-hour|opus|sonnet|haiku|fable|spend) limit reached"
+    r"|hit your (?:[\w'-]+ ){0,4}limit"
+)
+"""The plan's usage limit, in Claude Code's older and newer words ("Claude AI usage limit reached|…",
+"You've hit your session limit · resets 3pm"). Not just any "limit reached": a pause depends on it."""
+_BUSY = ("not your usage limit", "temporarily limiting", "rate limit", "rate_limit", "overloaded")
+"""Anthropic's servers turning requests away for the moment: nothing to do with the plan."""
+
+
+def _is_limit(message: str) -> bool:
+    low = message.lower().replace("\u2019", "'")
+    return "not your usage limit" not in low and bool(_LIMIT_RE.search(low))
+
+
 _AUTH = ("/login", "not logged in", "log in", "api key", "authenticat", "oauth", "unauthorized")
-_OFFLINE = ("econnrefused", "enotfound", "etimedout", "connection error", "unable to connect", "network error", "overloaded")
+_OFFLINE = ("econnrefused", "enotfound", "etimedout", "connection error", "unable to connect", "network error")
 
 
 def claude_level(message: str) -> str | None:
     """The plain reason when `message` says Claude itself can't work (for every job), else None."""
     low = message.lower()
-    if any(w in low for w in _LIMIT):
+    if _is_limit(message):
         return "Claude's usage limit was reached"
+    if any(w in low for w in _BUSY):
+        return "Claude is too busy right now"
     if any(w in low for w in _AUTH):
         return "Claude Code isn't signed in"
     if "isn't on path" in low:
@@ -93,11 +116,12 @@ def claude_runner(model: str | None = None, timeout: float = 600.0) -> Runner:
         except subprocess.TimeoutExpired:
             raise TailorError(f"{step}: claude didn't answer within {timeout:.0f}s") from None
         if proc.returncode != 0:
-            raise _failure(f"{step}: claude exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:500]}")
+            raise _failure(f"{step}: claude exited {proc.returncode}: {_exit_error(proc)}")
         try:
             envelope = json.loads(proc.stdout)
         except json.JSONDecodeError:
-            raise _failure(f"{step}: claude's output wasn't JSON: {proc.stdout[:300]!r}") from None
+            # Never read for a reason: it may be the posting's own words ("rate limit").
+            raise TailorError(f"{step}: claude's output wasn't JSON: {proc.stdout[:300]!r}") from None
         if not isinstance(envelope, dict) or envelope.get("is_error"):
             raise _failure(f"{step}: claude reported an error: {_envelope_error(envelope)}")
         if "structured_output" not in envelope:
@@ -110,6 +134,18 @@ def claude_runner(model: str | None = None, timeout: float = 600.0) -> Runner:
 def _failure(message: str) -> TailorError:
     """ClaudeUnavailable when the message says Claude itself can't work, else a plain TailorError."""
     return ClaudeUnavailable(message) if claude_level(message) else TailorError(message)
+
+
+def _exit_error(proc: subprocess.CompletedProcess[str]) -> str:
+    """Why the command exited with an error: its JSON envelope's own words when it printed one (a
+    warning on stderr mustn't hide them), else stderr, else stdout."""
+    try:
+        envelope = json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        envelope = None
+    if isinstance(envelope, dict) and isinstance(envelope.get("result"), str) and envelope["result"].strip():
+        return _envelope_error(envelope)
+    return (proc.stderr or proc.stdout or "").strip()[:500]
 
 
 def _envelope_error(envelope: object) -> str:
