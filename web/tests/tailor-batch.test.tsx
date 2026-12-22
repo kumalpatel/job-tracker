@@ -41,7 +41,8 @@ const summary = (over: Partial<BatchSummary> = {}): BatchSummary => ({
     { jobId: jobs[2].id, title: jobs[2].title, company: jobs[2].company, outcome: "failed" },
   ],
   ready: 1,
-  needsLook: 2,
+  needAnswers: 1,
+  failed: 1,
   skipped: 0,
   ...over,
 })
@@ -57,17 +58,19 @@ const running = (index: number, jobId: string | null): TailorRunState => ({
   startedTime: "7:04 AM",
   batch: { id: 4, index, total: 3, trigger: "daily" },
 })
+const PAUSE = { until: "2099-01-01T00:00:00.000Z", at: "3:00 PM", known: true, resumes: true }
+
 const ended = (b: BatchSummary | null): TailorRunState => ({
   running: false,
   last: { jobId: null, company: null, title: null, startedAt: "x", finishedTime: "7:21 AM", exitCode: b?.state === "stopped" ? 6 : 0, failure: null, batch: b },
 })
 
-function renderWith(node: React.ReactNode, state: TailorRunState, pathname = "/") {
+function renderWith(node: React.ReactNode, state: TailorRunState, pathname = "/", restart?: () => Promise<void>) {
   nav.pathname = pathname
   let current = state
   const utils = render(
     <LifecycleProvider jobs={jobs} today={FAKE_TODAY} lastRun={FAKE_RUN} aging={FAKE_SETTINGS.aging} cutoff={FAKE_SETTINGS.cutoff}>
-      <TailorProvider start={async () => ({ ok: true, state: current })} read={async () => current}>
+      <TailorProvider start={async () => ({ ok: true, state: current })} read={async () => current} restart={restart}>
         {node}
         <ActionToast link={(a) => a.link ?? null} />
       </TailorProvider>
@@ -85,12 +88,17 @@ afterEach(() => {
 })
 
 describe("the words", () => {
-  it("says how many are ready and how many need a look", () => {
-    expect(batchHeadline({ ready: 8, needsLook: 2 })).toBe("8 resumes ready, 2 need a look")
-    expect(batchHeadline({ ready: 5, needsLook: 0 })).toBe("5 resumes ready")
-    expect(batchHeadline({ ready: 1, needsLook: 1 })).toBe("1 resume ready, 1 needs a look")
-    expect(batchHeadline({ ready: 0, needsLook: 1 })).toBe("1 resume needs a look")
-    expect(batchHeadline({ ready: 0, needsLook: 0 })).toBe("No resumes tailored")
+  it("says how many are ready, need answers and couldn't be tailored", () => {
+    const words = (ready: number, needAnswers: number, failed: number) => batchHeadline({ ready, needAnswers, failed })
+    expect(words(3, 1, 1)).toBe("3 resumes ready, 1 needs answers, 1 couldn't be tailored")
+    expect(words(1, 2, 0)).toBe("1 resume ready, 2 need answers")
+    expect(words(5, 0, 0)).toBe("5 resumes ready")
+    expect(words(1, 0, 2)).toBe("1 resume ready, 2 couldn't be tailored")
+    expect(words(0, 1, 0)).toBe("1 resume needs answers")
+    expect(words(0, 2, 1)).toBe("2 resumes need answers, 1 couldn't be tailored")
+    expect(words(0, 0, 1)).toBe("1 job couldn't be tailored")
+    expect(words(0, 0, 2)).toBe("2 jobs couldn't be tailored")
+    expect(words(0, 0, 0)).toBe("No resumes tailored")
   })
 
   it("says why a batch stopped early, and nothing when it tried them all", () => {
@@ -102,17 +110,38 @@ describe("the words", () => {
 })
 
 describe("Home's Tailored resumes block", () => {
-  it("after a batch: the headline and a row per job, each opening its Tailored resume section", async () => {
+  it("lists only the jobs that couldn't be tailored, each opening its Tailored resume section", async () => {
     renderWith(<TailoredBatch latest={summary()} today={FAKE_TODAY} />, { running: false, last: null })
     await flush()
-    const block = within(screen.getByRole("region", { name: "Tailored resumes" }))
-    expect(block.getByText("1 resume ready, 2 need a look")).toBeInTheDocument()
-    expect(block.getByText(/last one at/)).toBeInTheDocument()
-    const links = block.getAllByRole("link")
-    expect(links.map((l) => l.getAttribute("href"))).toEqual(summary().jobs.map((j) => `/job/${j.jobId}?from=home#tailor`))
-    expect(block.getByText("Ready")).toBeInTheDocument()
-    expect(block.getByText("Needs answers")).toBeInTheDocument()
+    const region = screen.getByRole("region", { name: "Tailored resumes" })
+    expect(region).toHaveTextContent("1 job couldn't be tailored · last run at 7:21 AM")
+    const block = within(region)
+    expect(block.getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual([`/job/${jobs[2].id}?from=home#tailor`])
     expect(block.getByText("Couldn't tailor")).toBeInTheDocument()
+    expect(block.queryByText("Ready")).toBeNull()
+    expect(block.queryByText("Needs answers")).toBeNull()
+  })
+
+  it("isn't there when every resume came out, or the failed job has left To apply", async () => {
+    const [ready, asks, failed] = summary().jobs
+    renderWith(
+      <>
+        <TailoredBatch latest={summary({ jobs: [ready, asks] })} today={FAKE_TODAY} />
+        <TailoredBatch latest={summary({ jobs: [{ ...failed, toApply: false }] })} today={FAKE_TODAY} />
+      </>,
+      { running: false, last: null },
+    )
+    await flush()
+    expect(screen.queryByRole("region", { name: "Tailored resumes" })).toBeNull()
+  })
+
+  it("stopped by the usage limit with nothing failed: says so, and that the rest start again on their own", async () => {
+    const b = summary({ state: "stopped", stopReason: "Claude's usage limit was reached", jobs: summary().jobs.slice(0, 1) })
+    renderWith(<TailoredBatch latest={b} today={FAKE_TODAY} />, { running: false, last: null, pause: PAUSE })
+    await flush()
+    const block = screen.getByRole("region", { name: "Tailored resumes" })
+    expect(block).toHaveTextContent("Tailoring stopped at 7:21 AM")
+    expect(block).toHaveTextContent("Jobs you save wait in To apply until 3:00 PM, when it resets.")
   })
 
   it("while it runs: Tailoring 3 of 3, with the job it's on", async () => {
@@ -128,12 +157,12 @@ describe("Home's Tailored resumes block", () => {
   })
 
   it("just after a batch ends, shows the ending the provider read, not the page's older copy", async () => {
-    const partial = summary({ state: "running", jobs: summary().jobs.slice(0, 1), ready: 1, needsLook: 0 })
+    const partial = summary({ state: "running", jobs: summary().jobs.slice(0, 1), ready: 1, needAnswers: 0, failed: 0 })
     const final = summary({ state: "stopped", stopReason: "Claude's usage limit was reached" })
     renderWith(<TailoredBatch latest={partial} today={FAKE_TODAY} />, ended(final))
     await flush()
     const block = screen.getByRole("region", { name: "Tailored resumes" })
-    expect(block).toHaveTextContent("1 resume ready, 2 need a look")
+    expect(block).toHaveTextContent("1 job couldn't be tailored")
     expect(block).toHaveTextContent("Stopped after 3 of 3: Claude's usage limit was reached.")
   })
 
@@ -143,7 +172,7 @@ describe("Home's Tailored resumes block", () => {
     renderWith(<TailoredBatch latest={b} today={FAKE_TODAY} />, { running: false, last: null })
     await flush()
     const block = within(screen.getByRole("region", { name: "Tailored resumes" }))
-    expect(block.getAllByRole("link")).toHaveLength(2)
+    expect(block.queryAllByRole("link")).toHaveLength(0)
     expect(block.getByText(/no longer in your lists/)).toBeInTheDocument()
   })
 
@@ -160,14 +189,13 @@ describe("Home's Tailored resumes block", () => {
     expect(screen.queryByRole("region", { name: "Tailored resumes" })).toBeNull()
   })
 
-  it("shows 5 rows, then the rest on request; skipped jobs are a note, not rows", async () => {
-    const many = Array.from({ length: 7 }, (_, i) => ({ jobId: jobs[i].id, title: jobs[i].title, company: jobs[i].company, outcome: "ready" as const }))
-    const b = summary({ total: 8, jobs: [...many, { jobId: jobs[7].id, title: "Skipped one", company: "X", outcome: "skipped" }], ready: 7, needsLook: 0, skipped: 1 })
+  it("shows 5 rows, then the rest on request; skipped jobs aren't shown", async () => {
+    const many = Array.from({ length: 7 }, (_, i) => ({ jobId: jobs[i].id, title: jobs[i].title, company: jobs[i].company, outcome: "failed" as const }))
+    const b = summary({ total: 8, jobs: [...many, { jobId: jobs[7].id, title: "Skipped one", company: "X", outcome: "skipped" }], ready: 0, needAnswers: 0, failed: 7, skipped: 1 })
     renderWith(<TailoredBatch latest={b} today={FAKE_TODAY} />, { running: false, last: null })
     await flush()
     const block = within(screen.getByRole("region", { name: "Tailored resumes" }))
     expect(block.getAllByRole("link")).toHaveLength(5)
-    expect(block.getByText(/1 skipped: saved, skipped or tailored before its turn/)).toBeInTheDocument()
     fireEvent.click(block.getByRole("button", { name: /Show 2 more/ }))
     expect(block.getAllByRole("link")).toHaveLength(7)
     expect(block.queryByText("Skipped one")).toBeNull()
@@ -185,14 +213,14 @@ describe("following a batch", () => {
     expect(screen.getByRole("status")).not.toHaveTextContent(/Tailor/)
   })
 
-  it("one toast at the end: how many are ready and need a look, with a link to To apply", async () => {
+  it("one toast at the end: how many are ready, need answers and couldn't be tailored, with a link to To apply", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     const r = renderWith(<p>New matches</p>, running(3, "9"), "/new")
     await flush()
     r.set(ended(summary()))
     await act(async () => vi.advanceTimersByTime(2000))
     const toast = screen.getByRole("status")
-    expect(toast).toHaveTextContent("Tailored your To apply list · 1 resume ready, 2 need a look")
+    expect(toast).toHaveTextContent("Tailored your To apply list · 1 resume ready, 1 needs answers, 1 couldn't be tailored")
     expect(within(toast).getByRole("link", { name: "Open To apply" })).toHaveAttribute("href", "/to-apply")
     expect(nav.refresh).toHaveBeenCalled()
   })
@@ -201,7 +229,7 @@ describe("following a batch", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     const r = renderWith(<p>Home</p>, running(2, "9"), "/")
     await flush()
-    r.set(ended(summary({ state: "stopped", stopReason: "Claude Code isn't signed in", jobs: summary().jobs.slice(0, 1), ready: 1, needsLook: 0 })))
+    r.set(ended(summary({ state: "stopped", stopReason: "Claude Code isn't signed in", jobs: summary().jobs.slice(0, 1), ready: 1, needAnswers: 0, failed: 0 })))
     await act(async () => vi.advanceTimersByTime(2000))
     const toast = screen.getByRole("status")
     expect(toast).toHaveTextContent("Tailoring stopped · 1 resume ready")
@@ -214,7 +242,7 @@ describe("following a batch", () => {
     const r = renderWith(<p>To apply</p>, running(1, "9"), "/to-apply")
     await flush()
     const one = summary().jobs[0]
-    r.set(ended(summary({ trigger: "save", total: 1, jobs: [{ ...one, outcome: "ready" }], ready: 1, needsLook: 0 })))
+    r.set(ended(summary({ trigger: "save", total: 1, jobs: [{ ...one, outcome: "ready" }], ready: 1, needAnswers: 0, failed: 0 })))
     await act(async () => vi.advanceTimersByTime(2000))
     const toast = screen.getByRole("status")
     expect(toast).toHaveTextContent(`Tailored · ${one.company}'s resume is ready`)
@@ -226,9 +254,9 @@ describe("following a batch", () => {
     const r = renderWith(<p>New matches</p>, running(1, "9"), "/new")
     await flush()
     const one = summary().jobs[2]
-    r.set(ended(summary({ trigger: "save", total: 1, jobs: [one], ready: 0, needsLook: 1 })))
+    r.set(ended(summary({ trigger: "save", total: 1, jobs: [one], ready: 0, needAnswers: 0, failed: 1 })))
     await act(async () => vi.advanceTimersByTime(2000))
-    expect(screen.getByRole("status")).toHaveTextContent("Couldn't tailor · 1 resume needs a look")
+    expect(screen.getByRole("status")).toHaveTextContent("Couldn't tailor · 1 jobFinished at 7:21 AM")
   })
 
   it("a queue run that takes over from a job page's run still tells that job how it ended", async () => {
@@ -295,5 +323,78 @@ describe("To apply: each job's resume", () => {
     renderWith(<ToApply />, { running: false, last: null }, "/to-apply")
     await flush()
     expect(screen.queryByText("No resume yet")).toBeNull()
+  })
+})
+
+describe("the usage-limit pause", () => {
+  const saved = jobs.filter((j) => j.status === "saved")
+
+  it("a waiting job says why; a ready one doesn't", async () => {
+    const resumes: Record<string, ToApplyResume> = { [saved[0].id]: { status: "waiting", pdfId: null }, [saved[1].id]: { status: "ready", pdfId: 4 } }
+    renderWith(<ToApply resumes={resumes} />, { running: false, last: null, pause: PAUSE }, "/to-apply")
+    await flush()
+    expect(screen.getAllByText("Claude's usage limit, until 3:00 PM")).toHaveLength(1)
+  })
+
+  it("looks again once its time has come, and starts the queue once", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    const restart = vi.fn(async () => {})
+    // It never saw the pause itself (the 7:00 run hit the limit while this tab sat idle).
+    const r = renderWith(<p>Home</p>, { running: false, last: null }, "/", restart)
+    await flush()
+    expect(restart).not.toHaveBeenCalled()
+    r.set({ running: false, last: null, restart: true })
+    await act(async () => vi.advanceTimersByTime(60_000))
+    await act(async () => vi.advanceTimersByTime(60_000))
+    expect(restart).toHaveBeenCalledTimes(1)
+  })
+
+  it("a waiting job a run by hand is about to take doesn't say it waits", async () => {
+    renderWith(<ToApply resumes={{ [saved[0].id]: { status: "waiting", pdfId: null } }} />, { ...running(1, "9"), pause: PAUSE }, "/to-apply")
+    await flush()
+    expect(screen.queryByText(/Claude's usage limit/)).toBeNull()
+  })
+
+  it("Home: another kind of stop isn't put down to the limit, and a stop with nothing left waiting is gone", async () => {
+    const auth = summary({ state: "stopped", stopReason: "Claude Code isn't signed in", jobs: [], waiting: 2 })
+    renderWith(<TailoredBatch latest={auth} today={FAKE_TODAY} />, { running: false, last: null, pause: PAUSE })
+    await flush()
+    expect(screen.getByRole("region", { name: "Tailored resumes" })).toHaveTextContent("The rest wait in To apply for the next morning check")
+    cleanup()
+    renderWith(<TailoredBatch latest={{ ...auth, waiting: 0 }} today={FAKE_TODAY} />, { running: false, last: null })
+    await flush()
+    expect(screen.queryByRole("region", { name: "Tailored resumes" })).toBeNull()
+  })
+
+  it("starts it when the app is opened after the reset", async () => {
+    const restart = vi.fn(async () => {})
+    renderWith(<p>Home</p>, { running: false, last: null, restart: true }, "/", restart)
+    await flush()
+    expect(restart).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("after a save", () => {
+  it("still looks for the run it started when the save's response brings new copies of the actions", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] })
+    const read = vi.fn(async (): Promise<TailorRunState> => ({ running: false, last: null }))
+    const tree = (list: Job[]) => (
+      <LifecycleProvider key="one" jobs={list} today={FAKE_TODAY} lastRun={FAKE_RUN} aging={FAKE_SETTINGS.aging} cutoff={FAKE_SETTINGS.cutoff}>
+        <TailorProvider start={async () => ({ ok: true, state: { running: false, last: null } })} read={read}>
+          <p>Home</p>
+        </TailorProvider>
+      </LifecycleProvider>
+    )
+    const fresh = jobs.find((j) => j.status === "new")!
+    const after = jobs.map((j) => (j.id === fresh.id ? { ...j, status: "saved" as const } : j))
+    const { rerender } = render(tree(jobs))
+    await flush()
+    rerender(tree(after))
+    await flush()
+    rerender(tree(after)) // a new start action, the same jobs
+    await flush()
+    read.mockClear()
+    await act(async () => vi.advanceTimersByTime(41_000))
+    expect(read).toHaveBeenCalledTimes(5)
   })
 })

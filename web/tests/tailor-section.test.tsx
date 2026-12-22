@@ -37,6 +37,7 @@ const resume = (over: Partial<TailoredResume> = {}): TailoredResume => ({
   needsAnswers: true,
   keywords: { base: 42, tailored: 42, gained: [], missing: [{ term: "GraphQL", status: "ask" }, { term: "MySQL", status: "never_used" }] },
   questions: [
+    { heading: "Questions the job asks", items: ["The job asks: Can you travel?"] },
     { heading: "Keywords you might have", items: ["GraphQL (required keyword) isn't anywhere in the library."] },
     { heading: "Library additions to consider", items: ["Add the stack to the dashboards bullet."] },
   ],
@@ -89,10 +90,28 @@ describe("the Tailored resume section", () => {
     expect(document.activeElement).toBe(section().getByRole("button", { name: "Tailoring…" }))
   })
 
-  it("no Needs answers chip when the questions file has none to show", async () => {
-    renderJob({ tailored: { latest: resume({ questions: [{ heading: "Library additions to consider", items: ["x"] }] }), sent: null, plan: { kind: "replace" } } })
+  it("only suggestions: no chip, no questions, and the suggestions stay closed until asked for", async () => {
+    renderJob({ tailored: { latest: resume({ needsAnswers: false, questions: resume().questions.slice(1) }), sent: null, plan: { kind: "replace" } } })
     await flush()
     expect(screen.queryByRole("link", { name: "Needs answers" })).not.toBeInTheDocument()
+    expect(section().getByText("No questions. This resume is ready.")).toBeInTheDocument()
+    const toggle = section().getByRole("button", { name: "Suggestions (2)" })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(section().getByText("Library additions to consider")).not.toBeVisible()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(section().getByText("Library additions to consider")).toBeVisible()
+    expect(section().getByText(/GraphQL \(required keyword\)/)).toBeVisible()
+  })
+
+  it("while Claude's usage limit is reached: still tailors by hand, and says it may stop too", async () => {
+    const start = vi.fn(async () => ({ ok: true as const, state: idle }))
+    renderJob({ start, tailored: { latest: resume(), sent: null, plan: { kind: "replace" } }, state: { ...idle, pause: { until: "2099-01-01T00:00:00.000Z", at: "3:00 PM", known: true, resumes: true } } })
+    await flush()
+    expect(section().getByText("Claude's usage limit was reached, so this may stop too before it resets (3:00 PM).")).toBeInTheDocument()
+    fireEvent.click(section().getByRole("button", { name: "Tailor again" }))
+    await flush()
+    expect(start).toHaveBeenCalledWith(job.id)
   })
 
   it("starts a run and shows its step while it goes", async () => {
@@ -126,10 +145,10 @@ describe("the Tailored resume section", () => {
     expect(s.getByText("Made Dec 20 at 2:16 PM")).toBeInTheDocument()
     expect(s.getByText("Same as your base resume.")).toBeInTheDocument()
     expect(s.getByText("No keywords gained.")).toBeInTheDocument()
-    expect(s.getByText("You might have these · see Questions below")).toBeInTheDocument()
+    expect(s.getByText("You might have these · see Suggestions below")).toBeInTheDocument()
     expect(s.getByText("Your library says you've never used these")).toBeInTheDocument()
-    expect(s.getByRole("heading", { name: /Questions to answer/ })).toHaveTextContent("Questions to answer1") // additions aren't counted
-    expect(s.getByText("Library additions to consider")).toBeInTheDocument()
+    expect(s.getByRole("heading", { name: /Questions to answer/ })).toHaveTextContent("Questions to answer1") // suggestions aren't counted
+    expect(s.getByRole("button", { name: "Suggestions (2)" })).toBeInTheDocument()
     expect(s.getByText("Tailoring again replaces this resume.")).toBeInTheDocument()
     expect(s.getByRole("button", { name: "Tailor again" })).not.toHaveAttribute("aria-disabled")
     expect(screen.getByRole("link", { name: "Needs answers" })).toHaveAttribute("href", "#tailor-questions")

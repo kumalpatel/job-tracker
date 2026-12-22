@@ -3,9 +3,9 @@
  * From one of Home's blocks (?from=home) it's Home. With no ?from= it's the page you came from in
  * this tab, or Home when there's none (a typed URL, an old link). The nav then shows the page you're on.
  *
- * Home's Tailored resumes block needs a batch from today: this file adds one for a new job (and a
- * resume, so its page says Tailor again) and takes both out again at the end, so the other tests'
- * Home is unchanged.
+ * Home's Tailored resumes block shows a To apply job that couldn't be tailored today: this file
+ * saves a new job and adds such a run, and puts both back at the end, so the other tests' Home is
+ * unchanged.
  */
 import { DatabaseSync } from "node:sqlite"
 
@@ -14,7 +14,6 @@ import { expect, test, type Page } from "@playwright/test"
 let jobId = ""
 let title = ""
 let batchId = 0
-const FOLDER = "applications/e2e-back-link"
 
 function withDb<T>(fn: (db: DatabaseSync) => T): T {
   const file = process.env.E2E_DB
@@ -37,16 +36,16 @@ test.beforeAll(() => {
     title = job.title
     const now = new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00")
     batchId = Number(db.prepare("INSERT INTO tailor_batches (trigger, started_at, finished_at, state, total) VALUES ('daily', ?, ?, 'done', 1)").run(now, now).lastInsertRowid)
-    db.prepare("INSERT INTO tailor_batch_jobs (batch_id, job_id, position, outcome, folder, finished_at) VALUES (?, ?, 0, 'ready', ?, ?)").run(batchId, job.id, FOLDER, now)
-    db.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, ?, ?, ?)").run(job.id, FOLDER, now, now)
+    db.prepare("INSERT INTO tailor_batch_jobs (batch_id, job_id, position, outcome, error, finished_at) VALUES (?, ?, 0, 'failed', ?, ?)").run(batchId, job.id, JSON.stringify({ kind: "error", message: "the build didn't run" }), now)
+    db.prepare("UPDATE jobs SET status = 'saved' WHERE id = ?").run(job.id)
   })
 })
 
 test.afterAll(() => {
-  // Only the rows this file added.
+  // Only what this file changed.
   withDb((db) => {
     db.prepare("DELETE FROM tailor_batches WHERE id = ?").run(batchId)
-    db.prepare("DELETE FROM applications WHERE folder = ?").run(FOLDER)
+    db.prepare("UPDATE jobs SET status = 'new' WHERE id = ?").run(Number(jobId))
   })
 })
 
@@ -60,7 +59,7 @@ async function open(page: Page, url: string) {
 const backLink = (page: Page) => page.getByRole("link", { name: /^Back to / }).first()
 const current = (page: Page) => page.getByRole("navigation", { name: "Main" }).first().locator('a[aria-current="page"]')
 
-test("Home's Tailored resumes → job → Tailor again → Back goes to Home", async ({ page }) => {
+test("Home's Tailored resumes → job → Tailor resume → Back goes to Home", async ({ page }) => {
   const errors = await open(page, "/")
   const row = page.getByRole("region", { name: "Tailored resumes" }).getByRole("link", { name: title })
   await expect(row).toHaveAttribute("href", `/job/${jobId}?from=home#tailor`)
@@ -69,8 +68,8 @@ test("Home's Tailored resumes → job → Tailor again → Back goes to Home", a
   await expect(backLink(page)).toHaveText("Back to Home")
   await expect(backLink(page)).toHaveAttribute("href", "/")
 
-  // Tailor again: the run, its toast and the refresh after it leave the back link alone.
-  await page.getByRole("button", { name: "Tailor again" }).click()
+  // Tailor resume: the run, its toast and the refresh after it leave the back link alone.
+  await page.getByRole("button", { name: "Tailor resume" }).click()
   await expect(page.getByText("the test's fake tailor stopped here").first()).toBeVisible({ timeout: 20_000 })
   await page.waitForLoadState("networkidle")
   await expect(backLink(page)).toHaveText("Back to Home")

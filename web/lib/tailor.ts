@@ -19,8 +19,9 @@ import path from "node:path"
 
 import { db, dbPath, localDay, localTime, utcNow } from "./db"
 import { isAlive, projectDir, uvCommand } from "./run"
-import { readBatch, readBatchSettings, readQueuedCount, readUntailoredCount } from "./tailor-batch"
-import { parseQuestions, MISSING_ORDER, type BatchProgress, type MissingStatus, type PreviousRun, type Tailored, type TailoredResume, type TailorFailure, type TailorPlan, type TailorRunState, type ToApplyResume } from "./tailor-shared"
+import { putBackRestart, readBatch, readBatchSettings, readPause, readQueuedCount, readUntailoredCount, takeRestart } from "./tailor-batch"
+import { folderPath, readQuestions, resumeOutcome } from "./tailor-files"
+import { needsAnswers, MISSING_ORDER, type BatchProgress, type MissingStatus, type PreviousRun, type Tailored, type TailoredResume, type TailorFailure, type TailorPlan, type TailorRunState, type ToApplyResume } from "./tailor-shared"
 
 const SENT_STATUSES = ["applied", "interviewing", "offer"]
 
@@ -30,7 +31,6 @@ export const tailorLog = () => path.join(path.dirname(dbPath()), "logs", "last-t
 export const batchLog = () => path.join(path.dirname(dbPath()), "logs", "last-tailor-batch.log")
 /** The queue worker a save starts. Appended to, not overwritten: a start that finds a worker going exits at once and mustn't wipe its log. */
 export const queueLog = () => path.join(path.dirname(dbPath()), "logs", "tailor-queue.log")
-export const applicationsRoot = () => path.join(projectDir(), "applications")
 
 type Spawned = { pid: number; at: string; jobId: string | null; batch: boolean; exited: boolean; code: number | null; /** The progress file as it was at the spawn. */ fileStamp: string }
 const holder = globalThis as unknown as { __jobTrackerTailor?: Spawned }
@@ -118,8 +118,16 @@ function previousOf(raw: unknown): PreviousRun | null {
   return { jobId: idOf(p.job_id), company: str(p.company), title: str(p.title), startedAt: str(p.started_at), exitCode, failure: failureOf(p.error, exitCode) }
 }
 
-/** Where tailoring stands: a run going (with its step), or how the last one ended. */
+/** Where tailoring stands: a run going (with its step), or how the last one ended, and the usage-limit pause. */
 export function readTailorState(): TailorRunState {
+  const state = readRun()
+  const { pause, over } = readPause()
+  if (pause) return { ...state, pause }
+  // With the switch off nothing is tailored on its own, what a run started by hand left included.
+  return over && !state.running && readBatchSettings().on && readQueuedCount() > 0 ? { ...state, restart: true } : state
+}
+
+function readRun(): TailorRunState {
   const p = readJson(tailorProgressFile())
   const batch = batchOf(p?.batch)
   // A batch's "started_at" is its current job's; the batch's own start is in its field.
@@ -235,9 +243,11 @@ export function startTailorBatch(): Promise<StartTailorResult> {
 /**
  * A save queued its job: start `python -m tailor --queue` in the background, and don't wait for it.
  * Python keeps it to one worker (tailor-queue.lock): if one is going, or waiting for a job page's
- * run to finish, this start exits at once and that worker takes the job. Never throws.
+ * run to finish, this start exits at once and that worker takes the job. Nothing starts while
+ * Claude's usage limit is reached: the job waits in the queue. Never throws.
  */
-export function kickTailorQueue(): void {
+export function kickTailorQueue(onFailed: () => void = () => {}): void {
+  if (readPause().pause) return
   const project = projectDir()
   const log = queueLog()
   let out: number
@@ -246,6 +256,7 @@ export function kickTailorQueue(): void {
     out = openSync(/*turbopackIgnore: true*/ log, "a")
   } catch (e) {
     console.error("[tailor] couldn't open the queue log:", (e as Error).message)
+    onFailed()
     return
   }
   try {
@@ -255,13 +266,25 @@ export function kickTailorQueue(): void {
       stdio: ["ignore", out, out],
       env: process.env,
     })
-    child.once("error", (e) => console.error("[tailor] the queue worker didn't start:", e.message))
+    child.once("error", (e) => {
+      console.error("[tailor] the queue worker didn't start:", e.message)
+      onFailed()
+    })
     child.unref()
   } catch (e) {
     console.error("[tailor] the queue worker didn't start:", (e as Error).message)
+    onFailed()
   } finally {
     closeSync(out)
   }
+}
+
+/**
+ * The usage-limit pause is over and jobs still wait: start the queue again. Whichever tab asks
+ * first takes the record of the pause with it, so the queue is started once however many are open.
+ */
+export function restartQueue(): void {
+  if (readTailorState().restart && takeRestart()) kickTailorQueue(putBackRestart)
 }
 
 async function spawnTailor(jobId: string | null): Promise<StartTailorResult> {
@@ -307,7 +330,7 @@ async function spawnTailor(jobId: string | null): Promise<StartTailorResult> {
 
 /* ---------------- a job's tailored resume ---------------- */
 
-type Row = { id: number; folder: string; created_at: string; updated_at: string; needs_answers: number; sent_at: string | null }
+type Row = { id: number; folder: string; created_at: string; updated_at: string; sent_at: string | null }
 
 /** When the job was first applied (or later); "" if it is but the history doesn't say; null if never. Mirrors output.applied_at. */
 function appliedAt(jobId: number): string | null {
@@ -318,23 +341,6 @@ function appliedAt(jobId: number): string | null {
   if (row?.at) return row.at
   const s = conn.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as { status: string } | undefined
   return s && SENT_STATUSES.includes(s.status) ? "" : null
-}
-
-/**
- * A folder as tailor stores it (relative to the project, or absolute), resolved, but only if it's
- * directly inside applications/. Anything else is never read or served.
- */
-export function folderPath(stored: string): string | null {
-  const root = applicationsRoot()
-  const full = path.resolve(root, "..", stored)
-  if (path.dirname(full) !== root) return null
-  try {
-    // Symlinks could point anywhere: the real path must still be inside the real root.
-    const real = realpathSync(/*turbopackIgnore: true*/ full)
-    return path.dirname(real) === realpathSync(/*turbopackIgnore: true*/ root) ? real : null
-  } catch {
-    return full // missing on disk: callers check existsSync
-  }
 }
 
 const isMissingStatus = (v: unknown): v is MissingStatus => typeof v === "string" && (MISSING_ORDER as string[]).includes(v)
@@ -361,11 +367,7 @@ function readResume(row: Row, sent: boolean): TailoredResume {
         : []
       keywords = { base, tailored, gained: strings(km.gained), missing }
     }
-    try {
-      questions = parseQuestions(readFileSync(/*turbopackIgnore: true*/ path.join(dir, "questions.md"), "utf8"))
-    } catch {
-      questions = []
-    }
+    questions = readQuestions(dir) ?? []
   }
   return {
     id: row.id,
@@ -374,7 +376,7 @@ function readResume(row: Row, sent: boolean): TailoredResume {
     madeTime: localTime(row.updated_at),
     present,
     sent,
-    needsAnswers: row.needs_answers === 1,
+    needsAnswers: needsAnswers(questions),
     keywords,
     questions,
   }
@@ -401,7 +403,7 @@ export function planFor(rows: Pick<Row, "created_at" | "sent_at">[], applied: st
 export function readTailored(jobId: string): Tailored {
   const id = Number(jobId)
   const all = db()
-    .prepare("SELECT id, folder, created_at, updated_at, needs_answers, sent_at FROM applications WHERE job_id = ? ORDER BY updated_at DESC, id DESC")
+    .prepare("SELECT id, folder, created_at, updated_at, sent_at FROM applications WHERE job_id = ? ORDER BY updated_at DESC, id DESC")
     .all(id) as Row[]
   // Only folders directly inside applications/ (tailor replaces nothing else, and the app reads nothing else).
   const rows = all.filter((r) => folderPath(r.folder) !== null)
@@ -433,12 +435,13 @@ export function resumePdfPath(applicationId: number): string | null {
  * Jobs with none of those are left out ("none").
  */
 export function readToApplyResumes(): Record<string, ToApplyResume> {
-  let rows: { id: number; app_id: number | null; needs: number | null; queued: number; failed: number }[]
+  let rows: { id: number; app_id: number | null; folder: string | null; needs: number | null; queued: number; failed: number }[]
   try {
     rows = db()
       .prepare(
         `SELECT j.id,
                 (SELECT a.id FROM applications a WHERE a.job_id = j.id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS app_id,
+                (SELECT a.folder FROM applications a WHERE a.job_id = j.id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS folder,
                 (SELECT a.needs_answers FROM applications a WHERE a.job_id = j.id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS needs,
                 EXISTS (SELECT 1 FROM tailor_queue q WHERE q.job_id = j.id) AS queued,
                 EXISTS (SELECT 1 FROM tailor_batch_jobs b WHERE b.job_id = j.id AND b.outcome = 'failed') AS failed
@@ -450,7 +453,7 @@ export function readToApplyResumes(): Record<string, ToApplyResume> {
   }
   const out: Record<string, ToApplyResume> = {}
   for (const r of rows) {
-    if (r.app_id !== null) out[String(r.id)] = { status: r.needs === 1 ? "needs_answers" : "ready", pdfId: resumePdfPath(r.app_id) ? r.app_id : null }
+    if (r.app_id !== null) out[String(r.id)] = { status: resumeOutcome(r.folder ?? "", r.needs === 1), pdfId: resumePdfPath(r.app_id) ? r.app_id : null }
     else if (r.queued) out[String(r.id)] = { status: "waiting", pdfId: null }
     else if (r.failed) out[String(r.id)] = { status: "failed", pdfId: null }
   }

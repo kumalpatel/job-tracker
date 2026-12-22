@@ -10,7 +10,7 @@
 import { AlertTriangle, Check, CircleDashed, Clock, FileText, LoaderCircle, MessageCircleQuestion } from "lucide-react"
 
 import { buttonVariants } from "@/components/ui/button"
-import type { ResumeStatus, ToApplyResume } from "@/lib/tailor-shared"
+import { pauseShort, type ResumeStatus, type ToApplyResume } from "@/lib/tailor-shared"
 import { cn } from "@/lib/utils"
 
 import { chip, press } from "./styles"
@@ -43,6 +43,14 @@ export function ResumeChip({ status, className }: { status: Shown; className?: s
       {look.label}
     </span>
   )
+}
+
+/** Why a waiting job waits, after its chip, while Claude's usage limit is reached. */
+export function WaitingWhy({ status }: { status: Shown }) {
+  const { state } = useTailor()
+  // A queue run started by hand is about to take it, pause or not.
+  if (status !== "waiting" || !state?.pause || (state.running && state.batch)) return null
+  return <span className="text-xs text-muted-foreground">{pauseShort(state.pause)}</span>
 }
 
 /** "Resume": opens the tailored PDF in a new tab. Nothing when there's no PDF yet. */
