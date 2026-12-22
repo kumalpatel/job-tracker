@@ -234,6 +234,8 @@ describe("following a batch", () => {
     const toast = screen.getByRole("status")
     expect(toast).toHaveTextContent("Tailoring stopped · 1 resume ready")
     expect(toast).toHaveTextContent("Stopped after 1 of 3: Claude Code isn't signed in.")
+    // The reason wraps, never cut off with "…".
+    expect(within(toast).getByText(/^Stopped after 1 of 3/)).not.toHaveClass("truncate")
     expect(within(toast).getByRole("link", { name: "Open To apply" })).toHaveAttribute("href", "/to-apply")
   })
 
