@@ -10,6 +10,8 @@ import { BATCH_DEFAULT, clampBatchCount, type BatchOutcome, type BatchSummary, t
 
 const OUTCOMES: BatchOutcome[] = ["ready", "needs_answers", "failed", "skipped"]
 const STATES = ["running", "done", "stopped", "failed"] as const
+/** Statuses that take a job out of the batch's rows and counts when you've moved it there since. */
+const SINCE_DONE = ["skipped", "closed"]
 
 function settingJson(key: string): unknown {
   try {
@@ -61,20 +63,22 @@ export function readBatch(id: number | null, live: (batchId: number) => boolean)
     return null // a database from before overnight tailoring
   }
   if (!row) return null
-  const jobs = (
+  const recorded = (
     db()
       .prepare(
-        `SELECT b.job_id, b.outcome, j.title, j.company, CASE WHEN ${VISIBLE} THEN 1 ELSE 0 END AS visible,
+        `SELECT b.job_id, b.outcome, j.title, j.company, j.status, CASE WHEN ${VISIBLE} THEN 1 ELSE 0 END AS visible,
                 (SELECT a.needs_answers FROM applications a WHERE a.job_id = b.job_id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS newest
          FROM tailor_batch_jobs b JOIN jobs j ON j.id = b.job_id LEFT JOIN job_scores s ON s.job_id = j.id
          WHERE b.batch_id = ? ORDER BY b.position`,
       )
-      .all(row.id) as { job_id: number; outcome: string; title: string | null; company: string | null; visible: number; newest: number | null }[]
-  ).flatMap((j) =>
-    OUTCOMES.includes(j.outcome as BatchOutcome)
-      ? [{ jobId: String(j.job_id), title: j.title ?? "", company: j.company ?? "", outcome: currentOutcome(j.outcome as BatchOutcome, j.newest), hasPage: j.visible === 1 }]
-      : [],
-  )
+      .all(row.id) as { job_id: number; outcome: string; title: string | null; company: string | null; status: string; visible: number; newest: number | null }[]
+  ).filter((j) => OUTCOMES.includes(j.outcome as BatchOutcome))
+  const reached = recorded.length
+  // A job you've since skipped or closed is done with: no row, not in the counts. One the batch
+  // itself skipped (saved, skipped or tailored before its turn) stays, for the skipped line.
+  const jobs = recorded
+    .filter((j) => j.outcome === "skipped" || !SINCE_DONE.includes(j.status))
+    .map((j) => ({ jobId: String(j.job_id), title: j.title ?? "", company: j.company ?? "", outcome: currentOutcome(j.outcome as BatchOutcome, j.newest), hasPage: j.visible === 1 }))
   const known = (STATES as readonly string[]).includes(row.state) ? (row.state as BatchSummary["state"]) : "failed"
   const state = known === "running" && !live(row.id) ? "crashed" : known
   const count = (o: BatchOutcome) => jobs.filter((j) => j.outcome === o).length
@@ -88,6 +92,7 @@ export function readBatch(id: number | null, live: (batchId: number) => boolean)
     total: row.total,
     stopReason: row.stop_reason,
     jobs,
+    reached,
     ready: count("ready"),
     needsLook: count("needs_answers") + count("failed"),
     skipped: count("skipped"),

@@ -11,6 +11,8 @@ import { DatabaseSync } from "node:sqlite"
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { batchHeadline, batchStopped } from "@/lib/tailor-shared"
+
 import { buildFixtureDb, type FixtureDb } from "./fixtures/db"
 
 vi.mock("next/cache", () => ({ cacheTag: () => {}, cacheLife: () => {}, updateTag: vi.fn() }))
@@ -85,6 +87,30 @@ describe("reading a batch", () => {
     expect([s.ready, s.needsLook]).toEqual([2, 2])
     const stored = raw.prepare("SELECT outcome FROM tailor_batch_jobs WHERE batch_id = ? ORDER BY position").all(b) as { outcome: string }[]
     expect(stored.map((r) => r.outcome)).toEqual(["needs_answers", "ready", "failed", "failed"])
+  })
+
+  it("leaves out a job skipped or closed since the batch, from the rows and the counts; the batch record is kept", () => {
+    const b = addBatch("stopped", undefined, "Claude's usage limit")
+    addJob(b, id(1), 1, "ready")
+    addJob(b, id(2), 2, "ready")
+    addJob(b, id(3), 3, "needs_answers")
+    addJob(b, id(4), 4, "skipped") // the batch's own skip stays
+    const status = (job: string, s: string) => raw.prepare("UPDATE jobs SET status = ? WHERE id = ?").run(s, Number(job))
+    const before = raw.prepare("SELECT id, status FROM jobs WHERE id IN (?, ?, ?)").all(Number(id(2)), Number(id(3)), Number(id(4))) as { id: number; status: string }[]
+    try {
+      status(id(2), "skipped") // you skipped it after the batch tailored it
+      status(id(3), "closed")
+      status(id(4), "skipped")
+      const s = batch.readBatch(null, () => false)!
+      expect(s.jobs.map((j) => [j.jobId, j.outcome])).toEqual([[id(1), "ready"], [id(4), "skipped"]])
+      expect([s.ready, s.needsLook, s.skipped]).toEqual([1, 0, 1])
+      expect(batchHeadline(s)).toBe("1 resume ready")
+      expect(batchStopped(s)).toBe("Stopped after 4 of 4: Claude's usage limit.") // still how far the batch got
+      const stored = raw.prepare("SELECT job_id, outcome FROM tailor_batch_jobs WHERE batch_id = ? ORDER BY position").all(b) as { job_id: number; outcome: string }[]
+      expect(stored.map((r) => [String(r.job_id), r.outcome])).toEqual([[id(1), "ready"], [id(2), "ready"], [id(3), "needs_answers"], [id(4), "skipped"]])
+    } finally {
+      for (const r of before) status(String(r.id), r.status)
+    }
   })
 
   it("marks a job hidden since the batch (excluded now) as having no page", () => {

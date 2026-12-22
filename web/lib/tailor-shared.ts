@@ -74,9 +74,11 @@ export type BatchSummary = {
   /** How many jobs it picked. */
   total: number
   stopReason: string | null
-  /** Every job it got to, in order (best first), skipped ones included. */
+  /** Every job it got to, in order (best first), skipped ones included, less jobs you've skipped or closed since. */
   /** hasPage false: the job has no page now (say a filter change hid it), so its row isn't a link. */
   jobs: { jobId: string; title: string; company: string; outcome: BatchOutcome; hasPage?: boolean }[]
+  /** How many jobs the batch's record says it got to, including any left out of jobs; jobs.length when absent. */
+  reached?: number
   ready: number
   /** Couldn't be tailored, or tailored with questions to answer. */
   needsLook: number
@@ -107,10 +109,10 @@ export function batchHeadline(b: Pick<BatchSummary, "ready" | "needsLook">): str
 }
 
 /** Why a batch ended early, as a sentence, or null when it tried every job. */
-export function batchStopped(b: Pick<BatchSummary, "state" | "stopReason" | "jobs" | "total">): string | null {
+export function batchStopped(b: Pick<BatchSummary, "state" | "stopReason" | "jobs" | "reached" | "total">): string | null {
   const why = b.state === "crashed" ? "it ended unexpectedly" : b.state === "stopped" || b.state === "failed" ? (b.stopReason ?? "something went wrong") : null
   if (!why) return null
-  const done = b.jobs.length
+  const done = b.reached ?? b.jobs.length
   return done === 0 ? `Stopped before the first one: ${why}.` : `Stopped after ${done} of ${b.total}: ${why}.`
 }
 
