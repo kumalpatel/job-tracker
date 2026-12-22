@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { LifecycleProvider, type LifecycleWrites } from "@/components/app/lifecycle-provider"
+import { noteVisit, resetHistory } from "@/components/app/nav-history"
 import { describeRun, finishedNotice, RunProvider, useRun, useRunProgress } from "@/components/app/run-provider"
 import { Shell } from "@/components/app/shell"
 import { Applications } from "@/components/pages/applications"
@@ -53,6 +54,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  resetHistory()
   nav.pathname = "/"
   nav.search = ""
   nav.push.mockReset()
@@ -184,6 +186,37 @@ describe("Stepping through one stage of Applications", () => {
     const saved = jobs.filter((j) => j.status === "saved")
     renderApp(<JobPage id={saved[0].id} />, `/job/${saved[0].id}`, "from=to-apply&stage=offer")
     expect(screen.getByRole("navigation", { name: "Jobs in To apply" })).toHaveTextContent(new RegExp(`of ${saved.length} in To apply`))
+  })
+})
+
+describe("Back link with no list to step through", () => {
+  const newJob = () => jobs.find((j) => j.status === "new")!
+
+  it("opened from Home (?from=home): Back to Home, with no counter", () => {
+    const job = newJob()
+    renderApp(<JobPage id={job.id} />, `/job/${job.id}`, "from=home")
+    expect(screen.getByRole("link", { name: "Back to Home" })).toHaveAttribute("href", "/")
+    expect(screen.queryByRole("navigation", { name: /^Jobs in/ })).toBeNull()
+  })
+
+  it("no ?from= and no page before it in this tab: Home, not the job's list", () => {
+    const job = newJob()
+    renderApp(<JobPage id={job.id} />, `/job/${job.id}`)
+    expect(screen.getByRole("link", { name: "Back to Home" })).toHaveAttribute("href", "/")
+  })
+
+  it("no ?from=, after another page in this tab: back to that page", () => {
+    const job = newJob()
+    noteVisit("/applications?stage=interviewing")
+    renderApp(<JobPage id={job.id} />, `/job/${job.id}`)
+    expect(screen.getByRole("link", { name: "Back to Applications · Interviewing" })).toHaveAttribute("href", "/applications?stage=interviewing")
+  })
+
+  it("Back to Home stays when the job's status changes on the page", () => {
+    const job = newJob()
+    renderApp(<JobPage id={job.id} />, `/job/${job.id}`, "from=home")
+    fireEvent.click(screen.getAllByRole("button", { name: /^Save/ })[0])
+    expect(screen.getByRole("link", { name: "Back to Home" })).toHaveAttribute("href", "/")
   })
 })
 

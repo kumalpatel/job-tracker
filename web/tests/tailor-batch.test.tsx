@@ -108,7 +108,7 @@ describe("Home's Tailored resumes block", () => {
     expect(block.getByText("1 resume ready, 2 need a look")).toBeInTheDocument()
     expect(block.getByText(/after the morning check at 7:04 AM/)).toBeInTheDocument()
     const links = block.getAllByRole("link")
-    expect(links.map((l) => l.getAttribute("href"))).toEqual(summary().jobs.map((j) => `/job/${j.jobId}#tailor`))
+    expect(links.map((l) => l.getAttribute("href"))).toEqual(summary().jobs.map((j) => `/job/${j.jobId}?from=home#tailor`))
     expect(block.getByText("Ready")).toBeInTheDocument()
     expect(block.getByText("Needs answers")).toBeInTheDocument()
     expect(block.getByText("Couldn't tailor")).toBeInTheDocument()

@@ -94,7 +94,7 @@ export function TailoredBatch({ latest, today, dailyOn = true }: { latest: Batch
                   // Hidden since the batch (a filter change, a closed listing): there's no page to open.
                   <span className="truncate font-bold">{j.title || "Untitled job"}</span>
                 ) : (
-                  <Link href={`${jobHref(j.jobId)}#tailor`} className={cn("truncate font-bold underline-offset-4 hover:underline", focusRing, "rounded-sm", stretchedLink)}>
+                  <Link href={`${jobHref(j.jobId, "home")}#tailor`} className={cn("truncate font-bold underline-offset-4 hover:underline", focusRing, "rounded-sm", stretchedLink)}>
                     {j.title || "Untitled job"}
                   </Link>
                 )}

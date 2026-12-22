@@ -391,7 +391,7 @@ export function InterviewFlag({ items: raw }: { items: EmailItem[] }) {
               )}
               <h2 id={headingId} tabIndex={-1} data-email-focus={e.id} className={cn(typeScale.sectionTitle, "outline-none")}>
                 {job ? (
-                  <Link href={`${jobHref(job.id)}#emails`} className={cn("rounded-sm underline-offset-4 hover:underline", focusRing)}>
+                  <Link href={`${jobHref(job.id, "home")}#emails`} className={cn("rounded-sm underline-offset-4 hover:underline", focusRing)}>
                     {job.title} at {job.company}
                   </Link>
                 ) : (
@@ -416,7 +416,7 @@ export function InterviewFlag({ items: raw }: { items: EmailItem[] }) {
                     Move to Interviewing
                   </Button>
                 ) : (
-                  <Link href={`${jobHref(job.id)}#emails`} className={cn(buttonVariants({ variant: "outline" }), "w-full sm:w-auto", press)}>
+                  <Link href={`${jobHref(job.id, "home")}#emails`} className={cn(buttonVariants({ variant: "outline" }), "w-full sm:w-auto", press)}>
                     Open job
                   </Link>
                 )}
@@ -512,7 +512,7 @@ export function FromYourEmail({ items: raw }: { items: EmailItem[] }) {
                   <div className="flex min-w-0 items-center gap-2">
                     <KindChip kind={e.kind} />
                     {job && !unmatched ? (
-                      <Link href={`${jobHref(job.id)}#emails`} data-email-focus={e.id} className={cn("truncate rounded-sm font-bold underline-offset-4 hover:underline", focusRing, stretchedLink)}>
+                      <Link href={`${jobHref(job.id, "home")}#emails`} data-email-focus={e.id} className={cn("truncate rounded-sm font-bold underline-offset-4 hover:underline", focusRing, stretchedLink)}>
                         {job.title}
                       </Link>
                     ) : (

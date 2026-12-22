@@ -22,6 +22,7 @@ import { CheckInPrompt } from "./check-in"
 import { useLifecycle } from "./lifecycle-provider"
 import { useRun, useRunProgress } from "./run-provider"
 import { SearchProvider, useSearch } from "./search"
+import { HistoryTracker } from "./nav-history"
 import { StepMemoryProvider } from "./step-memory"
 import { focusRing, press, shell } from "./styles"
 
@@ -53,6 +54,7 @@ const navFor = (moving: boolean) => NAV.filter((n) => moving || !n.moving)
 export function Shell({ children, moving = true }: { children: React.ReactNode; moving?: boolean }) {
   return (
     <StepMemoryProvider>
+      <HistoryTracker />
       <SearchProvider>
         <TopBar moving={moving} />
         <div className={cn(shell, "empty:hidden")}>

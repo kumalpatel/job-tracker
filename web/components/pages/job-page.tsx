@@ -6,12 +6,13 @@
  */
 import { AlertTriangle, ArrowRight, Bookmark, CalendarClock, Check, ChevronDown, History, Undo2, X } from "lucide-react"
 import Link from "next/link"
-import { useSearchParams } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef } from "react"
 
 import { OpenedReminder } from "@/components/app/check-in"
 import { MarkAppliedButton, MoveChip, PostingButton, RepostChip } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
+import { usePreviousPage } from "@/components/app/nav-history"
 import { NotFoundView } from "@/components/app/not-found-view"
 import { DoneState, StepBar, useKeys, useStepper, type Stepper } from "@/components/app/stepper"
 import { LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/status"
@@ -24,7 +25,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Kbd } from "@/components/ui/kbd"
 import { formatDate, salaryText } from "@/lib/format"
 import { dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLACE, placeOf, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
-import { fromLink, homeOf, jobHref, readListFilter } from "@/lib/routes"
+import { backTo, fromLink, HOME_BACK, homeOf, jobHref, readListFilter } from "@/lib/routes"
 import type { EmailItem } from "@/lib/email-shared"
 import { canMarkInterviewed, reachesOut, type Outreach } from "@/lib/outreach-shared"
 import type { Tailored } from "@/lib/tailor-shared"
@@ -44,6 +45,13 @@ export function JobPage({ id, about, tailored, emails = [], outreach }: { id: st
   const filter = readListFilter(from, params)
   const done = params.get("done") === "1"
   const stepper = useStepper(from, filter, job?.id ?? null, done)
+  // No list to go back to: Home when it was opened from Home; otherwise the page you came from in
+  // this tab (a typed URL or an old link has none: Home). Only the URL decides, so Tailor again,
+  // toasts and refreshes never change it.
+  const pathname = usePathname()
+  const search = params.toString()
+  const previous = usePreviousPage(search ? `${pathname}?${search}` : pathname)
+  const back = fromRaw === "home" ? HOME_BACK : backTo(previous, (other) => (other === id ? null : L.get(other)?.title))
 
   if (done) return <DoneState stepper={stepper} />
 
@@ -57,7 +65,7 @@ export function JobPage({ id, about, tailored, emails = [], outreach }: { id: st
 
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-8")}>
-      <StepBar stepper={stepper} backFallback={home} nowIn={nowIn} />
+      <StepBar stepper={stepper} backFallback={back} nowIn={nowIn} />
 
       <div className="mt-4 grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-12">
         <header className="flex flex-col gap-3 lg:col-span-8 lg:row-start-1">
