@@ -5,8 +5,9 @@ Headless calls are faked with canned answers. Tests marked `needs_builder` run t
 builder in ~/Projects/resume (xelatex); they're skipped where it isn't installed. Real builds write
 their LaTeX to ~/Projects/resume/build/tailor-*/ (the builder's generated output, gitignored).
 
-`lib` is Kumal's real library, which changes. A new test that needs particular bullets, skill levels
-or wording should use `small_lib`, a made-up one; some older tests here still rely on the real one's.
+`lib` is a small made-up library, so editing the real one can't break a test. `real_lib` is Kumal's
+own, only for tests that check it: the base resume passes the checks, Wan Hai stays out of prompts,
+and real builds fit one page.
 """
 
 from __future__ import annotations
@@ -36,14 +37,14 @@ needs_builder = pytest.mark.skipif(
 
 
 @pytest.fixture(scope="module")
-def lib() -> library.Library:
+def real_lib() -> library.Library:
     if not (RESUME_DIR / "library").is_dir():
         pytest.skip("needs ~/Projects/resume/library")
     return library.load(RESUME_DIR)
 
 
 @pytest.fixture
-def small_lib(tmp_path) -> library.Library:
+def lib(tmp_path) -> library.Library:
     """A made-up library, loaded the way the real one is, so editing the real one can't break a test."""
 
     def skill(id_, name, group, level, evidence=()):
@@ -62,25 +63,32 @@ def small_lib(tmp_path) -> library.Library:
             job("clinic", "Clinic", "primary",
                 ("report-scripts", "Wrote Python scripts that build the clinic's weekly reports"),
                 ("task-board", "Built a task board in React for the front desk")),
-            job("lab", "University Lab", "primary", ("sensor-viewer", "Built a viewer for sensor readings")),
+            job("lab", "University Lab", "primary", ("sensor-viewer", "Built a HoloLens viewer for sensor readings"))
+            | {"notes": ["Unpaid; nothing shipped to users."]},
             job("cafe", "Cafe", "additional"),
-            job("freight-co", "Freight Co", "primary", ("ledgers", "Kept ledgers in Excel")),
+            job("freight-co", "Freight Co (America) Ltd.", "primary", ("ledgers", "Kept ledgers in Excel")),
         ]},
-        "library/projects.yaml": {"projects": [{"id": "maze", "name": "Maze", "summary": "A maze solver.", "tech": ["python"], "bullets": []}]},
+        "library/projects.yaml": {"projects": [
+            {"id": "maze", "name": "Maze", "summary": "A maze solver.", "tech": ["python"], "bullets": []},
+            {"id": "recipes", "name": "Recipes", "summary": "A recipe site.", "tech": ["react"], "notes": ["Unfinished."],
+             "bullets": [{"id": "search", "text": "Built recipe search"}]},
+        ]},
         "library/skills.yaml": {
             "groups": [{"id": "languages", "label": "Languages:"}, {"id": "web", "label": "Web:"}, {"id": "other", "label": "Other:"}],
             "skills": [
-                skill("python", "Python", "languages", "professional", ["clinic"]),
+                skill("python", "Python", "languages", "professional", ["clinic", "freight-co"]),
                 skill("react", "React", "web", "professional", ["clinic"]),
                 skill("jest", "Jest", "web", "none"),
                 skill("mysql", "MySQL", "other", "none"),
+                skill("docker", "Docker", "other", "familiar"),
+                skill("unity", "Unity", "other", "project", ["lab"]),
                 skill("excel", "Excel", "other", "professional", ["freight-co"]),
             ],
         },
         "base.yaml": {
             "summary": "Software engineer who builds tools for a clinic.",
             "sections": ["summary", "skills", "experience", "additional", "projects", "education"],
-            "skills": [{"group": "languages", "items": ["python"]}, {"group": "web", "items": ["react"]}],
+            "skills": [{"group": "languages", "items": ["python"]}, {"group": "web", "items": ["react"]}, {"group": "other", "items": ["unity"]}],
             "experience": [{"job": "clinic", "bullets": ["report-scripts", "task-board"]}, {"job": "lab", "bullets": ["sensor-viewer"]}],
             "additional": [{"job": "cafe"}],
             "projects": [{"project": "maze", "show": "summary"}],
@@ -170,15 +178,15 @@ def test_resume_schema_allows_no_project_bullets(lib):
     """Projects print their one-sentence summary, never bullets: the writer can't ask for them."""
     value = base_answer(lib)
     assert not schema_errors(value, schemas.RESUME)
-    value["projects"][0] |= {"show": "bullets", "bullets": [{"id": "daily-job-pipeline", "text": None}]}
+    value["projects"][0] |= {"show": "bullets", "bullets": [{"id": "search", "text": None}]}
     assert schema_errors(value, schemas.RESUME)
 
 
 def test_tailored_projects_always_show_their_summary(lib):
     value = base_answer(lib)
-    value["projects"] = [{"project": "job-tracker"}, {"project": "revolve-3d"}]
+    value["projects"] = [{"project": "recipes"}, {"project": "maze"}]
     picks = checks.to_picks(value, lib)
-    assert picks["projects"] == [{"project": "job-tracker", "show": "summary"}, {"project": "revolve-3d", "show": "summary"}]
+    assert picks["projects"] == [{"project": "recipes", "show": "summary"}, {"project": "maze", "show": "summary"}]
     assert all(section == "experience" for section, _ in checks.picks_bullets(picks))
 
 
@@ -222,26 +230,26 @@ def test_runner_fails_cleanly(monkeypatch, stdout, code, message):
 # ---------------- code checks on the resume step's answer ----------------
 
 
-def test_base_answer_passes_and_round_trips_to_base_yaml(lib):
-    value = base_answer(lib)
-    assert checks.resume_errors(value, lib) == []
-    assert checks.to_picks(value, lib) == lib.base
+def test_base_answer_passes_and_round_trips_to_base_yaml(real_lib):
+    value = base_answer(real_lib)
+    assert checks.resume_errors(value, real_lib) == []
+    assert checks.to_picks(value, real_lib) == real_lib.base
 
 
 @pytest.mark.parametrize(
     "change, message",
     [
-        (lambda v: v["experience"][0]["bullets"].append({"id": "led-team-of-50", "text": "Led 50"}), "led-team-of-50"),
+        (lambda v: v["experience"][0]["bullets"].append({"id": "led-team-of-50", "text": "Led 50"}), "'led-team-of-50' is not one of"),
         (lambda v: v["skills"][2]["items"].append("docker"), "may not print"),  # familiar
         (lambda v: v["skills"][2]["items"].append("mysql"), "may not print"),  # none
-        (lambda v: v["skills"].append({"group": "other", "items": ["excel"]}), "may not print"),  # only Wan Hai shows it
+        (lambda v: v["skills"][2]["items"].append("excel"), "may not print"),  # only an excluded job shows it
         (lambda v: v["skills"][0]["items"].append("cobol"), "not a library skill"),
         (lambda v: v["skills"][0]["items"].append("react"), "belongs to group"),
-        (lambda v: v["experience"].append({"job": "wan-hai-lines", "bullets": [{"id": "collections-follow-up", "text": None}]}), "wan-hai-lines"),
+        (lambda v: v["experience"].append({"job": "freight-co", "bullets": [{"id": "ledgers", "text": None}]}), "'freight-co' is not a library job"),
         (lambda v: v["experience"].pop(1), "must stay"),
         (lambda v: v["experience"][1].update(bullets=[]), "at least one bullet"),
-        (lambda v: v["experience"].append({"job": "starbucks", "bullets": []}), "Additional Experience"),
-        (lambda v: v["projects"].append({"project": "gridsolver"}), "listed twice"),
+        (lambda v: v["experience"].append({"job": "cafe", "bullets": []}), "Additional Experience"),
+        (lambda v: v["projects"].append({"project": "maze"}), "listed twice"),
         (lambda v: v["projects"].append({"project": "made-up-app"}), "not a library project"),
         (lambda v: v["bullet_rank"].pop(), "bullet_rank"),
         (lambda v: v["experience"][0]["bullets"].append(dict(v["experience"][0]["bullets"][0])), "picked twice"),
@@ -253,26 +261,33 @@ def test_resume_errors(lib, change, message):
     assert any(message in e for e in checks.resume_errors(value, lib)), checks.resume_errors(value, lib)
 
 
-def test_wan_hai_never_reaches_a_prompt(lib):
-    view = json.dumps(library.prompt_view(lib))
+def test_wan_hai_never_reaches_a_prompt(real_lib):
+    view = json.dumps(library.prompt_view(real_lib))
     assert "Wan Hai" not in view and "wan-hai-lines" not in view
 
 
-def test_reworded_bullet_kept_and_unchanged_text_becomes_a_bare_id(small_lib):
-    value = base_answer(small_lib)
-    original = small_lib.bullet("clinic/report-scripts")["text"]
+def test_excluded_entries_never_reach_a_prompt(lib):
+    """Not the job, its bullets, its id as a skill's evidence, or a skill only it shows (Excel)."""
+    view = json.dumps(library.prompt_view(lib))
+    assert "Python" in view
+    assert not [x for x in ("Freight Co", "freight-co", "Excel", "excel") if x in view]
+
+
+def test_reworded_bullet_kept_and_unchanged_text_becomes_a_bare_id(lib):
+    value = base_answer(lib)
+    original = lib.bullet("clinic/report-scripts")["text"]
     value["experience"][0]["bullets"][0]["text"] = "  " + original + " "  # same words
     value["experience"][0]["bullets"][1]["text"] = "Built the front desk's React task board"
-    picks = checks.to_picks(value, small_lib)
+    picks = checks.to_picks(value, lib)
     assert picks["experience"][0]["bullets"] == ["report-scripts", {"id": "task-board", "text": "Built the front desk's React task board"}]
-    assert picks["additional"] == small_lib.base["additional"]
-    assert picks["education"] == small_lib.base["education"]
+    assert picks["additional"] == lib.base["additional"]
+    assert picks["education"] == lib.base["education"]
 
 
 def test_jobs_keep_the_base_order(lib):
     value = base_answer(lib)
     value["experience"].reverse()
-    assert [e["job"] for e in checks.to_picks(value, lib)["experience"]] == ["im-p-wellness", "asu-swe-intern"]
+    assert [e["job"] for e in checks.to_picks(value, lib)["experience"]] == ["clinic", "lab"]
 
 
 def test_match_evidence_must_be_library_ids(lib):
@@ -306,21 +321,21 @@ def overflowing_picks(lib) -> dict:
 
 
 @needs_builder
-def test_overflowing_picks_are_trimmed_to_exactly_one_page(lib, tmp_path):
-    picks = overflowing_picks(lib)
+def test_overflowing_picks_are_trimmed_to_exactly_one_page(real_lib, tmp_path):
+    picks = overflowing_picks(real_lib)
     builder = build.cli_builder(RESUME_DIR)
     first = builder(_write(tmp_path, "tailor-test-overflow-check", picks), tmp_path / "x.pdf")
     assert first.code == 2, "the fixture must overflow, or this test proves nothing"
 
     rank = [ref for _, ref in checks.picks_bullets(picks)]  # print order: the last ones are "weakest"
-    result = build.build_one_page(picks, rank, lib, builder, tmp_path, "tailor-test-overflow", tmp_path / "out.pdf")
+    result = build.build_one_page(picks, rank, real_lib, builder, tmp_path, "tailor-test-overflow", tmp_path / "out.pdf")
     assert build.page_count(result.pdf) == 1
     assert result.dropped, "something had to go"
     assert result.dropped == [r for r in reversed(rank) if r in result.dropped], "weakest first"
     for job in result.picks["experience"]:
         assert job["bullets"], f"{job['job']} lost its last bullet"
     assert [e["job"] for e in result.picks["experience"]] == ["im-p-wellness", "asu-swe-intern"]
-    assert result.picks["additional"] == lib.base["additional"]
+    assert result.picks["additional"] == real_lib.base["additional"]
     assert [p["project"] for p in result.picks["projects"]] == [p["project"] for p in picks["projects"]]
 
 
@@ -351,7 +366,7 @@ def test_stops_and_says_what_to_cut_when_nothing_more_can_go(lib, tmp_path):
 def test_uv_exiting_2_is_not_read_as_overflow(lib, tmp_path):
     """uv exits 2 on its own errors ("Failed to spawn"): no bullets may be dropped for that."""
     with pytest.raises(TailorError, match="build failed") as exc:
-        build.build_one_page(copy.deepcopy(lib.base), ["im-p-wellness/ai-chat-assistant"], lib,
+        build.build_one_page(copy.deepcopy(lib.base), ["clinic/task-board"], lib,
                              lambda *_: build.Outcome(2, "error: Failed to spawn: `build`"), tmp_path, "t", tmp_path / "o.pdf")
     assert not isinstance(exc.value, build.StillTooLong)
 
@@ -372,7 +387,7 @@ bullets shows up here instead of passing quietly."""
 
 @needs_builder
 @pytest.mark.parametrize("fixture", sorted(FIXTURES.glob("*.yaml")), ids=lambda p: p.stem)
-def test_every_test_jobs_resume_is_one_page(lib, fixture, tmp_path):
+def test_every_test_jobs_resume_is_one_page(real_lib, fixture, tmp_path):
     """Three tailored picks files shaped like real runs (fake summary, bullet text and education,
     real library ids), with projects printing their summary, fit on one page the way a tailor run
     does it: dropping the weakest job bullet until it fits, never a project."""
@@ -380,7 +395,7 @@ def test_every_test_jobs_resume_is_one_page(lib, fixture, tmp_path):
     assert all(p["show"] == "summary" and "bullets" not in p for p in picks["projects"])
     rank = [ref for _, ref in checks.picks_bullets(picks)]  # print order: the last ones are "weakest"
     out = tmp_path / "resume.pdf"
-    result = build.build_one_page(picks, rank, lib, build.cli_builder(RESUME_DIR), tmp_path, f"tailor-test-{fixture.stem}", out)
+    result = build.build_one_page(picks, rank, real_lib, build.cli_builder(RESUME_DIR), tmp_path, f"tailor-test-{fixture.stem}", out)
     assert build.page_count(out) == 1
     assert all(job["bullets"] for job in result.picks["experience"])
     assert result.picks["projects"] == picks["projects"]
@@ -440,9 +455,9 @@ def test_duplicate_terms_keep_the_strongest_kind():
 
 
 @needs_builder
-def test_score_reads_the_pdf_not_the_yaml(lib, tmp_path):
+def test_score_reads_the_pdf_not_the_yaml(real_lib, tmp_path):
     out = tmp_path / "base.pdf"
-    assert build.cli_builder(RESUME_DIR)(_write(tmp_path, "tailor-test-base", lib.base), out).code == 0
+    assert build.cli_builder(RESUME_DIR)(_write(tmp_path, "tailor-test-base", real_lib.base), out).code == 0
     text = keywords.pdf_text(out)
     assert "Python" in text
     # "Unpaid" is in the library (an ASU note), never printed: a YAML-based score would hit it.
@@ -458,7 +473,7 @@ def test_missing_keywords_are_classified(lib):
         "Docker": "ask",  # familiar
         "Kubernetes": "ask",  # required, nowhere in the library
         "Kafka": "not_in_library",  # preferred, nowhere: stays missing
-        "Excel": "left_off",  # only Wan Hai shows it
+        "Excel": "left_off",  # only an excluded job shows it
         "Unity": "in_library",
         "HoloLens": "in_library",  # in a bullet's text
     }
@@ -522,14 +537,9 @@ class FakeClaude:
         raise AssertionError(step)
 
 
-@pytest.fixture(scope="module")
-def base_pdf(lib, tmp_path_factory) -> Path:
-    if not (shutil.which("xelatex") and (RESUME_DIR / "resume_build").is_dir()):
-        pytest.skip("needs the resume builder")
-    folder = tmp_path_factory.mktemp("base")
-    out = folder / "base.pdf"
-    assert build.cli_builder(RESUME_DIR)(_write(folder, "tailor-test-base", lib.base), out).code == 0
-    return out
+@pytest.fixture
+def base_pdf(tmp_path) -> Path:
+    return write_pdf(tmp_path / "built.pdf", "Software Engineer. Python and React.")
 
 
 def copying_builder(pdf: Path):
@@ -564,11 +574,10 @@ def run_pipeline(lib, conn, root, fake, builder):
     return pipeline.tailor(job1(), conn, fake, builder, lib, root, log=lambda _m: None)
 
 
-def test_pipeline_writes_the_folder_scores_and_questions(small_lib, conn, tmp_path):
-    fake = FakeClaude(small_lib, [["not_backed"], ["backed"]])
+def test_pipeline_writes_the_folder_scores_and_questions(lib, conn, tmp_path, base_pdf):
+    fake = FakeClaude(lib, [["not_backed"], ["backed"]])
     root = tmp_path / "applications"
-    pdf = write_pdf(tmp_path / "built.pdf", "Software Engineer. Python and React.")
-    r = run_pipeline(small_lib, conn, root, fake, copying_builder(pdf))
+    r = run_pipeline(lib, conn, root, fake, copying_builder(base_pdf))
 
     assert [s for s, _ in fake.calls] == ["parse", "match", "resume", "fact check", "resume", "fact check"]
     # The writer is told what the fact check rejected; the fact check never sees the job text.
@@ -719,7 +728,7 @@ def test_v8_adds_applications_without_touching_jobs(tmp_path):
     "text, bad",
     [
         ("Built Docker images for the dashboard", "Docker"),
-        ("Tracked receivables at Wan Hai Lines", "Wan Hai"),
+        ("Tracked receivables at Freight Co", "Freight Co"),
         ("Built reports in Excel", "Excel"),
     ],
 )
@@ -838,7 +847,7 @@ def test_copies_made_after_applying_stay_unsent_and_are_replaced(lib, conn, tmp_
     assert rows[sent.folder.name] is not None and rows[second.folder.name] is None
 
 
-def test_gaps_follow_the_keyword_rules_and_arent_asked_twice(small_lib):
+def test_gaps_follow_the_keyword_rules_and_arent_asked_twice(lib):
     matched = {"direct_questions": [], "requirements": [
         {"requirement": "Experience with Jest", "kind": "preferred", "status": "gap", "evidence": [], "note": "n"},
         {"requirement": "Microsoft Excel reporting", "kind": "preferred", "status": "gap", "evidence": [], "note": "n"},
@@ -846,7 +855,7 @@ def test_gaps_follow_the_keyword_rules_and_arent_asked_twice(small_lib):
         {"requirement": "Salesforce admin", "kind": "required", "status": "gap", "evidence": [], "note": "n"},
     ]}
     missing = [{"term": "Kubernetes", "kind": "required", "status": "ask", "skill": None, "level": None}]
-    q = pipeline._questions(matched, [], missing, small_lib)
+    q = pipeline._questions(matched, [], missing, lib)
     gaps = q["Requirements the library doesn't cover"]
     assert len(gaps) == 1 and gaps[0].startswith("Salesforce")
     assert len(q["Keywords you might have"]) == 1
@@ -884,8 +893,9 @@ def test_notes_reach_prompts_only_as_limits_never_as_evidence(lib):
 
     view = library.prompt_view(lib)
     assert all("notes" not in e for e in view["jobs"] + view["projects"])
-    asu = next(j for j in view["jobs"] if j["id"] == "asu-swe-intern")
-    assert asu["limits"] == lib.jobs["asu-swe-intern"]["notes"]
+    lab = next(j for j in view["jobs"] if j["id"] == "lab")
+    assert lab["limits"] == ["Unpaid; nothing shipped to users."]
+    assert next(p for p in view["projects"] if p["id"] == "recipes")["limits"] == ["Unfinished."]
     check = prompts.fact_check([], view)
     assert '"limits" are never evidence' in check and "only a limit supports is not_backed" in check
     assert '"limits" are not evidence' in prompts.resume({}, {}, view)
