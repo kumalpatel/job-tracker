@@ -139,6 +139,27 @@ describe("reading", () => {
     })
   })
 
+  it("lists the untouched open jobs hidden only as sales roles, never one you acted on", async () => {
+    const [fresh, dup, closed] = FAKE_JOBS.filter((j) => j.status === "new" && !j.repostOf).slice(-3)
+    const saved = FAKE_JOBS.find((j) => j.status === "saved")!
+    const ids = [fresh, dup, closed, saved].map((j) => Number(fx.idOf(j.id)))
+    const c = new DatabaseSync(fx.file)
+    const bump = () => c.exec("INSERT INTO app_settings (key, value, updated_at) VALUES ('write_counter', '900', 'x') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
+    try {
+      for (const id of ids) c.prepare("UPDATE jobs SET excluded_reason = 'sales role' WHERE id = ?").run(id)
+      c.prepare("UPDATE jobs SET duplicate_of = ? WHERE id = ?").run(ids[0], ids[1])
+      c.prepare("UPDATE jobs SET listing_closed_at = 'x' WHERE id = ?").run(ids[2])
+      bump()
+      expect((await data.getSettings()).salesHidden).toEqual([{ id: String(ids[0]), title: fresh.title, company: fresh.company }])
+      expect(await data.getJob(String(ids[0]))).toBeNull()
+      expect((await data.getJob(String(ids[3])))?.status).toBe("saved")
+    } finally {
+      for (const id of ids) c.prepare("UPDATE jobs SET excluded_reason = NULL, duplicate_of = NULL, listing_closed_at = NULL WHERE id = ?").run(id)
+      bump()
+      c.close()
+    }
+  })
+
   it("counts the untouched open jobs that pass the filters", async () => {
     const c = new DatabaseSync(fx.file)
     const n = (c.prepare(

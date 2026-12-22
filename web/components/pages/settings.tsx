@@ -21,8 +21,9 @@ import { useRun } from "@/components/app/run-provider"
 import { batchWhen } from "@/components/app/tailored-batch"
 import { useTailor } from "@/components/app/tailor-provider"
 import { WhereChip } from "@/components/app/where-chip"
-import { busyButton, focusRing, press, shell, TIER_STYLE } from "@/components/app/styles"
+import { busyButton, focusRing, press, shell, TIER_STYLE, typeScale } from "@/components/app/styles"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
@@ -33,7 +34,7 @@ import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
 import { BATCH_MAX, batchHeadline, batchStep, batchStopped, pauseByHand, pauseRest, type TailorBatchInfo } from "@/lib/tailor-shared"
-import type { Filters, Resume, SourceInfo, SourceKey } from "@/lib/types"
+import type { Filters, HiddenJob, Resume, SourceInfo, SourceKey } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 /** The server actions Settings saves through (lib/actions.ts). Without them (the styleguide, tests) changes stay on the page. */
@@ -50,6 +51,7 @@ export function SettingsPage({
   filters,
   passing,
   movingPassing = 0,
+  salesHidden = [],
   filtersPending = false,
   sources,
   resume,
@@ -61,6 +63,8 @@ export function SettingsPage({
   passing: number
   /** Untouched open jobs that are Worth moving for now (not counted in `passing`). */
   movingPassing?: number
+  /** Untouched jobs hidden only because their title is a sales role. */
+  salesHidden?: HiddenJob[]
   /** The saved filters aren't the ones the lists follow yet (a re-score is due). */
   filtersPending?: boolean
   sources: SourceInfo[]
@@ -99,6 +103,7 @@ export function SettingsPage({
                 </>
               )}
             </p>
+            <SalesHidden jobs={salesHidden} updating={rescoring} stale={filtersPending} />
           </Card>
           <Card id="resume" title="Your resume" note="The score on every job comes from this.">
             <ResumePanel resume={resume} />
@@ -116,6 +121,50 @@ export function SettingsPage({
         </div>
       </div>
     </main>
+  )
+}
+
+/** How many matches the sales rule hides, and their titles, to check it isn't hiding a real engineering job. */
+function SalesHidden({ jobs, updating, stale }: { jobs: HiddenJob[]; updating: boolean; stale: boolean }) {
+  const [open, setOpen] = useState(false)
+  const n = jobs.length
+  const count = `${n === 0 ? "No" : n.toLocaleString("en-US")} ${n === 1 ? "sales role" : "sales roles"} hidden`
+  return (
+    <div id="sales" className="mt-6 flex scroll-mt-20 flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-card px-4 py-3 sm:flex-nowrap">
+      <div className="min-w-0 basis-full sm:basis-0 sm:flex-1" aria-live="polite">
+        <p className="text-sm font-semibold">{updating ? "Sales roles hidden" : count}</p>
+        <p className="text-sm text-muted-foreground">
+          {updating
+            ? "Right now: updating once the re-score is done."
+            : stale
+              ? "That count is from before the last change, which applies on the next check."
+              : "Sales titles, like Sales Engineer or Account Executive, on jobs that pass everything else."}
+        </p>
+      </div>
+      {n > 0 && (
+        // Stays mounted through a re-score: an open list stays open and the button keeps focus.
+        <Dialog open={open} onOpenChange={(next) => (!next || !updating) && setOpen(next)}>
+          <DialogTrigger render={<Button variant="outline" aria-disabled={updating || undefined} className={cn("w-full shrink-0 sm:w-auto", press, busyButton)} />}>
+            See titles
+          </DialogTrigger>
+          <DialogContent className="max-h-dvh grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle className={cn(typeScale.sectionTitle, "pr-8")}>{count}</DialogTitle>
+              <DialogDescription>Hidden by title only. Nothing is deleted. Jobs you saved, skipped or applied to stay where they are.</DialogDescription>
+            </DialogHeader>
+            {/* Focusable, so the arrow keys scroll it. */}
+            <ul tabIndex={0} aria-label="Hidden titles" className={cn("max-h-96 min-h-0 divide-y overflow-y-auto overscroll-contain rounded-xl border", focusRing)}>
+              {jobs.map((j) => (
+                <li key={j.id} className="px-4 py-2 text-sm">
+                  <p className="font-semibold wrap-anywhere">{j.title}</p>
+                  <p className="text-muted-foreground wrap-anywhere">{j.company}</p>
+                </li>
+              ))}
+            </ul>
+          </DialogContent>
+        </Dialog>
+      )}
+    </div>
   )
 }
 

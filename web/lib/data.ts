@@ -29,7 +29,7 @@ import { readTailored, readTailorState, readToApplyResumes } from "./tailor"
 import { readBatch, readBatchFailure, readBatchSettings, readQueuedCount, readToday, readUntailoredCount } from "./tailor-batch"
 import type { BatchSummary, Tailored, TailorBatchInfo, ToApplyResume } from "./tailor-shared"
 import { clampAging, clampCutoff, isFamily, isJobId, isStatus } from "./lifecycle"
-import type { AgingRule, Family, Filters, Job, RepostKind, Resume, RunInfo, Schedule, Settings, Source, SourceCheck, SourceInfo, SourceKey, Status, StatusEvent } from "./types"
+import type { AgingRule, Family, Filters, HiddenJob, Job, RepostKind, Resume, RunInfo, Schedule, Settings, Source, SourceCheck, SourceInfo, SourceKey, Status, StatusEvent } from "./types"
 
 /** The cache tag on every read; lib/actions.ts expires it after each write. */
 export const JOBS_TAG = "jobs"
@@ -427,6 +427,7 @@ function readSettings(): Settings {
     cutoff: typeof cutoff === "number" && Number.isFinite(cutoff) ? clampCutoff(cutoff) : DEFAULT_CUTOFF,
     filters: parseFilters(settingValue("filters")),
     ...passingCounts(),
+    salesHidden: readSalesHidden(),
     filtersPending: filtersPending(),
   }
 }
@@ -444,6 +445,21 @@ function passingCounts(): { passing: number; movingPassing: number } {
     )
     .get() as { passing: number; moving: number }
   return { passing: r.passing, movingPassing: r.moving }
+}
+
+/** excluded_reason of a job only the sales rule hides: SALES_REASON in job_tracker/filters.py (tests/test_sales_roles.py checks they match). */
+const SALES_REASON = "sales role"
+
+/** The untouched open jobs that would be in the lists if their title weren't a sales role, by title. */
+function readSalesHidden(): HiddenJob[] {
+  const rows = db()
+    .prepare(
+      `SELECT id, title, company FROM jobs
+       WHERE status = 'new' AND duplicate_of IS NULL AND listing_closed_at IS NULL AND excluded_reason = ?
+       ORDER BY title COLLATE NOCASE, company COLLATE NOCASE, id`,
+    )
+    .all(SALES_REASON) as { id: number; title: string; company: string }[]
+  return rows.map((r) => ({ id: String(r.id), title: r.title, company: r.company }))
 }
 
 /** How many failing boards a source lists by name; the rest are counted ("and 4 more"). */
