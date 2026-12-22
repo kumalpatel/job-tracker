@@ -158,11 +158,12 @@ export function ToastCard({
         <Icon className="size-3.5" strokeWidth={2.5} />
       </span>
       <div className="min-w-0 flex-1 basis-48">
-        <p className="text-sm">
+        <p className="text-sm break-words">
           <span className="font-bold">{action.headline}</span>
           <span className="text-muted-foreground"> · {action.where}</span>
         </p>
-        <p className="truncate text-xs text-muted-foreground">{action.detail}</p>
+        {/* A failure's detail can say why, so it wraps; elsewhere it's a job title or a time, kept to one line. */}
+        <p className={cn("text-xs text-muted-foreground", failed ? "break-words" : "truncate")}>{action.detail}</p>
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {link && (
