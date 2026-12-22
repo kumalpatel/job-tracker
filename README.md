@@ -44,7 +44,7 @@ Everything is stored in one SQLite file, `data/job_tracker.db`. The Python side 
   uv run python run_feed.py --schedule status   # is it on?
   ```
 
-It's a launchd LaunchAgent at `~/Library/LaunchAgents/local.job-tracker.daily.plist`, the only file it writes or removes (the email watcher's hourly check has its own file, below). It runs `run_feed.py --daily`: a check, an email check if that's on, then overnight tailoring (below). Its PATH includes the folders `claude` and `xelatex` were in when it was turned on, since overnight tailoring needs both (if you move either, turn it off and on again). A file set up before overnight tailoring existed has no `--daily`; opening Settings updates it by itself, keeping its database (`--schedule status` says when it's out of date, and `--schedule upgrade` updates it). It won't be changed while a check or tailoring is going, since that would stop it.
+It's a launchd LaunchAgent at `~/Library/LaunchAgents/local.job-tracker.daily.plist`, the only file it writes or removes (the email watcher's hourly check has its own file, below). It runs `run_feed.py --daily`: a check, an email check if that's on, then the morning catch-up of your To apply list (below). Its PATH includes the folders `claude` and `xelatex` were in when it was turned on, since tailoring needs both (if you move either, turn it off and on again). A file set up before overnight tailoring existed has no `--daily`; opening Settings updates it by itself, keeping its database (`--schedule status` says when it's out of date, and `--schedule upgrade` updates it). It won't be changed while a check or tailoring is going, since that would stop it.
 
 You can also run a check straight from the terminal (the dashboard notices it and reloads when it ends):
 
@@ -106,102 +106,26 @@ Each job gets `applications/<date>-<company>-<role>/` (kept out of Git): `resume
 
 Exit codes: 0 done, 1 error, 2 bad arguments, 3 the fact check still failed after 2 rewrites, 4 won't fit on one page, 5 another tailor run is already going. A run holds `data/tailor.lock` the whole time and keeps `data/tailor-progress.json` up to date (the step, and how it ended with what the fact check caught or what was dropped), which is how the dashboard follows it, whoever started it. The LaTeX for each build is in `~/Projects/resume/build/tailor-<folder>/`.
 
-## Overnight tailoring
+## Tailoring your To apply list
 
-After the daily check has collected and scored, it tailors resumes for your best new matches, one at a time, highest score first, so they're ready when you wake up. Only jobs in New matches that have never been tailored are picked; saved and skipped jobs aren't. It never changes a score or a status, and it never runs after Refresh or a re-score, only after the daily check (Refresh still works while it tailors).
+Every job you save to To apply is tailored in the background (after 15 seconds, so Undo can still take it back), one at a time, oldest first, so its resume is ready on To apply when you go to apply. Saving stays instant; if another tailor run is going, the job waits its turn. Undo, Skip, Close or Applied take it out of the queue (one already being tailored finishes). A skipped job is never tailored, and New matches are never tailored on their own. It never changes a score or a status, and Refresh still works while it tailors.
 
-- **Settings → Overnight tailoring:** the switch (on by default) and how many to tailor (default 5, 0 to 15). Each one takes about 2 minutes and uses your Claude plan. **Tailor top matches now** runs the same batch straight away (not while a check or re-score is going: the scores aren't final until it ends).
-- **Home** shows how it went that day: "3 resumes ready, 2 need a look", with a row per job that opens its Tailored resume section. "Need a look" means it couldn't be tailored, or it was tailored with questions to answer. While it runs, the block says "Tailoring 3 of 5". One toast when the batch ends, none per job.
-- **When one job fails,** the batch notes it and moves on. If it was the fact check or it won't fit on one page, later batches leave that job out; tailor it from its job page when you're ready. Any other error is tried again next time, and two in a row stop the batch. **When Claude itself fails** (usage limit, not signed in, not installed, can't be reached), the batch stops and says why; the jobs it didn't reach are picked up next time.
-
-From a terminal:
-
-```bash
-uv run python -m tailor --batch                    # what Settings says
-uv run python -m tailor --batch --count 2          # just the top 2
-uv run python run_feed.py --daily                  # a check, then the batch (what 7:00 AM runs)
-```
-
-Batch exit codes: 0 done (however each job went, or nothing to tailor), 1 error, 5 another tailor run is going, 6 stopped because Claude failed, 7 a check or re-score is going (only when started by hand). Each batch is recorded in the database (`tailor_batches`, `tailor_batch_jobs`).
-
-## Email watcher
-
-When a hiring email lands in your Gmail, the tracker notices, so you never miss an interview. It reads Gmail **read-only** (the `gmail.readonly` permission): it never sends, deletes, labels or changes an email.
-
-- **What it reads:** only likely hiring mail: senders on an applicant tracking system (Greenhouse, Lever, Workday, Ashby, Workable, iCIMS, SmartRecruiters and similar), or a subject with words like application, interview, offer or "next steps". Only mail since where the last check got to; the first check reads the last 30 days, at most 300 new emails a check (the next carries on).
-- **Sorting:** Claude sorts each email (the same `claude -p` + JSON schema setup the tailor uses, with no tools) as a confirmation, interview, rejection, offer or other, with the company, the role if it names one, and a one-line summary.
-- **Matching:** by company and role. When it isn't sure, it doesn't guess: the email shows on Home as one to match, and you pick the job.
-- **What happens:** a confirmation from an applicant tracking system marks a New or To apply job Applied (with an Undo on Home and the job page); from any other sender it's a suggestion. An interview, rejection or offer never changes a status by itself: Home and the job page show a one-click "Move to Interviewing" (Offer, Closed). An interview also gets a big flag at the top of Home and a Mac notification.
-- **What's kept:** sender, subject, date, the summary, company, role and the Gmail message id (for the "Open in Gmail" link). Never the email itself. An email sorted as "other" keeps only its ids, so it isn't read twice.
-- **When:** every hour while the Mac is awake (a second LaunchAgent, `~/Library/LaunchAgents/local.job-tracker.email.plist`), right after the 7:00 AM check, and from **Check email now** in Settings. The switch in Settings → Email turns the hourly check and the one after the morning check on or off (off until Gmail is connected).
-- **When something fails** (Gmail's sign-in expired, no internet, Claude's usage limit), Settings → Email says why, and the next hour tries again; nothing it missed is skipped. The daily job check is never affected.
-
-### Setting it up (once)
-
-You do the clicks in Google Cloud; it takes about 10 minutes.
-
-1. **Make a project.** Open [console.cloud.google.com](https://console.cloud.google.com), sign in with the Gmail account you job hunt from, and create a project (top bar → project picker → **New project**, name it "Job tracker").
-2. **Turn on the Gmail API.** **APIs & Services → Library**, search "Gmail API", open it, **Enable**.
-3. **Set up the sign-in screen.** **APIs & Services → OAuth consent screen** (it may be called **Google Auth Platform**) → **Get started**. App name "Job tracker", your address as the support email, **Audience: External**, your address as the contact email, agree, **Create**.
-4. **Add the one permission.** **Data Access → Add or remove scopes**, tick `.../auth/gmail.readonly` (filter for "gmail.readonly"), **Update**, **Save**. Add nothing else.
-5. **Let yourself in.** **Audience → Test users → Add users**, add your Gmail address.
-6. **Keep the sign-in from expiring weekly.** While the app is in "Testing", Google ends the sign-in after 7 days. On **Audience**, choose **Publish app** → **In production**. You don't need Google's verification for an app only you use; sign-in shows a "Google hasn't verified this app" warning instead (step 9). If Google won't let you publish, leave it in Testing and run step 8 again each week.
-7. **Make the client.** **Clients → Create client**, **Application type: Desktop app**, name it "Job tracker", **Create**, then **Download JSON**. Save that file as `data/gmail-client-secret.json` in this project. (`data/` is kept out of Git, and so is everything in it.)
-8. **Sign in.** In this folder:
-
-   ```bash
-   uv run python -m inbox --connect
-   ```
-
-   Your browser opens Google's sign-in.
-9. **Allow read-only access.** Choose your account. On "Google hasn't verified this app", choose **Advanced → Go to Job tracker**. Google lists what it may do: "Read all your email" with nothing else. Allow it. The terminal says "Connected to Gmail as …" and saves `data/gmail-token.json` (only you can read it).
-10. **Turn it on.** Settings → Email → **Check email every hour** (or `uv run python -m inbox --schedule on`), then **Check email now** for the first 30 days.
-11. **Notifications:** the first interview notification may need allowing: System Settings → Notifications → **Script Editor** → Allow notifications (macOS sends them through it).
-
-To disconnect: delete `data/gmail-token.json`, and remove the app at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+- **To apply** shows each job's resume: Ready or Needs answers (with a **Resume** button that opens the PDF), Tailoring…, Waiting, Couldn't tailor, or No resume yet.
+- **Each morning,** after the 7:00 AM check, it catches up on To apply jobs that still have no resume (ones that failed with an error that may go away, or were saved while the plan was out or the switch was off), oldest saved first, up to **Morning catch-up** in Settings.
+- **Settings → Resume tailoring:** the switch (on by default; off means saving doesn't tailor and the morning doesn't catch up) and the morning catch-up (default 5, 0 to 15). Each resume takes about 2 minutes and uses your Claude plan. There's no cap on saves. **Tailor my To apply list now** does the morning catch-up straight away.
+- **Home** shows today's resumes: "3 resumes ready, 2 need a look", with a row per job that opens its Tailored resume section. "Need a look" means it couldn't be tailored, or it was tailored with questions to answer. One toast when a run ends, none per job.
+- **When one job fails,** it's noted and the queue moves on. If it was the fact check or it won't fit on one page, it's never tried again; tailor it from its job page when you're ready. Any other error is tried again the next morning, and two in a row stop the run. **When Claude itself fails** (usage limit, not signed in, not installed, can't be reached), it stops and says why; the rest stay queued for the next save or the next morning.
 
 From a terminal:
 
 ```bash
-uv run python -m inbox --check                 # check now (what Check email now runs)
-uv run python -m inbox --schedule on|off|status  # the hourly check (and the one after 7:00 AM)
+uv run python -m tailor --queue                    # tailor what's waiting in the queue
+uv run python -m tailor --batch                    # catch up To apply (Settings' count), then the queue
+uv run python -m tailor --batch --count 2          # catch up just the oldest 2
+uv run python run_feed.py --daily                  # a check, then the catch-up (what 7:00 AM runs)
 ```
 
-Exit codes for `--check`: 0 done, 1 failed (Settings and the output say why), 2 bad arguments, 5 another check is going. Checks are recorded in the database (`email_checks`) and so are the emails' summaries (`email_messages`).
-
-## Networking: referrals and follow-ups
-
-For jobs in To apply and further, the job page has a **Reach out** section. The app never logs into, scrapes or calls LinkedIn, and never sends anything: it builds links you open and text you copy.
-
-1. **Find people:** the buttons open LinkedIn people searches in a new tab: your school's alumni at the company first (alumni answer most; the school comes from the Education section of `data/resume.md`), then engineers, then recruiters. If the job post names a recruiter or hiring manager, they're shown first as the best person to message (this appears once drafts are written).
-2. **Add the person** you'll message: name, role, and their LinkedIn profile link if you like (only `linkedin.com/in/…` links are accepted).
-3. **Write drafts** (about a minute, on your Claude plan): a connection note under 200 characters, a reply for when they say yes, one nudge, a recruiter check-in email and a thank-you note. They use only facts from your library, with the same rules and a separate fact check as tailoring. Pick who you're writing to, then **Copy**; the first name and the job link are filled in. **Edit** changes a draft; writing again replaces all five.
-4. **Mark asked** once you've sent the note. Home's **Follow-ups due** then reminds you: a nudge 4 days later; a check-in with the recruiter 7 days after you applied if no interview, offer or rejection email came back; and a thank-you note the day you use **Mark interviewed** (on a job in Interviewing). Each row copies its draft in one click; **Done** or **Skip** clears it. After the one nudge, 4 more days with no reply marks the person No reply and the reminders stop.
-
-**From the terminal:**
-
-```bash
-uv run python -m outreach --job 10765
-```
-
-Exit codes: 0 done, 1 error, 3 the fact check still failed after 2 rewrites (your old drafts stay), 5 drafts are already being written for another job, 6 Claude itself failed (usage limit, not signed in). One run at a time (`data/outreach.lock`); each is recorded in `outreach_runs`, which is how the job page follows it.
-
-## Adding companies
-
-The list of company job boards grows by itself: when an Indeed result's apply link points at a Greenhouse, Lever, Ashby or Workable board, that company's board is added, up to 25 new boards per check.
-
-To add one by hand, put it in `data/companies.yaml`:
-
-```yaml
-companies:
-  - { name: Acme, ats: greenhouse, slug: acme, tags: [arizona] }
-```
-
-- `ats` is `greenhouse`, `lever`, `ashby` or `workable`.
-- The `slug` is the board's name in its URL: `boards.greenhouse.io/acme`, `jobs.lever.co/acme`, `jobs.ashbyhq.com/acme` or `apply.workable.com/acme`.
-- `tags` are optional notes (`arizona`, `remote-friendly`).
-
-The next check adds any company that isn't in the database yet. Editing a company that's already there changes nothing, because the database becomes the record once a board is in it.
+Exit codes: 0 done (however each job went, nothing to tailor, or another worker took the jobs), 1 error, 6 stopped because Claude failed or the setup looks broken. Only one worker runs at a time (`data/tailor-queue.lock`), and it waits for a job page's run instead of stopping. Each run is recorded in the database (`tailor_batches`, `tailor_batch_jobs`); the queue is `tailor_queue`.
 
 Not built yet: adding a company from the dashboard, and the web-search discovery script described in SPEC.md.
 
@@ -213,9 +137,10 @@ All in `data/logs/`:
 |---|---|
 | `last-refresh.log` | The last check started from Refresh. Overwritten each time. |
 | `last-rescore.log` | The last re-score started by a Settings change. Overwritten each time. |
-| `daily.log` | Every 7:00 AM daily check, its email check and its overnight tailoring, appended. |
+| `daily.log` | Every 7:00 AM daily check, its email check and its morning catch-up of To apply, appended. |
 | `last-tailor.log` | The last tailor run started from a job page. Overwritten each time. |
-| `last-tailor-batch.log` | The last "Tailor top matches now" from Settings. Overwritten each time. |
+| `last-tailor-batch.log` | The last "Tailor my To apply list now" from Settings. Overwritten each time. |
+| `tailor-queue.log` | The tailor queue's worker, started by saving a job to To apply. Appended. |
 | `email.log` | Every hourly email check, appended. (The check after 7:00 AM is in `daily.log`.) |
 | `last-email-check.log` | The last "Check email now" from Settings. Overwritten each time. |
 | `last-outreach.log` | The last "Write drafts" from a job page. Overwritten each time. |
