@@ -10,12 +10,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { safeUrl, salaryText } from "@/lib/format"
 import { dateOf, isLockedRepost, placeOf, repostLabel, type From, type ListFilter } from "@/lib/lifecycle"
 import { jobHref } from "@/lib/routes"
+import type { ToApplyResume } from "@/lib/tailor-shared"
 import type { Family, Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 import { OpenedReminder } from "./check-in"
 import { useLifecycle, type Action } from "./lifecycle-provider"
 import { keepFocusAfter } from "./page-parts"
+import { ResumeButton, ResumeChip, useResumeStatus } from "./resume-status"
 import { JustMoved, Score } from "./status"
 import { aboveRowLink, chip, clickableRow, focusRing, press, stretchedLink } from "./styles"
 
@@ -230,8 +232,10 @@ export function justSavedLabel(r: Action | undefined): string | null {
 }
 
 /** A saved job, compact (home): title, company, when saved, and the two actions that matter. */
-export function ToApplyRow({ job, from }: { job: Job; from: From }) {
+export function ToApplyRow({ job, from, resume, known = false }: { job: Job; from: From; resume?: ToApplyResume; /** The resumes have loaded (else no chip guesses). */ known?: boolean }) {
   const { recent } = useLifecycle()
+  const status = useResumeStatus(job.id, resume)
+  const showChip = known || status === "tailoring"
   const savedWhen = useSavedWhen()
   const just = justSavedLabel(recent[job.id])
   return (
@@ -253,16 +257,18 @@ export function ToApplyRow({ job, from }: { job: Job; from: From }) {
         </div>
         <MoveBackMenu job={job} notInterested className="-mt-1 -mr-2" />
       </div>
-      {(just || job.next) && (
+      {(just || job.next || showChip) && (
         <div className="flex flex-wrap items-center gap-2">
           {just && <JustMoved label={just} />}
           {job.next && <span className="text-xs text-muted-foreground">{job.next}</span>}
+          {showChip && <ResumeChip status={status} />}
         </div>
       )}
       <OpenedReminder job={job} className={aboveRowLink} />
       <div className="flex flex-wrap items-center gap-2">
         <MarkAppliedButton job={job} className={aboveRowLink} />
         <PostingButton job={job} className={aboveRowLink} />
+        <ResumeButton jobTitle={job.title} resume={resume} size="sm" className={aboveRowLink} />
       </div>
     </li>
   )

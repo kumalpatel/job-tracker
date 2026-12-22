@@ -54,7 +54,11 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
   const plan: TailorPlan = tailored?.plan ?? { kind: "first" }
   const runningHere = !!state?.running && state.jobId === job.id
   const runningOther = state?.running && state.jobId !== job.id ? state : null
-  const lastHere = state && !state.running && state.last?.jobId === job.id ? state.last : null
+  // This job's own run, or the run a queue run took over from straight after it ended.
+  const previousHere = state?.previous?.jobId === job.id && state.previous.startedAt ? state.previous : null
+  const lastHere =
+    (state && !state.running && state.last?.jobId === job.id ? state.last : null) ??
+    (previousHere ? { startedAt: previousHere.startedAt!, failure: previousHere.failure } : null)
   // A batch that couldn't tailor it counts unless a run here since then says otherwise.
   const fromBatch = tailored?.batchFailure ?? null
   const batchNewer = !!fromBatch && (!lastHere || Date.parse(fromBatch.at) > Date.parse(lastHere.startedAt))
@@ -109,7 +113,7 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
                 {stepText(state.step, state.rewrite)}
               </p>
               <p className="text-sm text-muted-foreground">
-                {state.startedTime ? `Started at ${state.startedTime}${state.batch ? `, ${state.batch.index} of ${state.batch.total} top matches` : ""}. ` : ""}You can leave this page; it keeps going.
+                {state.startedTime ? `Started at ${state.startedTime}${state.batch ? (state.batch.total > 1 ? `, ${state.batch.index} of ${state.batch.total} in your To apply list` : "") : ""}. ` : ""}You can leave this page; it keeps going.
               </p>
             </div>
           )}
@@ -122,8 +126,8 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
           {runningOther && (
             <p className="text-sm text-muted-foreground">
               One at a time: tailoring{" "}
-              {runningOther.title && runningOther.company ? `${runningOther.title} at ${runningOther.company}` : (runningOther.company ?? (runningOther.batch ? "your top matches" : "another job"))}
-              {runningOther.batch ? ` · ${runningOther.batch.index} of ${runningOther.batch.total} top matches` : ` · ${shortStep(runningOther.step)}`}.{" "}
+              {runningOther.title && runningOther.company ? `${runningOther.title} at ${runningOther.company}` : (runningOther.company ?? (runningOther.batch ? "your To apply list" : "another job"))}
+              {runningOther.batch ? (runningOther.batch.total > 1 ? ` · ${runningOther.batch.index} of ${runningOther.batch.total} in your To apply list` : "") : ` · ${shortStep(runningOther.step)}`}.{" "}
               {runningOther.jobId && (
                 <Link href={`${jobHref(runningOther.jobId)}#tailor`} className={linkClass}>
                   Open that job
@@ -341,15 +345,15 @@ function FailureBlock({ failure, fromBatch = null }: { failure: TailorFailure; f
           <>
             {failure.message && <p className="font-mono text-xs wrap-anywhere">{failure.message}</p>}
             <p className="text-muted-foreground">
-              {fromBatch ? "Details in data/logs/daily.log (or last-tailor-batch.log, if it was started from Settings)" : "Details in data/logs/last-tailor.log"}
+              {fromBatch ? "Details in data/logs/tailor-queue.log (daily.log for the morning catch-up, last-tailor-batch.log for one started from Settings)" : "Details in data/logs/last-tailor.log"}
             </p>
           </>
         )}
         {fromBatch && (
           <p className="text-muted-foreground">
             {fromBatch.retried
-              ? "Tailoring your top matches tried this one and moved on. The next batch tries it again, or tailor it here."
-              : "Tailoring your top matches tried this one and moved on. Later batches leave it out; tailor it here when you're ready."}
+              ? "Tailoring your To apply list tried this one and moved on. The next morning catch-up tries it again, or tailor it here."
+              : "Tailoring your To apply list tried this one and moved on. It isn't tried again on its own; tailor it here when you're ready."}
           </p>
         )}
         {failure.kind === "crashed" && (

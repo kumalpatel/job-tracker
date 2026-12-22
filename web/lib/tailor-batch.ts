@@ -1,11 +1,14 @@
 import "server-only"
 
 /**
- * Overnight tailoring, read from the database (tailor/batch.py writes it): the Settings that drive
- * it, the latest batch and how each of its jobs went, and which jobs a batch would pass over.
- * Starting one ("Tailor top matches now") is in lib/tailor.ts, with the other tailor runs.
+ * Tailoring the To apply list (tailor/batch.py works the queue): the Settings that drive it, the
+ * queue itself (a save adds its job, leaving To apply takes it out), the latest run and today's
+ * runs with how each job went, and how many To apply jobs still have no resume. Starting a run
+ * ("Tailor my To apply list now", or the worker a save starts) is in lib/tailor.ts.
  */
-import { db, localDay, localTime, VISIBLE } from "./db"
+import type { DatabaseSync } from "node:sqlite"
+
+import { db, localDay, localTime, utcNow, VISIBLE } from "./db"
 import { BATCH_DEFAULT, clampBatchCount, type BatchOutcome, type BatchSummary, type BatchTrigger, type TailorBatchSettings, type TailorFailure } from "./tailor-shared"
 
 const OUTCOMES: BatchOutcome[] = ["ready", "needs_answers", "failed", "skipped"]
@@ -16,6 +19,47 @@ const SINCE_DONE = ["skipped", "closed"]
 function settingJson(key: string): unknown {
   try {
     const row = db().prepare("SELECT value FROM app_settings WHERE key = ?").get(key) as { value: string } | undefined
+    return row ? JSON.parse(row.value) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Failures that would happen again the same way: the job is never tried again (tailor/batch.py PERMANENT). */
+const PERMANENT = "('fact_check', 'too_long')"
+
+/**
+ * A To apply job the queue may tailor: tailor/batch.py ELIGIBLE, word for word in effect (a change
+ * to one must change the other). `j` is the jobs table.
+ */
+export const QUEUE_ELIGIBLE = `j.status = 'saved' AND j.listing_closed_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
+    AND NOT EXISTS (SELECT 1 FROM tailor_batch_jobs b WHERE b.job_id = j.id AND b.outcome = 'failed'
+                    AND json_extract(b.error, '$.kind') IN ${PERMANENT})`
+
+/**
+ * A save to To apply: queue the job for tailoring, if the switch is on and it can be tailored.
+ * Inside the save's own transaction. True when it's queued (so the caller starts the worker).
+ */
+export function enqueue(conn: DatabaseSync, jobId: number): boolean {
+  if (!parseBatchSettings(settingJsonOn(conn)).on) return false
+  conn.prepare(`INSERT OR IGNORE INTO tailor_queue (job_id, queued_at) SELECT j.id, ? FROM jobs j WHERE j.id = ? AND ${QUEUE_ELIGIBLE}`).run(utcNow(), jobId)
+  return !!conn.prepare("SELECT 1 FROM tailor_queue WHERE job_id = ?").get(jobId)
+}
+
+/** The job left To apply (Skip, Close, Applied, Move back, Undo of the save): out of the queue. A run already tailoring it finishes. */
+export function dequeue(conn: DatabaseSync, jobId: number): void {
+  conn.prepare("DELETE FROM tailor_queue WHERE job_id = ?").run(jobId)
+}
+
+/** The switch turned off: nothing is tailored on its own, so nothing waits either. */
+export function clearQueue(conn: DatabaseSync): void {
+  conn.prepare("DELETE FROM tailor_queue").run()
+}
+
+function settingJsonOn(conn: DatabaseSync): unknown {
+  try {
+    const row = conn.prepare("SELECT value FROM app_settings WHERE key = 'tailor_batch'").get() as { value: string } | undefined
     return row ? JSON.parse(row.value) : undefined
   } catch {
     return undefined
@@ -48,35 +92,70 @@ function currentOutcome(recorded: BatchOutcome, newestNeedsAnswers: number | nul
 }
 
 type BatchRow = { id: number; trigger: string; started_at: string; finished_at: string | null; state: string; total: number; stop_reason: string | null }
+const BATCH_COLUMNS = "id, trigger, started_at, finished_at, state, total, stop_reason"
+
+const triggerOf = (t: string): BatchTrigger => (t === "daily" || t === "save" ? t : "manual")
 
 /**
- * A batch (the latest when `id` is left out), with its jobs. `live` says whether a tailor run is
- * going for it now: a batch the database still calls running without one ended unexpectedly.
+ * A run (the latest when `id` is left out), with its jobs. `live` says whether a tailor run is
+ * going for it now: a run the database still calls running without one ended unexpectedly.
  */
 export function readBatch(id: number | null, live: (batchId: number) => boolean): BatchSummary | null {
   let row: BatchRow | undefined
   try {
     row = db()
-      .prepare(`SELECT id, trigger, started_at, finished_at, state, total, stop_reason FROM tailor_batches ${id === null ? "" : "WHERE id = ?"} ORDER BY id DESC LIMIT 1`)
+      .prepare(`SELECT ${BATCH_COLUMNS} FROM tailor_batches ${id === null ? "" : "WHERE id = ?"} ORDER BY id DESC LIMIT 1`)
       .get(...(id === null ? [] : [id])) as BatchRow | undefined
   } catch {
     return null // a database from before overnight tailoring
   }
-  if (!row) return null
-  const recorded = (
+  return row ? summarize([row], live) : null
+}
+
+/**
+ * Every run that started or finished today (`today`, an ISO day in the app's time zone) as one summary, for
+ * Home: each job once, as its latest run left it, in the order they were tailored. The state, stop
+ * reason and times are the latest run's. Null when nothing ran today.
+ */
+export function readToday(today: string, live: (batchId: number) => boolean): BatchSummary | null {
+  let rows: BatchRow[]
+  try {
+    // Newest first; a day holds a run per save at most, so 200 is far more than a day's worth.
+    // Started or finished today: a run from 11:55 PM that ended after midnight counts too.
+    rows = (db().prepare(`SELECT ${BATCH_COLUMNS} FROM tailor_batches ORDER BY id DESC LIMIT 200`).all() as BatchRow[]).filter(
+      (r) => localDay(r.started_at) === today || (r.finished_at !== null && localDay(r.finished_at) === today),
+    )
+  } catch {
+    return null
+  }
+  return rows.length ? summarize(rows.reverse(), live) : null
+}
+
+/** Runs (oldest first) as one summary: the last one's state, every job once (its latest record). */
+function summarize(runs: BatchRow[], live: (batchId: number) => boolean): BatchSummary {
+  const row = runs[runs.length - 1]
+  const ids = runs.map((r) => r.id)
+  type JobRow = { batch_id: number; job_id: number; outcome: string; title: string | null; company: string | null; status: string; visible: number; newest: number | null }
+  const all = (
     db()
       .prepare(
-        `SELECT b.job_id, b.outcome, j.title, j.company, j.status, CASE WHEN ${VISIBLE} THEN 1 ELSE 0 END AS visible,
+        `SELECT b.batch_id, b.job_id, b.outcome, j.title, j.company, j.status, CASE WHEN ${VISIBLE} THEN 1 ELSE 0 END AS visible,
                 (SELECT a.needs_answers FROM applications a WHERE a.job_id = b.job_id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS newest
          FROM tailor_batch_jobs b JOIN jobs j ON j.id = b.job_id LEFT JOIN job_scores s ON s.job_id = j.id
-         WHERE b.batch_id = ? ORDER BY b.position`,
+         WHERE b.batch_id IN (SELECT value FROM json_each(?)) ORDER BY b.finished_at, b.id`,
       )
-      .all(row.id) as { job_id: number; outcome: string; title: string | null; company: string | null; status: string; visible: number; newest: number | null }[]
+      .all(JSON.stringify(ids)) as JobRow[]
   ).filter((j) => OUTCOMES.includes(j.outcome as BatchOutcome))
-  const reached = recorded.length
-  // A job you've since skipped or closed is done with: no row, not in the counts. One the batch
-  // itself skipped (saved, skipped or tailored before its turn) stays, for the skipped line.
-  const jobs = recorded
+  const reached = all.filter((j) => j.batch_id === row.id).length
+  // Each job once, where its latest record puts it.
+  const latest = new Map<number, JobRow>()
+  for (const j of all) {
+    latest.delete(j.job_id)
+    latest.set(j.job_id, j)
+  }
+  // A job you've since skipped or closed is done with: no row, not in the counts. One a run
+  // itself skipped (before the queue: saved, skipped or tailored before its turn) stays, for the skipped line.
+  const jobs = [...latest.values()]
     .filter((j) => j.outcome === "skipped" || !SINCE_DONE.includes(j.status))
     .map((j) => ({ jobId: String(j.job_id), title: j.title ?? "", company: j.company ?? "", outcome: currentOutcome(j.outcome as BatchOutcome, j.newest), hasPage: j.visible === 1 }))
   const known = (STATES as readonly string[]).includes(row.state) ? (row.state as BatchSummary["state"]) : "failed"
@@ -84,7 +163,7 @@ export function readBatch(id: number | null, live: (batchId: number) => boolean)
   const count = (o: BatchOutcome) => jobs.filter((j) => j.outcome === o).length
   return {
     id: row.id,
-    trigger: (row.trigger === "daily" ? "daily" : "manual") as BatchTrigger,
+    trigger: triggerOf(row.trigger),
     state,
     startedOn: localDay(row.started_at),
     startedTime: localTime(row.started_at),
@@ -99,29 +178,26 @@ export function readBatch(id: number | null, live: (batchId: number) => boolean)
   }
 }
 
-/**
- * Jobs a batch passes over: tailored already, or a batch found they can't be tailored (the fact
- * check, or too long for one page; any other error is tried again, tailor/batch.py PERMANENT). With
- * the locked-repost rule (lib/lifecycle isLockedRepost), what's left of New matches is what the next
- * batch picks from (tailor/batch.py candidates).
- */
-export function readTailoredOrTried(): string[] {
+/** How many To apply jobs the queue could still tailor (no resume yet, no failure that would repeat), for Settings. */
+export function readUntailoredCount(): number {
   try {
-    return (
-      db()
-        .prepare(
-          `SELECT job_id FROM applications UNION
-           SELECT job_id FROM tailor_batch_jobs WHERE outcome = 'failed' AND json_extract(error, '$.kind') IN ('fact_check', 'too_long')`,
-        )
-        .all() as { job_id: number }[]
-    ).map((r) => String(r.job_id))
+    return (db().prepare(`SELECT COUNT(*) AS n FROM jobs j WHERE ${QUEUE_ELIGIBLE}`).get() as { n: number }).n
   } catch {
-    return []
+    return 0
+  }
+}
+
+/** How many of those are already queued: a catch-up tailors them all, plus up to "How many" more. */
+export function readQueuedCount(): number {
+  try {
+    return (db().prepare(`SELECT COUNT(*) AS n FROM tailor_queue q JOIN jobs j ON j.id = q.job_id WHERE ${QUEUE_ELIGIBLE}`).get() as { n: number }).n
+  } catch {
+    return 0
   }
 }
 
 /**
- * Why the last batch to try this job couldn't tailor it, for its job page, when that's the latest
+ * Why the last run of the queue to try this job couldn't tailor it, for its job page, when that's the latest
  * news: no resume was made after it. Null otherwise.
  */
 export function readBatchFailure(jobId: string): { at: string; failure: TailorFailure; retried: boolean } | null {
@@ -155,6 +231,6 @@ export function readBatchFailure(jobId: string): { at: string; failure: TailorFa
       })
     : []
   const message = kind === "error" ? str(e.message).split("\n")[0] : str(e.message)
-  // Only the fact check and one page would fail the same way again; anything else is tried again.
+  // Only the fact check and one page would fail the same way again; anything else is tried again (the next 7:00 run).
   return { at: row.finished_at, failure: { kind, message, failures, questions: strings(e.questions), dropped: strings(e.dropped) }, retried: kind === "error" }
 }

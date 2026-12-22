@@ -20,7 +20,8 @@ import { storeFilters, storeLists, storeTailorBatch } from "./settings-store"
 import { awaitsAnswer, isJobId, isStatus } from "./lifecycle"
 import { startRun } from "./run"
 import { onThisComputer } from "./same-origin"
-import { startTailor, startTailorBatch, type StartTailorResult } from "./tailor"
+import { kickTailorQueue, startTailor, startTailorBatch, type StartTailorResult } from "./tailor"
+import { dequeue, enqueue } from "./tailor-batch"
 import { readSchedule, setSchedule } from "./schedule"
 import { dismissSuggestion, EmailRefused, markSeen, notTracked, pickJob, readEmailState, revertEmail, setEmailWatch, startEmailCheck, undoApplied, type EmailWatchResult, type PutAway, type StartEmailResult } from "./email"
 import type { EmailOutcome } from "./email-shared"
@@ -70,12 +71,15 @@ const currentStatus = (conn: DatabaseSync, jobId: string): Status => {
  * Moves a job from one status to another and records it in its history, tagged with the action's
  * id so Undo can take it back. Refused if the job isn't in `from` any more (changed in another tab).
  * Leaving New / To apply also forgets the opened posting: there's nothing left to ask about.
+ * Saving to To apply queues the job for tailoring (when Settings' switch is on) and starts the
+ * worker without waiting for it; any other move takes it out of the queue (TAILORING_SPEC §5).
  */
 export async function saveStatus(input: { jobId: string; from: Status; to: Status; actionId: string; reason?: string }): Promise<WriteResult> {
   const { jobId, from, to, actionId } = input ?? {}
   const reason = typeof input?.reason === "string" ? input.reason.trim().slice(0, 200) : ""
   if (!isJobId(jobId) || !isStatus(from) || !isStatus(to) || !isActionId(actionId) || from === to) return { ok: false, error: "the change wasn't valid" }
-  return write(() =>
+  let queued = false
+  const result = write(() =>
     refusing(() =>
       inTransaction((conn) => {
         if (currentStatus(conn, jobId) !== from) throw new Refused("it was changed somewhere else; reload to see it")
@@ -87,10 +91,29 @@ export async function saveStatus(input: { jobId: string; from: Status; to: Statu
           .prepare("INSERT INTO status_history (job_id, status, changed_at, note, action_id) VALUES (?, ?, ?, ?, ?)")
           .run(Number(jobId), to, now, to === "closed" ? reason || "Closed by you" : null, actionId)
         if (!awaitsAnswer(to)) conn.prepare("DELETE FROM posting_opens WHERE job_id = ?").run(Number(jobId))
+        queued = queueFor(conn, Number(jobId), to)
         bumpWriteCounter(conn)
       }),
     ),
   )
+  if (result.ok && queued) startQueue()
+  return result
+}
+
+/** In To apply: queued (if the switch is on and it can be tailored). Anywhere else: out of the queue. */
+function queueFor(conn: DatabaseSync, jobId: number, status: Status): boolean {
+  if (status === "saved") return enqueue(conn, jobId)
+  dequeue(conn, jobId)
+  return false
+}
+
+/** Starts the queue worker after the write has committed, so it sees the job. Never fails the write. */
+function startQueue() {
+  try {
+    kickTailorQueue()
+  } catch (e) {
+    console.error("[actions] the tailor queue didn't start:", e)
+  }
 }
 
 /**
@@ -118,7 +141,8 @@ export async function undoActions(input: {
     (opened !== undefined && (!isDay(opened?.date) || (opened.answer !== null && opened.answer !== "notYet")))
   )
     return { ok: false, error: "the undo wasn't valid" }
-  return write(() =>
+  let queued = false
+  const result = write(() =>
     refusing(() =>
       inTransaction((conn) => {
         const status0 = currentStatus(conn, jobId)
@@ -137,10 +161,15 @@ export async function undoActions(input: {
         if (status !== restoreTo) throw new Refused("its history doesn't match; reload to see it")
         conn.prepare("UPDATE jobs SET status = ?, status_changed_at = ? WHERE id = ?").run(status, last?.changed_at ?? utcNow(), Number(jobId))
         if (opened && awaitsAnswer(status)) upsertOpened(conn, jobId, opened.date, opened.answer)
+        // Undo of a save: out of the queue, unless it's being tailored already (that run finishes).
+        // Back in To apply (Undo of a Skip there): queued again, like a save.
+        queued = queueFor(conn, Number(jobId), status)
         bumpWriteCounter(conn)
       }),
     ),
   )
+  if (result.ok && queued) startQueue()
+  return result
 }
 
 /**
@@ -198,7 +227,7 @@ export async function saveNotYet(input: { jobId: string }): Promise<WriteResult>
   )
 }
 
-/** Overnight tailoring's switch or how many to tailor (Settings). */
+/** Tailoring the To apply list: the switch, or how many a morning catch-up adds (Settings). */
 export async function saveTailorBatch(input: { on?: boolean; count?: number }): Promise<WriteResult> {
   return write(() => storeTailorBatch(input))
 }
@@ -303,7 +332,7 @@ export async function startTailoring(jobId: unknown): Promise<StartTailorResult>
   }
 }
 
-/** Settings' "Tailor top matches now": the overnight batch, started by hand (tests and catching up). */
+/** Settings' "Tailor my To apply list now": the morning catch-up, started by hand. */
 export async function startTopMatches(): Promise<StartTailorResult> {
   if (!onThisComputer(await headers())) return { ok: false, busy: false, error: "not from this app" }
   try {

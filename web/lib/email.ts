@@ -17,6 +17,7 @@ import { db, dbPath, localDay, localTime, utcNow } from "./db"
 import { decide, EMAIL_KINDS, type EmailCheckInfo, type EmailItem, type EmailKind, type EmailOutcome, type EmailState } from "./email-shared"
 import { isAlive, projectDir, uvCommand } from "./run"
 import { agentsDir } from "./schedule"
+import { dequeue } from "./tailor-batch"
 import type { DatabaseSync } from "node:sqlite"
 
 export const EMAIL_LABEL = "local.job-tracker.email"
@@ -321,6 +322,7 @@ export function pickJob(conn: DatabaseSync, emailId: string, jobId: string): Ema
     const last = (conn.prepare("SELECT MAX(changed_at) AS t FROM status_history WHERE job_id = ?").get(job.id) as { t: string | null }).t
     const when = last && last > e.received_at ? last : e.received_at
     conn.prepare("UPDATE jobs SET status = 'applied', status_changed_at = ? WHERE id = ?").run(when, job.id)
+    dequeue(conn, job.id) // out of To apply: out of the tailor queue too
     conn.prepare("INSERT INTO status_history (job_id, status, changed_at, note, action_id) VALUES (?, 'applied', ?, 'From an email', ?)").run(job.id, when, actionId)
     const o = conn.prepare("SELECT opened_on, answer FROM posting_opens WHERE job_id = ?").get(job.id) as { opened_on: string; answer: string | null } | undefined
     opened = o ? JSON.stringify({ opened_on: o.opened_on, answer: o.answer }) : null

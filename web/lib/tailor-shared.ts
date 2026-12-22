@@ -23,9 +23,13 @@ export type TailorFailure = {
   dropped: string[]
 }
 
-/** Where an overnight batch is (tailor/batch.py): its `index`-th job (from 1) of `total`. */
+/** Where a run of the tailor queue is (tailor/batch.py): its `index`-th job (from 1) of `total` (which grows as you save more). */
 export type BatchProgress = { id: number; index: number; total: number; trigger: BatchTrigger }
-export type BatchTrigger = "daily" | "manual"
+/** save: a save to To apply started it · daily: after the 7:00 check · manual: "Tailor my To apply list now". */
+export type BatchTrigger = "daily" | "manual" | "save"
+
+/** How a single job's run ended, when a queue run took the lock straight after it (so the page still hears of it). */
+export type PreviousRun = { jobId: string | null; company: string | null; title: string | null; startedAt: string | null; exitCode: number | null; failure: TailorFailure | null }
 
 export type TailorRunState =
   | {
@@ -39,8 +43,10 @@ export type TailorRunState =
       rewrite: number | null
       startedAt: string
       startedTime: string
-      /** Set while an overnight batch is going (it tailors one job after another). */
+      /** Set while a run of the queue is going (it tailors one job after another). */
       batch?: BatchProgress | null
+      /** The single job's run this one took over from, if any. */
+      previous?: PreviousRun | null
     }
   | {
       running: false
@@ -52,16 +58,18 @@ export type TailorRunState =
         finishedTime: string | null
         exitCode: number | null
         failure: TailorFailure | null
-        /** The run was an overnight batch: how it went. Its jobId is null (no job page takes its ending). */
+        /** The run was a run of the queue: how it went. Its jobId is null (no job page takes its ending). */
         batch?: BatchSummary | null
       } | null
+      /** The single job's run the last queue run took over from: its page still shows how it ended. */
+      previous?: PreviousRun | null
     }
 
-/* ---------------- overnight tailoring ---------------- */
+/* ---------------- tailoring the To apply list ---------------- */
 
 export type BatchOutcome = "ready" | "needs_answers" | "failed" | "skipped"
 
-/** The latest overnight batch, for Home, Settings and the end-of-batch toast. */
+/** A run of the queue (or, for Home, all of today's), for Home, Settings and the end-of-run toast. */
 export type BatchSummary = {
   id: number
   trigger: BatchTrigger
@@ -71,10 +79,10 @@ export type BatchSummary = {
   startedOn: string
   startedTime: string
   finishedTime: string | null
-  /** How many jobs it picked. */
+  /** How many jobs it took on (the queue can grow while it runs). */
   total: number
   stopReason: string | null
-  /** Every job it got to, in order (best first), skipped ones included, less jobs you've skipped or closed since. */
+  /** Every job it got to, in the order they were tailored, skipped ones included (runs from before the queue), less jobs you've skipped or closed since. */
   /** hasPage false: the job has no page now (say a filter change hid it), so its row isn't a link. */
   jobs: { jobId: string; title: string; company: string; outcome: BatchOutcome; hasPage?: boolean }[]
   /** How many jobs the batch's record says it got to, including any left out of jobs; jobs.length when absent. */
@@ -85,13 +93,24 @@ export type BatchSummary = {
   skipped: number
 }
 
-/** What Home and Settings read about overnight tailoring. */
+/** What Settings reads about tailoring the To apply list. */
 export type TailorBatchInfo = {
   settings: TailorBatchSettings
   latest: BatchSummary | null
-  /** Job ids a batch passes over: tailored already, or a batch found they can't be tailored. */
-  tried: string[]
+  /** To apply jobs with no resume yet that can be tailored (no failure that would repeat). */
+  untailored: number
+  /** How many of those are queued already. */
+  queued: number
 }
+
+/**
+ * A To apply job's resume, for its card: ready / needs_answers (its newest resume), waiting (in
+ * the queue), failed (a run couldn't tailor it and nothing was made since), none (not tailored
+ * and not queued: saved while the switch was off, or before saving queued). "Tailoring…" isn't
+ * stored: it's the job the tailor run is on now.
+ */
+export type ResumeStatus = "ready" | "needs_answers" | "waiting" | "failed" | "none"
+export type ToApplyResume = { status: ResumeStatus; /** The newest resume's applications row, when its PDF is there to open. */ pdfId: number | null }
 
 /** The Settings that drive it: `app_settings` key `tailor_batch`. */
 export type TailorBatchSettings = { on: boolean; count: number }
@@ -116,8 +135,8 @@ export function batchStopped(b: Pick<BatchSummary, "state" | "stopReason" | "job
   return done === 0 ? `Stopped before the first one: ${why}.` : `Stopped after ${done} of ${b.total}: ${why}.`
 }
 
-/** "Tailoring 3 of 5". */
-export const batchStep = (p: Pick<BatchProgress, "index" | "total">) => `Tailoring ${Math.max(1, p.index)} of ${p.total}`
+/** "Tailoring 3 of 5", or just "Tailoring" for a run of one (a single save, the most common). */
+export const batchStep = (p: Pick<BatchProgress, "index" | "total">) => (p.total <= 1 ? "Tailoring" : `Tailoring ${Math.max(1, p.index)} of ${p.total}`)
 
 export type MissingStatus = "ask" | "in_library" | "not_in_library" | "left_off" | "never_used"
 export const MISSING_ORDER: MissingStatus[] = ["ask", "in_library", "not_in_library", "left_off", "never_used"]
@@ -167,8 +186,8 @@ export type Tailored = {
   /** The newest sent one, when a newer copy exists ("Open the one you sent"). */
   sent: TailoredResume | null
   plan: TailorPlan
-  /** An overnight batch couldn't tailor this job, and no resume was made since (`at`: when it gave up). */
-  batchFailure?: { at: string; failure: TailorFailure; /** The next batch tries it again (not the fact check or one page). */ retried: boolean } | null
+  /** A run of the queue couldn't tailor this job, and no resume was made since (`at`: when it gave up). */
+  batchFailure?: { at: string; failure: TailorFailure; /** The next 7:00 run tries it again (not the fact check or one page). */ retried: boolean } | null
 }
 
 /** "Step 3 of 6 · Writing the resume · rewrite 1 of 2". */
