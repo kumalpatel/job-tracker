@@ -4,6 +4,9 @@ check's rewrite loop, questions, and the output folder and its database link.
 Headless calls are faked with canned answers. Tests marked `needs_builder` run the real resume
 builder in ~/Projects/resume (xelatex); they're skipped where it isn't installed. Real builds write
 their LaTeX to ~/Projects/resume/build/tailor-*/ (the builder's generated output, gitignored).
+
+`lib` is Kumal's real library, which changes. A new test that needs particular bullets, skill levels
+or wording should use `small_lib`, a made-up one; some older tests here still rely on the real one's.
 """
 
 from __future__ import annotations
@@ -37,6 +40,78 @@ def lib() -> library.Library:
     if not (RESUME_DIR / "library").is_dir():
         pytest.skip("needs ~/Projects/resume/library")
     return library.load(RESUME_DIR)
+
+
+@pytest.fixture
+def small_lib(tmp_path) -> library.Library:
+    """A made-up library, loaded the way the real one is, so editing the real one can't break a test."""
+
+    def skill(id_, name, group, level, evidence=()):
+        return {"id": id_, "name": name, "group": group, "usage": {"level": level, "evidence": list(evidence)}}
+
+    def job(id_, company, category, *bullets):
+        return {"id": id_, "company": company, "title": "Engineer", "category": category,
+                "bullets": [{"id": b, "text": text} for b, text in bullets]}  # fmt: skip
+
+    files = {
+        "library/rules.yaml": {
+            "exclusions": [{"id": "no-freight", "entry": "freight-co", "when": {"role_family": ["tech"]}}],
+            "answers": {"work_authorization": {"status": "US citizen"}},
+        },
+        "library/experience.yaml": {"jobs": [
+            job("clinic", "Clinic", "primary",
+                ("report-scripts", "Wrote Python scripts that build the clinic's weekly reports"),
+                ("task-board", "Built a task board in React for the front desk")),
+            job("lab", "University Lab", "primary", ("sensor-viewer", "Built a viewer for sensor readings")),
+            job("cafe", "Cafe", "additional"),
+            job("freight-co", "Freight Co", "primary", ("ledgers", "Kept ledgers in Excel")),
+        ]},
+        "library/projects.yaml": {"projects": [{"id": "maze", "name": "Maze", "summary": "A maze solver.", "tech": ["python"], "bullets": []}]},
+        "library/skills.yaml": {
+            "groups": [{"id": "languages", "label": "Languages:"}, {"id": "web", "label": "Web:"}, {"id": "other", "label": "Other:"}],
+            "skills": [
+                skill("python", "Python", "languages", "professional", ["clinic"]),
+                skill("react", "React", "web", "professional", ["clinic"]),
+                skill("jest", "Jest", "web", "none"),
+                skill("mysql", "MySQL", "other", "none"),
+                skill("excel", "Excel", "other", "professional", ["freight-co"]),
+            ],
+        },
+        "base.yaml": {
+            "summary": "Software engineer who builds tools for a clinic.",
+            "sections": ["summary", "skills", "experience", "additional", "projects", "education"],
+            "skills": [{"group": "languages", "items": ["python"]}, {"group": "web", "items": ["react"]}],
+            "experience": [{"job": "clinic", "bullets": ["report-scripts", "task-board"]}, {"job": "lab", "bullets": ["sensor-viewer"]}],
+            "additional": [{"job": "cafe"}],
+            "projects": [{"project": "maze", "show": "summary"}],
+            "education": [{"id": "bs", "degree": "B.S. Computer Science", "school": "State University", "location": "Springfield"}],
+        },
+    }  # fmt: skip
+    root = tmp_path / "resume"
+    (root / "library").mkdir(parents=True)
+    for name, data in files.items():
+        (root / name).write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return library.load(root)
+
+
+def write_pdf(path: Path, text: str) -> Path:
+    """A one-page PDF with one line of plain text, made without the resume builder."""
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("ascii")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for n, obj in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, obj)
+    xref = len(out)
+    out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    path.write_bytes(out + b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref)
+    return path
 
 
 def base_answer(lib: library.Library) -> dict:
@@ -183,16 +258,15 @@ def test_wan_hai_never_reaches_a_prompt(lib):
     assert "Wan Hai" not in view and "wan-hai-lines" not in view
 
 
-def test_reworded_bullet_kept_and_unchanged_text_becomes_a_bare_id(lib):
-    value = base_answer(lib)
-    original = lib.bullet("im-p-wellness/python-automation-scripts")["text"]
+def test_reworded_bullet_kept_and_unchanged_text_becomes_a_bare_id(small_lib):
+    value = base_answer(small_lib)
+    original = small_lib.bullet("clinic/report-scripts")["text"]
     value["experience"][0]["bullets"][0]["text"] = "  " + original + " "  # same words
-    value["experience"][0]["bullets"][1]["text"] = "Built a React and Python task dashboard for clinical teams"
-    picks = checks.to_picks(value, lib)
-    assert picks["experience"][0]["bullets"][0] == "python-automation-scripts"
-    assert picks["experience"][0]["bullets"][1] == {"id": "task-management-dashboard", "text": "Built a React and Python task dashboard for clinical teams"}
-    assert picks["additional"] == lib.base["additional"]
-    assert picks["education"] == lib.base["education"]
+    value["experience"][0]["bullets"][1]["text"] = "Built the front desk's React task board"
+    picks = checks.to_picks(value, small_lib)
+    assert picks["experience"][0]["bullets"] == ["report-scripts", {"id": "task-board", "text": "Built the front desk's React task board"}]
+    assert picks["additional"] == small_lib.base["additional"]
+    assert picks["education"] == small_lib.base["education"]
 
 
 def test_jobs_keep_the_base_order(lib):
@@ -412,7 +486,7 @@ PARSED = {
 }
 MATCHED = {
     "requirements": [
-        {"requirement": "Python", "kind": "required", "status": "met", "evidence": ["python", "im-p-wellness/python-automation-scripts"], "note": "Professional use."},
+        {"requirement": "Python", "kind": "required", "status": "met", "evidence": [], "note": "Professional use."},
         {"requirement": "Kubernetes", "kind": "required", "status": "gap", "evidence": [], "note": "No Kubernetes in the library."},
     ],
     "direct_questions": [
@@ -425,6 +499,8 @@ MATCHED = {
 class FakeClaude:
     def __init__(self, lib, fact_checks):
         self.lib = lib
+        self.job = lib.base["experience"][0]
+        """The library's own ids, for evidence."""
         self.fact_checks = list(fact_checks)
         self.calls: list[tuple[str, str]] = []
 
@@ -433,14 +509,16 @@ class FakeClaude:
         if step == "parse":
             return copy.deepcopy(PARSED)
         if step == "match":
-            return copy.deepcopy(MATCHED)
+            matched = copy.deepcopy(MATCHED)
+            matched["requirements"][0]["evidence"] = ["python", f"{self.job['job']}/{self.job['bullets'][0]}"]
+            return matched
         if step == "resume":
             value = base_answer(self.lib)
             value["summary"] = "Software engineer who led a team of 12."
             return value
         if step == "fact check":
             verdicts = self.fact_checks.pop(0)
-            return {"claims": [{"claim_id": "summary", "verdict": v, "evidence": ["im-p-wellness"], "problem": None if v == "backed" else "No team lead role.", "question": None if v == "backed" else "Did you lead a team?"} for v in verdicts]}
+            return {"claims": [{"claim_id": "summary", "verdict": v, "evidence": [self.job["job"]], "problem": None if v == "backed" else "No team lead role.", "question": None if v == "backed" else "Did you lead a team?"} for v in verdicts]}
         raise AssertionError(step)
 
 
@@ -486,10 +564,11 @@ def run_pipeline(lib, conn, root, fake, builder):
     return pipeline.tailor(job1(), conn, fake, builder, lib, root, log=lambda _m: None)
 
 
-def test_pipeline_writes_the_folder_scores_and_questions(lib, conn, tmp_path, base_pdf):
-    fake = FakeClaude(lib, [["not_backed"], ["backed"]])
+def test_pipeline_writes_the_folder_scores_and_questions(small_lib, conn, tmp_path):
+    fake = FakeClaude(small_lib, [["not_backed"], ["backed"]])
     root = tmp_path / "applications"
-    r = run_pipeline(lib, conn, root, fake, copying_builder(base_pdf))
+    pdf = write_pdf(tmp_path / "built.pdf", "Software Engineer. Python and React.")
+    r = run_pipeline(small_lib, conn, root, fake, copying_builder(pdf))
 
     assert [s for s, _ in fake.calls] == ["parse", "match", "resume", "fact check", "resume", "fact check"]
     # The writer is told what the fact check rejected; the fact check never sees the job text.
@@ -759,7 +838,7 @@ def test_copies_made_after_applying_stay_unsent_and_are_replaced(lib, conn, tmp_
     assert rows[sent.folder.name] is not None and rows[second.folder.name] is None
 
 
-def test_gaps_follow_the_keyword_rules_and_arent_asked_twice(lib):
+def test_gaps_follow_the_keyword_rules_and_arent_asked_twice(small_lib):
     matched = {"direct_questions": [], "requirements": [
         {"requirement": "Experience with Jest", "kind": "preferred", "status": "gap", "evidence": [], "note": "n"},
         {"requirement": "Microsoft Excel reporting", "kind": "preferred", "status": "gap", "evidence": [], "note": "n"},
@@ -767,7 +846,7 @@ def test_gaps_follow_the_keyword_rules_and_arent_asked_twice(lib):
         {"requirement": "Salesforce admin", "kind": "required", "status": "gap", "evidence": [], "note": "n"},
     ]}
     missing = [{"term": "Kubernetes", "kind": "required", "status": "ask", "skill": None, "level": None}]
-    q = pipeline._questions(matched, [], missing, lib)
+    q = pipeline._questions(matched, [], missing, small_lib)
     gaps = q["Requirements the library doesn't cover"]
     assert len(gaps) == 1 and gaps[0].startswith("Salesforce")
     assert len(q["Keywords you might have"]) == 1
