@@ -24,6 +24,18 @@ def dbfile(tmp_path):
     return tmp_path / "job_tracker.db"
 
 
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The queue stamps jobs with the time now: make it the tests' own, so they pass at any hour."""
+
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(batch, "datetime", Fixed)
+
+
 @pytest.fixture
 def conn(dbfile):
     c = db.connect(dbfile)
