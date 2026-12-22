@@ -573,6 +573,18 @@ DROP TABLE tailor_batches;
 ALTER TABLE tailor_batches_v12 RENAME TO tailor_batches;
 """
 
+_SCHEMA_V13 = """
+-- Sales roles are hidden now (filters.is_sales_role). No table changes: every stored filter result is
+-- from before the rule, so mark them stale, as v7 did, and the dashboard re-filters and re-scores once.
+-- The write counter goes up too: an open dashboard caches its settings until the data version changes.
+INSERT INTO app_settings (key, value, updated_at)
+VALUES ('filters_applied', '"(before hiding sales roles)"', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+INSERT INTO app_settings (key, value, updated_at)
+VALUES ('write_counter', '1', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at;
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -594,6 +606,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V10),
     Migration(_SCHEMA_V11),
     Migration(_SCHEMA_V12, foreign_keys_off=True),
+    Migration(_SCHEMA_V13),
 )
 
 

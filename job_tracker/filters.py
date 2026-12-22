@@ -10,9 +10,9 @@ locations, remote flag and description.
    Product & platform, Solutions & support, IT & systems, Software. The title's head (before the
    first comma, dash, bracket or |) is read first, so "Software Engineer, Security" is Software;
    only if the head names no family is the whole title read ("Engineer - Machine Learning").
-   Ambiguous titles ("Systems Engineer", "Product Engineer", "Sales Engineer") don't count when
+   Ambiguous titles ("Systems Engineer", "Product Engineer", "Support Engineer") don't count when
    the title reads as hardware or non-software ("Mechanical Systems Engineer") and says nothing
-   that makes it software ("Sales Engineer - Solar Software" still counts).
+   that makes it software ("Support Engineer - Solar Software" still counts).
 2. Level: titles with Senior, Sr., Staff, Principal, Lead, Manager, Supervisor, Director, Head of,
    VP or Architect are excluded, and so are levels III and up ("Engineer III", "Technician 4",
    "Tier 3 Support"). Company levels like "L3" are not read (Google's L3 is entry level).
@@ -26,6 +26,10 @@ locations, remote flag and description.
    office outside the places that are on in the description ("This role is hybrid", "3 days a week
    in the office"), unless the description also offers a US-remote option ("or remotely within the United States").
 5. 5+ years: not excluded. The sentence asking for it is stored as a flag.
+
+6. Sales roles: a job that passes all of the above but whose title is a sales role ("Sales Engineer",
+   "Account Executive") is hidden (is_sales_role). Checked last, so SALES_REASON marks exactly the
+   jobs this rule alone keeps out; Settings counts and lists them.
 
 Settings can narrow rules 4 and 5 (targeting.py): turn each of the four places or remote off, and
 set the most years a job may *require* (preferred years never drop a job). The defaults are the
@@ -198,6 +202,42 @@ def _classify(title: str) -> _Classified:
 
 def role_family(title: str) -> RoleFamily | None:
     return _classify(title).family
+
+
+# ---------------- Sales roles ----------------
+
+SALES_REASON = "sales role"
+"""excluded_reason of a job only the sales rule hides. web/lib/data.ts counts and lists by it
+(a test keeps the two the same)."""
+
+_SALES_ROLE = re.compile(
+    r"\b(?<!point of )("
+    r"(?:pre ?)?sales engineer(?:s|ing)?|pre ?sales systems? engineers?|systems? engineers? pre ?sales|"
+    r"(?:pre ?)?sales (?:development|representatives?|reps?|executives?|associates?|agents?|specialists?|"
+    r"consultants?|advisors?|managers?|directors?|leads?)|pre ?sales|"
+    r"account (?:executives?|managers?|directors?|representatives?)|business development|bdrs?|sdrs?"
+    r")\b"
+)
+_OTHER_ROLE = re.compile(
+    r"\b(?:engineers?|developers?(?! (?:tools?|platforms?|experience|relations|productivity))|programmers?|"
+    r"scientists?|analysts?|administrators?|technicians?|testers?|specialists?|sdet|qa|software engineering)\b"
+)
+"""A role that isn't sales. Looked for in what's left of a title once its sales words are taken out."""
+
+
+def is_sales_role(title: str) -> bool:
+    """Whether the title is a sales job. The one place that decides it.
+
+    The title must name a sales role, and nothing else in it may name another kind of role: "AI
+    Sales Engineer" is sales, but "Software Engineer, SDR Tools", "Presales Solutions Engineer" and
+    "Sales Engineer / Solutions Engineer" say something else too, so they stay. "Sales" on its own is
+    never enough ("Data Scientist (Sales)", "Sales Data Analyst"). A title that opens with a tech role
+    of its own stays too, whatever the word for it ("SWE, SDR Tools", "DevOps, Business Development")."""
+    rest, found = _SALES_ROLE.subn(" | ", _plain(title))
+    if not found or _OTHER_ROLE.search(rest):
+        return False
+    head = _plain(_TITLE_HEAD.split(title, maxsplit=1)[0])
+    return not (rest.startswith(head) and role_family(head))
 
 
 # ---------------- Level ----------------
@@ -1244,6 +1284,8 @@ def evaluate(
                 reason = None
             else:
                 reason += " · Worth moving for is off in Settings"
+    if reason is None and is_sales_role(title):
+        reason = SALES_REASON  # last: only jobs nothing else keeps out
     flag = years_flag(description)
     return FilterResult(role_family=family, excluded_reason=reason, flags=(flag,) if flag else (), move_for=move)
 
