@@ -9,7 +9,7 @@ Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → st
     uv run python run_feed.py --score-only --report  # ... and print the top jobs per family and overall
     uv run python run_feed.py --sync-resume        # rebuild data/resume.md from ~/Projects/resume/build/base (asks first), re-filter, re-score
     uv run python run_feed.py --schedule on|off|status|upgrade  # the daily 7:00 run (launchd)
-    uv run python run_feed.py --daily              # what the 7:00 run does: a collect run, an email check (if on), then overnight tailoring
+    uv run python run_feed.py --daily              # what the 7:00 run does: a collect run, an email check (if on), then tailoring the To apply list
 
 Only one command that writes runs at a time: a second one stops at once with exit code 3.
 
@@ -82,7 +82,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--daily",
         action="store_true",
-        help="the daily run (launchd passes it): after a collect run that worked, tailor the top new matches if Settings says so",
+        help="the daily run (launchd passes it): then tailor the To apply jobs that have no resume yet, if Settings says so",
     )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging, plus the scoring model's own lines (Hub requests, warnings)")
     return p.parse_args(argv)
@@ -218,12 +218,11 @@ def _start_tailor_batch(db_path: str) -> int:
 
 def _tailor_overnight(args: argparse.Namespace, code: int, log: logging.Logger, tailor_fn: Callable[[str], int]) -> None:
     """After the daily run, once it has let go of the run lock (so Refresh works meanwhile): tailor
-    the top new matches, if the run collected and scored (code 0, "some boards didn't answer"
-    included) and Settings has overnight tailoring on. Never changes the run's exit code."""
+    the To apply jobs that still have no resume, if Settings has it on. Whatever the run's result:
+    To apply doesn't depend on this morning's scores. Never changes the run's exit code."""
     if code != 0:
         why = "another run was going at 7:00" if code == BUSY else "the run didn't finish"
-        log.info("overnight tailoring: not started, because %s", why)
-        return
+        log.info("tailoring To apply: going ahead although %s (it doesn't need the new scores)", why)
     try:
         conn = db.connect(args.db)
         try:
@@ -231,15 +230,15 @@ def _tailor_overnight(args: argparse.Namespace, code: int, log: logging.Logger, 
         finally:
             conn.close()
     except (OSError, sqlite3.Error, RuntimeError) as exc:
-        log.error("overnight tailoring: can't read Settings (%s); not started", exc)
+        log.error("tailoring To apply: can't read Settings (%s); not started", exc)
         return
-    if not settings.on or settings.count == 0:
-        log.info("overnight tailoring: %s in Settings", "off" if not settings.on else "set to 0 jobs")
+    if not settings.on:
+        log.info("tailoring To apply: off in Settings")
         return
-    log.info("overnight tailoring: the top %d new matches", settings.count)
+    log.info("tailoring To apply: up to %d jobs with no resume yet, plus any still queued", settings.count)
     result = tailor_fn(args.db)
     if result != 0:
-        log.warning("overnight tailoring ended with exit code %d (see above)", result)
+        log.warning("tailoring To apply ended with exit code %d (see above)", result)
 
 
 def _locked(args: argparse.Namespace, log: logging.Logger, kind: runlock.Kind, body: Callable[[runlock.Progress], int]) -> int:

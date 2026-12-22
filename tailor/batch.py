@@ -1,51 +1,69 @@
-"""Overnight tailoring: tailor the top new matches one at a time, best score first.
+"""Tailoring the To apply list: a queue of saved jobs, tailored one at a time, oldest first.
 
-    uv run python -m tailor --batch                    # what Settings says (on, 5 jobs by default)
-    uv run python -m tailor --batch --trigger daily    # what run_feed.py --daily starts after the 7:00 run
+    uv run python -m tailor --queue                    # what saving a job starts (the dashboard does it)
+    uv run python -m tailor --batch --trigger daily    # after the 7:00 run: catch up, then work the queue
+    uv run python -m tailor --batch                    # "Tailor my To apply list now" in Settings
 
-Which jobs: the ones in New matches (the dashboard's rule, web/lib/lifecycle.ts buildLists): an
-untouched, open, scored feed job that doesn't need a move, scores at or above the cutoff, and was
-found inside the "older after" window (by the Phoenix calendar day, like the dashboard). On top of
-that: never tailored (no `applications` row), not a repost of a job you applied to or saved (those
-can only be skipped), and not one an earlier batch found it can't tailor (the fact check, or too
-long for one page: those would fail the same way again). Best score first, then the newest id, the
-same order New matches shows. Each job is checked again just before its turn.
+The queue (`tailor_queue`): saving a job to To apply adds it (web/lib/actions.ts, while Settings'
+switch is on), and Skip, Close, Applied, Move back or an Undo of the save take it out, unless it's
+already being tailored. `--batch` first adds up to "How many" To apply jobs that still have no
+resume (ones that failed with an error that may go away, or were saved while the switch was off or
+the plan was out), oldest saved first, then works the queue like `--queue` does.
 
-One job failing is recorded and the batch goes on. The fact check and one page are the job's own
-problem, so later batches leave it out. Any other error (a build that didn't run, a timeout, the
-database busy) may not be: the job is tried again next time, and two such errors in a row stop the
-batch, since something is wrong with the setup rather than the jobs. Claude itself failing
-(claude.ClaudeUnavailable: a usage limit, not signed in, not installed, unreachable) stops it at
-once. A stop records why; the job it was on isn't counted against it. Before the first job it checks
-that `claude` and `xelatex` can be found, so a daily check started with a bare PATH says so instead
-of failing job by job. The batch never changes a score or a status. It holds tailor.lock for its
-whole run (one tailor run at a time), but not the run lock, so Refresh still works while it goes.
+Which jobs: in To apply (status saved), the listing not found closed, never tailored (no
+`applications` row), and not one an earlier run found it can't tailor (the fact check, or too long
+for one page: those would fail the same way again). Each job is checked again just before its turn;
+one that no longer fits is dropped from the queue. A skipped job is never tailored.
+
+A job waits GRACE_SECONDS after it was queued before its turn, so Undo on the save's toast (or
+a quick Skip) takes it out before any of the plan is spent; it waits before taking tailor.lock, so
+a job page's Tailor button isn't held up meanwhile. Jobs a catch-up queues don't wait.
+
+One worker at a time: `tailor-queue.lock` next to the database. A second start (another save, the
+7:00 run while a save's worker is going) adds its jobs and leaves them to the one that's going. The
+worker waits its turn for `tailor.lock` (a job page's Tailor run, say), then holds it until the
+queue is empty, so the job page's button waits. After letting go it looks at the queue once more,
+so a job saved at that very moment isn't left waiting. It never holds the run lock, so Refresh
+still works while it goes, and it never changes a score or a status.
+
+One job failing is recorded and the queue goes on. The fact check and one page are the job's own
+problem, so it's never tried again. Any other error (a build that didn't run, a timeout, the
+database busy) may not be: the job leaves the queue and the next 7:00 run tries it again, and two
+such errors in a row stop the run, since something is wrong with the setup rather than the jobs.
+Claude itself failing (claude.ClaudeUnavailable: a usage limit, not signed in, not installed,
+unreachable) stops it at once. A stop records why and leaves the job it was on, and the rest,
+queued for the next save or the next morning. Before the first job it checks that `claude` and
+`xelatex` can be found, so a daily run started with a bare PATH says so instead of failing job by job.
+
+Records: each time the worker gets the lock and finds work is a `tailor_batches` row (trigger
+save, daily or manual), with a `tailor_batch_jobs` row per job it tried. A daily or manual run
+with nothing to do is recorded as done with 0, so Settings can say when it last ran.
 
 Settings (`app_settings` key `tailor_batch`): {"on": bool, "count": 0..15}; missing or unreadable
-means on and 5. "on" only decides whether the daily run starts a batch: "Tailor top matches now"
-(--trigger manual) runs whatever it says, with the count.
+means on and 5. "on" decides whether a save queues its job and whether the 7:00 run catches up;
+"Tailor my To apply list now" (--trigger manual) works either way. "count" is how many To apply
+jobs a catch-up adds.
 
-Exit codes: 0 done (every picked job was tried, however each went, or nothing to do), 1 error,
-5 another tailor run is going, 6 stopped because Claude failed, 7 a check or re-score is going
-(manual only: the scores are half done until it ends).
+Exit codes: 0 done (every job it took was tried, however each went, or nothing to do, or another
+worker took the jobs), 1 error, 6 stopped because Claude failed or the setup looks broken.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
-import math
 import os
 import shutil
 import signal
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
-from datetime import date, datetime
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from job_tracker import runlock
 from job_tracker.db import utc_now
 from job_tracker.targeting import decode, raw
 
@@ -60,18 +78,18 @@ DEFAULT_ON = True
 DEFAULT_COUNT = 5
 MAX_COUNT = 15
 
-DEFAULT_CUTOFF = 60
-DEFAULT_OLDER_AFTER = 3
-"""web/lib/data.ts DEFAULT_CUTOFF and DEFAULT_AGING.olderAfterDays."""
-MAX_AGING_DAYS = 60
+QUEUE_LOCK_NAME = "tailor-queue.lock"
 
 STOPPED = 6
-SCORING = 7
+
+GRACE_SECONDS = 15
+"""A job waits this long after it was queued before its turn, so Undo on the save's toast (6 s),
+or a quick Skip, takes it out before any of the plan is spent."""
 
 PERMANENT = ("fact_check", "too_long")
-"""Failures that would happen again the same way: a later batch leaves the job out."""
+"""Failures that would happen again the same way: the job is never tried again."""
 ERRORS_IN_A_ROW = 2
-"""Other errors this many jobs in a row stop the batch: the setup is broken, not the jobs."""
+"""Other errors this many jobs in a row stop the run: the setup is broken, not the jobs."""
 
 
 @dataclass(frozen=True)
@@ -98,102 +116,67 @@ class Candidate:
     job_id: int
     company: str
     title: str
-    score: int
+    queued_at: str = ""
 
 
-def _js_round(x: float) -> int:
-    return math.floor(x + 0.5)
-
-
-def _cutoff(conn: sqlite3.Connection) -> int:
-    v = decode(raw(conn, "cutoff"), "cutoff")
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-        return DEFAULT_CUTOFF
-    return min(100, max(0, _js_round(v)))
-
-
-def _older_after(conn: sqlite3.Connection) -> int:
-    v = decode(raw(conn, "aging"), "aging")
-    days = v.get("olderAfterDays") if isinstance(v, dict) else None
-    if isinstance(days, bool) or not isinstance(days, (int, float)) or not math.isfinite(days):
-        days = DEFAULT_OLDER_AFTER
-    return min(MAX_AGING_DAYS - 1, max(1, _js_round(days)))
-
-
-def time_zone() -> ZoneInfo:
-    """The dashboard's time zone (web/lib/db.ts timeZone): JOB_TRACKER_TZ, else Phoenix."""
-    return ZoneInfo(os.environ.get("JOB_TRACKER_TZ") or "America/Phoenix")
-
-
-def _local_day(stamp: str, tz: ZoneInfo) -> date | None:
-    try:
-        return datetime.fromisoformat(stamp).astimezone(tz).date()
-    except (TypeError, ValueError):
-        return None
-
-
-_ELIGIBLE = f"""
-    j.status = 'new' AND j.duplicate_of IS NULL AND j.excluded_reason IS NULL AND j.listing_closed_at IS NULL
-    AND j.role_family IS NOT NULL AND s.score IS NOT NULL
-    AND (j.move_for IS NULL OR trim(j.move_for, ' ' || char(9, 10, 11, 12, 13)) = '')
+ELIGIBLE = f"""
+    j.status = 'saved' AND j.listing_closed_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
     AND NOT EXISTS (
         SELECT 1 FROM tailor_batch_jobs b WHERE b.job_id = j.id AND b.outcome = 'failed'
         AND json_extract(b.error, '$.kind') IN ({", ".join(f"'{k}'" for k in PERMANENT)})
     )
 """
+"""A job the queue may tailor. web/lib/actions.ts (queueing a save) and web/lib/tailor-batch.ts
+(the To apply chips, Settings' count) use the same rule; a change to one must change the others."""
 
 
-def _repost_ok(conn: sqlite3.Connection, target: int | None) -> bool:
-    """A repost is in New matches and worth tailoring only when the earlier record was dismissed
-    (skipped or closed, never applied). Applied or saved: it can only be skipped. Moved back to
-    New (or no history): the dashboard hides the repost and shows the earlier one."""
-    if target is None:
-        return True
-    rows = [r[0] for r in conn.execute("SELECT status FROM status_history WHERE job_id = ? ORDER BY changed_at, id", (target,))]
-    if not rows or any(s in output.SENT_STATUSES for s in rows):
-        return False
-    return rows[-1] in ("skipped", "closed")
-
-
-def _eligible(conn: sqlite3.Connection, *, today: date | None, job_id: int | None = None) -> Iterator[Candidate]:
-    """Every job that's in New matches and can be tailored (or just `job_id`), best first."""
-    tz = time_zone()
-    today = today or datetime.now(tz).date()
-    cutoff, older_after = _cutoff(conn), _older_after(conn)
-    only = "AND j.id = ?" if job_id is not None else ""
-    rows = conn.execute(
-        f"""SELECT j.id, j.company, j.title, j.first_seen_at, j.repost_of, s.score
-            FROM jobs j JOIN job_scores s ON s.job_id = j.id
-            WHERE {_ELIGIBLE} AND s.score >= ? {only}
-            ORDER BY s.score DESC, j.id DESC""",
-        (cutoff, *([job_id] if job_id is not None else [])),
-    )
-    for r in rows:
-        found = _local_day(r["first_seen_at"], tz)
-        if found is None or (today - found).days >= older_after:
-            continue
-        if not _repost_ok(conn, r["repost_of"]):
-            continue
-        yield Candidate(r["id"], r["company"] or "", r["title"] or "", r["score"])
-
-
-def candidates(conn: sqlite3.Connection, count: int, *, today: date | None = None) -> list[Candidate]:
-    """The top `count` jobs to tailor, best first. Never changes anything."""
-    picked: list[Candidate] = []
+def catch_up(conn: sqlite3.Connection, count: int) -> list[int]:
+    """Queue up to `count` To apply jobs that can be tailored and aren't queued yet, oldest saved
+    first. Returns their ids, in that order."""
     if count <= 0:
-        return picked
-    for c in _eligible(conn, today=today):
-        picked.append(c)
-        if len(picked) == count:
-            break
+        return []
+    rows = conn.execute(
+        f"""SELECT j.id FROM jobs j
+            WHERE {ELIGIBLE} AND NOT EXISTS (SELECT 1 FROM tailor_queue q WHERE q.job_id = j.id)
+            ORDER BY j.status_changed_at, j.id LIMIT ?""",
+        (count,),
+    ).fetchall()
+    picked = [r[0] for r in rows]
+    if picked:
+        # You didn't just save these: no wait for an Undo.
+        now = (datetime.now(UTC) - timedelta(seconds=GRACE_SECONDS)).isoformat(timespec="seconds")
+        with conn:
+            conn.executemany("INSERT OR IGNORE INTO tailor_queue (job_id, queued_at) VALUES (?, ?)", [(i, now) for i in picked])
     return picked
 
 
-def still_eligible(conn: sqlite3.Connection, job_id: int, *, today: date | None = None) -> bool:
-    """Checked again just before a job's turn, by the same rule: you may have saved or skipped it,
-    or a re-score may have moved it below the cutoff, meanwhile."""
-    return next(iter(_eligible(conn, today=today, job_id=job_id)), None) is not None
+def drop_stale(conn: sqlite3.Connection) -> None:
+    """Take out of the queue every job that no longer fits (skipped, applied, tailored by hand)."""
+    with conn:
+        conn.execute(f"DELETE FROM tailor_queue WHERE job_id NOT IN (SELECT j.id FROM jobs j WHERE {ELIGIBLE})")
+
+
+def queued(conn: sqlite3.Connection) -> list[Candidate]:
+    """The queue as it stands, in turn order: queued first, then oldest saved (a catch-up queues
+    its jobs at the same moment)."""
+    rows = conn.execute(
+        f"""SELECT j.id, j.company, j.title, q.queued_at FROM tailor_queue q JOIN jobs j ON j.id = q.job_id
+            WHERE {ELIGIBLE} ORDER BY q.queued_at, j.status_changed_at, j.id"""
+    )
+    return [Candidate(r["id"], r["company"] or "", r["title"] or "", r["queued_at"]) for r in rows]
+
+
+def _age(stamp: str, now: datetime) -> float:
+    try:
+        return (now - datetime.fromisoformat(stamp)).total_seconds()
+    except (TypeError, ValueError):
+        return GRACE_SECONDS  # unreadable: don't hold it up
+
+
+def _dequeue(conn: sqlite3.Connection, job_id: int) -> None:
+    with conn:
+        conn.execute("DELETE FROM tailor_queue WHERE job_id = ?", (job_id,))
 
 
 def _start(conn: sqlite3.Connection, trigger: str, total: int) -> int:
@@ -202,6 +185,11 @@ def _start(conn: sqlite3.Connection, trigger: str, total: int) -> int:
             "INSERT INTO tailor_batches (trigger, started_at, state, total) VALUES (?, ?, 'running', ?)", (trigger, utc_now(), total)
         )
     return int(cur.lastrowid)
+
+
+def _set_total(conn: sqlite3.Connection, batch_id: int, total: int) -> None:
+    with conn:
+        conn.execute("UPDATE tailor_batches SET total = ? WHERE id = ?", (total, batch_id))
 
 
 def _record(conn, batch_id: int, job_id: int, position: int, outcome: str, *, folder: str | None = None, error: dict | None = None) -> None:
@@ -238,7 +226,7 @@ def _raise_system_exit(signum, frame):
 
 
 def missing_tools() -> str | None:
-    """Why a batch can't start: `claude` or `xelatex` isn't on PATH (launchd starts the daily check
+    """Why a run can't start: `claude` or `xelatex` isn't on PATH (launchd starts the daily check
     with a bare PATH; job_tracker/schedule.py adds their folders). None when both are there."""
     if not shutil.which("claude"):
         return "the claude command isn't installed (or isn't on the daily check's PATH)"
@@ -247,36 +235,97 @@ def missing_tools() -> str | None:
     return None
 
 
+def queue_lock_path(db_path: str | Path) -> Path:
+    return Path(db_path).resolve().parent / QUEUE_LOCK_NAME
+
+
+@contextmanager
+def _queue_lock(db_path: Path) -> Iterator[bool]:
+    """The one-worker lock: True while this process holds it, False if another worker does."""
+    path = queue_lock_path(db_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        raise progress.LockError(f"can't create {path}: {exc.strerror or exc}") from exc
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            mine = True
+        except BlockingIOError:
+            mine = False
+        yield mine
+    finally:
+        os.close(fd)
+
+
+@dataclass
+class _Deps:
+    runner: Runner
+    builder: build.Builder
+    load_library: Callable[[], library.Library]
+    applications_root: Path
+    say: Callable[[str], None]
+    tailor: Tailor
+    check_tools: Callable[[], str | None]
+    sleep: Callable[[float], None] = time.sleep
+    now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+
+
+def _settle(conn: sqlite3.Connection, deps: _Deps, tried: set[int]) -> list[Candidate]:
+    """The queue once its first job has waited out GRACE_SECONDS (dropping what no longer fits
+    as it goes), less jobs this run already tried. Empty when nothing is left."""
+    while True:
+        drop_stale(conn)
+        waiting = [c for c in queued(conn) if c.job_id not in tried]
+        if not waiting:
+            return []
+        left = GRACE_SECONDS - _age(waiting[0].queued_at, deps.now())
+        if left <= 0:
+            return waiting
+        deps.sleep(left)
+
+
 def run(
     db_path: Path,
     conn: sqlite3.Connection,
     *,
     trigger: str,
-    count: int,
+    count: int = 0,
     runner: Runner,
     builder: build.Builder,
     load_library: Callable[[], library.Library],
     applications_root: Path,
     say: Callable[[str], None] = print,
     tailor: Tailor = pipeline.tailor,
-    today: date | None = None,
     check_tools: Callable[[], str | None] = missing_tools,
+    sleep: Callable[[float], None] = time.sleep,
+    now: Callable[[], datetime] | None = None,
 ) -> int:
-    """Tailor up to `count` top new matches. Takes tailor.lock for the whole batch. A SIGTERM
-    (launchd, a kill) becomes SystemExit, so the batch's row and progress file still say it ended."""
-    if trigger == "manual" and runlock.running(db_path):
-        say("tailor: a check or re-score is going; tailor top matches once it's done (the scores aren't final yet)")
-        return SCORING
+    """Catch up (daily, manual: up to `count` To apply jobs), then work the queue until it's empty.
+    A SIGTERM (launchd, a kill) becomes SystemExit, so the run's row and progress file still say
+    it ended."""
+    deps = _Deps(runner, builder, load_library, applications_root, say, tailor, check_tools, sleep, now or (lambda: datetime.now(UTC)))
     previous = signal.signal(signal.SIGTERM, _raise_system_exit)
     try:
-        with progress.hold(db_path, "batch") as prog:
-            code = _run_held(prog, conn, trigger, count, runner, builder, load_library, applications_root, say, tailor, today, check_tools)
-            prog.between_jobs()
-            prog.finish(code)
-            return code
-    except progress.TailorBusy as exc:
-        say(f"tailor: {exc}")
-        return 5
+        if trigger != "save":
+            added = catch_up(conn, count)
+            if added:
+                say(f"queued {len(added)} To apply job{'s' if len(added) != 1 else ''} with no resume yet, oldest saved first")
+        first = True
+        while True:
+            with _queue_lock(db_path) as mine:
+                if not mine:
+                    say("tailor: another tailor run is working through the queue; it takes these too")
+                    return 0
+                code = _work(db_path, conn, trigger, first, deps)
+            if code != 0:
+                return code
+            # A job saved just as this worker let go: its own start found the lock still held.
+            drop_stale(conn)
+            if not queued(conn):
+                return 0
+            first = False
     except progress.LockError as exc:
         say(f"tailor: error: {exc}")
         return 1
@@ -284,12 +333,33 @@ def run(
         signal.signal(signal.SIGTERM, previous)
 
 
-def _run_held(prog, conn, trigger, count, runner, builder, load_library, applications_root, say, tailor, today, check_tools) -> int:
-    picked = candidates(conn, count, today=today)
-    batch_id = _start(conn, trigger, len(picked))
-    prog.batch_started(batch_id, len(picked), trigger)
+def _work(db_path: Path, conn: sqlite3.Connection, trigger: str, first: bool, deps: _Deps) -> int:
+    """With the queue lock held: let the first job wait out its grace (Undo), wait for tailor.lock,
+    then tailor every queued job."""
+    record_empty = first and trigger != "save"
+    if not _settle(conn, deps, set()) and not record_empty:
+        deps.say("tailor: nothing is waiting to be tailored")
+        return 0
+
+    def ready() -> bool:  # again, once it's its turn: it may have waited a while for the lock
+        drop_stale(conn)
+        return bool(queued(conn)) or record_empty
+
+    with progress.hold(db_path, "batch", wait=True, ready=ready) as prog:
+        if prog is None:
+            return 0
+        code = _run_held(prog, conn, trigger, record_empty, deps)
+        prog.between_jobs()
+        prog.finish(code)
+        return code
+
+
+def _run_held(prog, conn, trigger, record_empty, deps: _Deps) -> int:
+    waiting = queued(conn)
+    batch_id = _start(conn, trigger, len(waiting))
+    prog.batch_started(batch_id, len(waiting), trigger)
     try:
-        return _tailor_each(prog, conn, batch_id, picked, runner, builder, load_library, applications_root, say, tailor, today, check_tools)
+        return _tailor_each(prog, conn, batch_id, deps)
     except BaseException as exc:
         # Stopped from outside (SIGTERM, Ctrl-C) or something unexpected: say so, then let it end.
         prog.between_jobs()
@@ -301,37 +371,47 @@ def _run_held(prog, conn, trigger, count, runner, builder, load_library, applica
         raise
 
 
-def _tailor_each(prog, conn, batch_id, picked, runner, builder, load_library, applications_root, say, tailor, today, check_tools) -> int:
-    if not picked:
-        say("tailor: no new matches to tailor (every one is tailored, saved, skipped or below your cutoff)")
+def _tailor_each(prog, conn, batch_id, deps: _Deps) -> int:
+    say = deps.say
+    if not queued(conn):
+        say("tailor: nothing to tailor (every job in To apply has a resume, or can't be tailored)")
         _finish(conn, batch_id, "done")
         return 0
-    if why := check_tools():
+    if why := deps.check_tools():
         say(f"tailor: stopped: {why}")
         _finish(conn, batch_id, "stopped", why)
         return STOPPED
-    say(f"tailoring the top {len(picked)} new match{'es' if len(picked) != 1 else ''}, best first")
     try:
-        lib = load_library()
+        lib = deps.load_library()
     except Exception as exc:
         say(f"tailor: error: can't read the library: {exc}")
         _finish(conn, batch_id, "failed", f"the library couldn't be read: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}")
         return 1
-    counts = {"ready": 0, "needs_answers": 0, "failed": 0, "skipped": 0}
+    counts = {"ready": 0, "needs_answers": 0, "failed": 0}
     errors_in_a_row = 0
-    for i, c in enumerate(picked, start=1):
-        if not still_eligible(conn, c.job_id, today=today):
-            say(f"[{i}/{len(picked)}] skipped {c.title} at {c.company}: saved, skipped or tailored since the batch began")
-            _record(conn, batch_id, c.job_id, i, "skipped")
-            counts["skipped"] += 1
-            continue
-        prog.next_job(i, c.job_id, c.company, c.title)
-        say(f"[{i}/{len(picked)}] {c.title} at {c.company} (score {c.score})")
+    index = 0
+    # A job tried in this run and saved again meanwhile waits for the next run (a second
+    # record of it in this one would break tailor_batch_jobs' one-row-per-job rule).
+    tried: set[int] = set()
+    while True:
+        # Checked again before each turn: you may have skipped or applied to a job meanwhile.
+        waiting = _settle(conn, deps, tried)
+        if not waiting:
+            break
+        c = waiting[0]
+        index += 1
+        total = index - 1 + len(waiting)
+        _set_total(conn, batch_id, total)
+        tried.add(c.job_id)
+        prog.next_job(index, c.job_id, c.company, c.title, total)
+        say(f"[{index}/{total}] {c.title} at {c.company}")
         try:
             job = load_job(str(c.job_id), conn)
-            result = tailor(job, conn, runner, builder, lib, applications_root, log=say, on_step=prog.step)
+            result = deps.tailor(job, conn, deps.runner, deps.builder, lib, deps.applications_root, log=say, on_step=prog.step)
         except ClaudeUnavailable as exc:
+            # The job stays queued: it isn't its fault.
             say(f"tailor: stopped: {exc}")
+            _set_total(conn, batch_id, index - 1 + len(queued(conn)))  # "Stopped after 3 of 7": the rest still wait
             _finish(conn, batch_id, "stopped", exc.reason)
             return STOPPED
         except Exception as exc:  # one job's failure doesn't stop the rest
@@ -340,24 +420,27 @@ def _tailor_each(prog, conn, batch_id, picked, runner, builder, load_library, ap
             first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
             error = _failure(exc)
             say(f"tailor: {c.title} at {c.company} wasn't tailored: {first}")
-            _record(conn, batch_id, c.job_id, i, "failed", error=error)
+            _record(conn, batch_id, c.job_id, index, "failed", error=error)
+            _dequeue(conn, c.job_id)
             counts["failed"] += 1
             errors_in_a_row = 0 if error["kind"] in PERMANENT else errors_in_a_row + 1
             if errors_in_a_row >= ERRORS_IN_A_ROW:
                 why = f"{ERRORS_IN_A_ROW} jobs in a row couldn't be tailored, so something may be wrong with the setup (last: {first})"
                 say(f"tailor: stopped: {why}")
+                _set_total(conn, batch_id, index + len(queued(conn)))
                 _finish(conn, batch_id, "stopped", why)
                 return STOPPED
         else:
             errors_in_a_row = 0
             outcome = "needs_answers" if any(result.questions.values()) else "ready"
-            _record(conn, batch_id, c.job_id, i, outcome, folder=output.rel(result.folder))
+            _record(conn, batch_id, c.job_id, index, outcome, folder=output.rel(result.folder))
+            _dequeue(conn, c.job_id)
             counts[outcome] += 1
         prog.between_jobs()
+    _set_total(conn, batch_id, index)
     _finish(conn, batch_id, "done")
     say(
-        f"tailored {counts['ready'] + counts['needs_answers']} of {len(picked)}: {counts['ready']} ready, "
+        f"tailored {counts['ready'] + counts['needs_answers']} of {index}: {counts['ready']} ready, "
         f"{counts['needs_answers']} need answers, {counts['failed']} couldn't be tailored"
-        + (f", {counts['skipped']} skipped" if counts["skipped"] else "")
     )
     return 0
