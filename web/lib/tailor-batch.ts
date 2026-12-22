@@ -8,8 +8,10 @@ import "server-only"
  */
 import type { DatabaseSync } from "node:sqlite"
 
-import { db, localDay, localTime, utcNow, VISIBLE } from "./db"
-import { BATCH_DEFAULT, clampBatchCount, type BatchOutcome, type BatchSummary, type BatchTrigger, type TailorBatchSettings, type TailorFailure } from "./tailor-shared"
+import { db, inTransaction, localDay, localTime, utcNow, VISIBLE } from "./db"
+import { formatDate } from "./format"
+import { resumeOutcome } from "./tailor-files"
+import { BATCH_DEFAULT, clampBatchCount, type BatchOutcome, type BatchSummary, type BatchTrigger, type TailorBatchSettings, type TailorFailure, type TailorPause } from "./tailor-shared"
 
 const OUTCOMES: BatchOutcome[] = ["ready", "needs_answers", "failed", "skipped"]
 const STATES = ["running", "done", "stopped", "failed"] as const
@@ -80,15 +82,41 @@ export function readBatchSettings(): TailorBatchSettings {
   return parseBatchSettings(settingJson("tailor_batch"))
 }
 
+/** The weekly limit resets within 7 days; a time further off is a misread one (tailor/pause.py LONGEST). */
+const LONGEST_PAUSE_MS = 8 * 86_400_000
+
+/** The usage-limit pause (`tailor_pause`, written by tailor/pause.py): `pause` while it's on, `over` once its time has passed. */
+export function readPause(now = new Date()): { pause: TailorPause | null; over: boolean } {
+  const v = settingJson("tailor_pause") as { until?: unknown; known?: unknown } | null | undefined
+  const until = typeof v?.until === "string" ? Date.parse(v.until) : NaN
+  if (Number.isNaN(until)) return { pause: null, over: false }
+  if (until <= now.getTime()) return { pause: null, over: true }
+  if (until > now.getTime() + LONGEST_PAUSE_MS) return { pause: null, over: false }
+  const at = new Date(until)
+  const day = localDay(at)
+  const words = day === localDay(now) ? localTime(at) : `${formatDate(day)} at ${localTime(at)}`
+  return { pause: { until: at.toISOString(), at: words, known: v?.known === true, resumes: readBatchSettings().on }, over: false }
+}
+
+/** Claims the start a finished pause leaves to do, by removing its record: true for one caller only. */
+export function takeRestart(): boolean {
+  return inTransaction((conn) => readPause().over && conn.prepare("DELETE FROM app_settings WHERE key = 'tailor_pause'").run().changes > 0)
+}
+
+/** The start didn't happen after all: leave it to do, unless a new pause has been recorded since. */
+export function putBackRestart(): void {
+  const now = utcNow()
+  db().prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES ('tailor_pause', ?, ?)").run(JSON.stringify({ until: now, known: false }), now)
+}
+
 /**
  * A batch job's outcome as it stands now: from the job's newest resume (tailored again by hand
- * since, say), not what the batch recorded. Ready with no questions, Needs answers with some;
+ * since, say) and its questions.md, not what the batch recorded. Needs answers when the job asks something;
  * Couldn't tailor only while there's still no resume. Skipped stays skipped. The batch's own
  * record is left as it was.
  */
-function currentOutcome(recorded: BatchOutcome, newestNeedsAnswers: number | null): BatchOutcome {
-  if (recorded === "skipped" || newestNeedsAnswers === null) return recorded
-  return newestNeedsAnswers === 1 ? "needs_answers" : "ready"
+function currentOutcome(recorded: BatchOutcome, newestFolder: string | null, stored: number | null): BatchOutcome {
+  return recorded === "skipped" || newestFolder === null ? recorded : resumeOutcome(newestFolder, stored === 1)
 }
 
 type BatchRow = { id: number; trigger: string; started_at: string; finished_at: string | null; state: string; total: number; stop_reason: string | null }
@@ -135,12 +163,13 @@ export function readToday(today: string, live: (batchId: number) => boolean): Ba
 function summarize(runs: BatchRow[], live: (batchId: number) => boolean): BatchSummary {
   const row = runs[runs.length - 1]
   const ids = runs.map((r) => r.id)
-  type JobRow = { batch_id: number; job_id: number; outcome: string; title: string | null; company: string | null; status: string; visible: number; newest: number | null }
+  type JobRow = { batch_id: number; job_id: number; outcome: string; title: string | null; company: string | null; status: string; visible: number; newest: string | null; needs: number | null }
   const all = (
     db()
       .prepare(
         `SELECT b.batch_id, b.job_id, b.outcome, j.title, j.company, j.status, CASE WHEN ${VISIBLE} THEN 1 ELSE 0 END AS visible,
-                (SELECT a.needs_answers FROM applications a WHERE a.job_id = b.job_id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS newest
+                (SELECT a.folder FROM applications a WHERE a.job_id = b.job_id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS newest,
+                (SELECT a.needs_answers FROM applications a WHERE a.job_id = b.job_id ORDER BY a.updated_at DESC, a.id DESC LIMIT 1) AS needs
          FROM tailor_batch_jobs b JOIN jobs j ON j.id = b.job_id LEFT JOIN job_scores s ON s.job_id = j.id
          WHERE b.batch_id IN (SELECT value FROM json_each(?)) ORDER BY b.finished_at, b.id`,
       )
@@ -157,7 +186,7 @@ function summarize(runs: BatchRow[], live: (batchId: number) => boolean): BatchS
   // itself skipped (before the queue: saved, skipped or tailored before its turn) stays, for the skipped line.
   const jobs = [...latest.values()]
     .filter((j) => j.outcome === "skipped" || !SINCE_DONE.includes(j.status))
-    .map((j) => ({ jobId: String(j.job_id), title: j.title ?? "", company: j.company ?? "", outcome: currentOutcome(j.outcome as BatchOutcome, j.newest), hasPage: j.visible === 1 }))
+    .map((j) => ({ jobId: String(j.job_id), title: j.title ?? "", company: j.company ?? "", outcome: currentOutcome(j.outcome as BatchOutcome, j.newest, j.needs), hasPage: j.visible === 1, toApply: j.status === "saved" }))
   const known = (STATES as readonly string[]).includes(row.state) ? (row.state as BatchSummary["state"]) : "failed"
   const state = known === "running" && !live(row.id) ? "crashed" : known
   const count = (o: BatchOutcome) => jobs.filter((j) => j.outcome === o).length
@@ -172,8 +201,10 @@ function summarize(runs: BatchRow[], live: (batchId: number) => boolean): BatchS
     stopReason: row.stop_reason,
     jobs,
     reached,
+    waiting: readQueuedCount(),
     ready: count("ready"),
-    needsLook: count("needs_answers") + count("failed"),
+    needAnswers: count("needs_answers"),
+    failed: count("failed"),
     skipped: count("skipped"),
   }
 }

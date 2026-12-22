@@ -44,7 +44,7 @@ afterAll(() => {
 })
 
 beforeEach(() => {
-  raw.exec("DELETE FROM tailor_batch_jobs; DELETE FROM tailor_batches; DELETE FROM applications; DELETE FROM app_settings WHERE key = 'tailor_batch'")
+  raw.exec("DELETE FROM tailor_batch_jobs; DELETE FROM tailor_batches; DELETE FROM applications; DELETE FROM app_settings WHERE key IN ('tailor_batch', 'tailor_pause'); DELETE FROM tailor_queue")
 })
 
 const id = (n: number) => fx.idOf(`gen-${n}`)
@@ -54,7 +54,7 @@ const addJob = (b: number, job: string, pos: number, outcome: string, error: unk
   raw.prepare("INSERT INTO tailor_batch_jobs (batch_id, job_id, position, outcome, error, finished_at) VALUES (?, ?, ?, ?, ?, ?)").run(b, Number(job), pos, outcome, error ? JSON.stringify(error) : null, at)
 
 describe("reading a batch", () => {
-  it("the latest, with each job in order and the ready / need-a-look counts", () => {
+  it("the latest, with each job in order and the ready, needs answers and couldn't tailor counts", () => {
     addBatch("done", "2026-12-19T14:04:00+00:00")
     const b = addBatch("done")
     addJob(b, id(1), 1, "ready")
@@ -64,13 +64,18 @@ describe("reading a batch", () => {
     const s = batch.readBatch(null, () => false)!
     expect(s.id).toBe(b)
     expect(s.jobs.map((j) => [j.jobId, j.outcome])).toEqual([[id(1), "ready"], [id(2), "needs_answers"], [id(3), "failed"], [id(4), "skipped"]])
-    expect([s.ready, s.needsLook, s.skipped, s.total]).toEqual([1, 2, 1, 4])
+    expect([s.ready, s.needAnswers, s.failed, s.skipped, s.total]).toEqual([1, 1, 1, 1, 4])
     expect([s.startedOn, s.startedTime, s.trigger]).toEqual(["2026-12-20", "7:04 AM", "daily"])
   })
 
   it("a job tailored again after the batch shows its newest resume, not the batch's outcome; the batch record is kept", () => {
-    const resume = (job: string, folder: string, at: string, needs: number) =>
-      raw.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at, needs_answers) VALUES (?, ?, ?, ?, ?)").run(Number(job), folder, at, at, needs)
+    // The database's own needs_answers is always wrong here: only questions.md decides.
+    const resume = (job: string, folder: string, at: string, needs: number) => {
+      raw.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at, needs_answers) VALUES (?, ?, ?, ?, ?)").run(Number(job), folder, at, at, 1 - needs)
+      const dir = path.join(process.env.JOB_TRACKER_PROJECT!, folder)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(path.join(dir, "questions.md"), `## ${needs ? "Questions the job asks" : "Keywords you might have"}\n\n- [ ] One?\n`)
+    }
     const b = addBatch("done")
     const batchAt = "2026-12-20T14:10:00+00:00"
     const later = "2026-12-20T16:00:00+00:00"
@@ -85,7 +90,7 @@ describe("reading a batch", () => {
     addJob(b, id(4), 4, "failed", { kind: "too_long", message: "m", dropped: [] }) // still no resume
     const s = batch.readBatch(null, () => false)!
     expect(s.jobs.map((j) => [j.jobId, j.outcome])).toEqual([[id(1), "ready"], [id(2), "needs_answers"], [id(3), "ready"], [id(4), "failed"]])
-    expect([s.ready, s.needsLook]).toEqual([2, 2])
+    expect([s.ready, s.needAnswers, s.failed]).toEqual([2, 1, 1])
     const stored = raw.prepare("SELECT outcome FROM tailor_batch_jobs WHERE batch_id = ? ORDER BY position").all(b) as { outcome: string }[]
     expect(stored.map((r) => r.outcome)).toEqual(["needs_answers", "ready", "failed", "failed"])
   })
@@ -104,7 +109,7 @@ describe("reading a batch", () => {
       status(id(4), "skipped")
       const s = batch.readBatch(null, () => false)!
       expect(s.jobs.map((j) => [j.jobId, j.outcome])).toEqual([[id(1), "ready"], [id(4), "skipped"]])
-      expect([s.ready, s.needsLook, s.skipped]).toEqual([1, 0, 1])
+      expect([s.ready, s.needAnswers, s.failed, s.skipped]).toEqual([1, 0, 0, 1])
       expect(batchHeadline(s)).toBe("1 resume ready")
       expect(batchStopped(s)).toBe("Stopped after 4 of 4: Claude's usage limit.") // still how far the batch got
       const stored = raw.prepare("SELECT job_id, outcome FROM tailor_batch_jobs WHERE batch_id = ? ORDER BY position").all(b) as { job_id: number; outcome: string }[]
@@ -151,7 +156,7 @@ describe("today's runs, for Home", () => {
     expect(t.id).toBe(save)
     expect(t.trigger).toBe("save")
     expect(t.jobs.map((j) => [j.jobId, j.outcome])).toEqual([[id(1), "ready"], [id(2), "needs_answers"]])
-    expect([t.ready, t.needsLook, t.reached, t.total]).toEqual([1, 1, 1, 2])
+    expect([t.ready, t.needAnswers, t.failed, t.reached, t.total]).toEqual([1, 1, 0, 1, 2])
     expect(batchStopped(t)).toBe("Stopped after 1 of 2: Claude's usage limit was reached.")
     expect(batch.readToday("2026-12-21", () => false)).toBeNull()
     // A run from 11:55 PM that ended after midnight counts on the day it ended too.
@@ -214,6 +219,55 @@ describe("the Settings", () => {
   it("the page-unload beacon path (storeLists) takes it too", () => {
     expect(store.storeLists({ tailor: { count: 7 } })).toEqual({ ok: true })
     expect(stored()).toEqual({ on: true, count: 7 })
+  })
+})
+
+describe("the usage-limit pause", () => {
+  const setPause = (until: string, known = true) =>
+    raw.prepare("INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('tailor_pause', ?, 't')").run(JSON.stringify({ until, known }))
+  const inMinutes = (n: number) => new Date(Date.now() + n * 60_000).toISOString()
+  const queueOne = () => {
+    const saved = (raw.prepare("SELECT id FROM jobs WHERE status = 'saved' AND listing_closed_at IS NULL LIMIT 1").get() as { id: number }).id
+    raw.prepare("INSERT OR IGNORE INTO tailor_queue (job_id, queued_at) VALUES (?, 't')").run(saved)
+  }
+
+  it("on: says until when, with the day when it isn't today", () => {
+    const now = new Date("2026-12-22T18:00:00Z")
+    setPause("2026-12-22T22:00:00+00:00")
+    expect(batch.readPause(now)).toEqual({ pause: { until: "2026-12-22T22:00:00.000Z", at: "3:00 PM", known: true, resumes: true }, over: false })
+    setPause("2026-12-24T22:00:00+00:00", false)
+    expect(batch.readPause(now).pause).toMatchObject({ at: "Dec 24 at 3:00 PM", known: false })
+    setPause("2036-01-01T00:00:00+00:00") // misread: no pause
+    expect(batch.readPause(now)).toEqual({ pause: null, over: false })
+  })
+
+  it("over with jobs waiting: asks for a restart, claimed once", () => {
+    setPause(inMinutes(30))
+    queueOne()
+    expect(tailor.readTailorState()).toMatchObject({ pause: { known: true } })
+    expect(tailor.readTailorState().restart).toBeUndefined()
+    expect(batch.takeRestart()).toBe(false) // still on: not to be claimed
+    setPause(inMinutes(-1))
+    expect(tailor.readTailorState()).toMatchObject({ restart: true })
+    expect(batch.takeRestart()).toBe(true)
+    expect(batch.takeRestart()).toBe(false) // another tab
+    expect(tailor.readTailorState().restart).toBeUndefined()
+  })
+
+  it("over with the switch off: nothing starts on its own; a start that failed is left to do", () => {
+    setPause(inMinutes(-1))
+    queueOne()
+    raw.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('tailor_batch', ?, 't')").run(JSON.stringify({ on: false, count: 5 }))
+    expect(tailor.readTailorState().restart).toBeUndefined()
+    raw.exec("DELETE FROM app_settings WHERE key = 'tailor_batch'")
+    expect(batch.takeRestart()).toBe(true)
+    batch.putBackRestart()
+    expect(batch.readPause(new Date(Date.now() + 2000)).over).toBe(true)
+  })
+
+  it("over with nothing waiting: nothing to restart", () => {
+    setPause(inMinutes(-1))
+    expect(tailor.readTailorState().restart).toBeUndefined()
   })
 })
 

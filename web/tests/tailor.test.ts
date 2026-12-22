@@ -318,12 +318,29 @@ describe("a job's tailored folder", () => {
       madeTime: "2:16 PM",
       present: true,
       sent: false,
-      needsAnswers: true,
+      needsAnswers: false, // only a suggestion, whatever the database says
       keywords: { base: 42, tailored: 42, gained: [], missing: [{ term: "GraphQL", status: "ask" }, { term: "MySQL", status: "never_used" }] },
       questions: [{ heading: "Keywords you might have", items: ["GraphQL?"] }],
     })
     expect(tailor.resumePdfPath(rowId)).toMatch(/2026-12-20-acme-engineer\/resume\.pdf$/)
     expect(tailor.resumePdfPath(rowId + 999)).toBeNull()
+  })
+
+  it("Needs answers comes from questions.md: only what the job asks", () => {
+    const file = (h: string) => ({ "resume.pdf": "%PDF", "questions.md": `# Q\n\n## ${h}\n\n- [ ] One?\n` })
+    makeFolder("asks", file("Questions the job asks"))
+    makeFolder("claims", file("Claims the fact check couldn't back"))
+    addRow("applications/asks", "2026-12-20T10:00:00+00:00", { needs: 0 })
+    expect(tailor.readTailored(id()).latest!.needsAnswers).toBe(true)
+    expect(tailor.readToApplyResumes()[id()].status).toBe("needs_answers")
+    addRow("applications/claims", "2026-12-20T11:00:00+00:00", { needs: 1 })
+    expect(tailor.readTailored(id()).latest!.needsAnswers).toBe(false)
+    expect(tailor.readToApplyResumes()[id()].status).toBe("ready")
+  })
+
+  it("goes by the database when the folder is gone", () => {
+    addRow("applications/gone", "2026-12-20T10:00:00+00:00", { needs: 1 })
+    expect(tailor.readToApplyResumes()[id()].status).toBe("needs_answers")
   })
 
   it("says when the folder is gone", () => {

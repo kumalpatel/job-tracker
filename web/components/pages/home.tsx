@@ -2,8 +2,8 @@
 
 /**
  * The calm home. Four blocks, each a doorway to its own page: the lifecycle in numbers, best new
- * matches, to apply, and where applications stand. On a day resumes were tailored for jobs you
- * saved, a Tailored resumes block sits under the numbers. The email watcher adds an interview flag above the numbers
+ * matches, to apply, and where applications stand. While saved jobs are being tailored, or when that
+ * needs you, a Tailored resumes block sits under the numbers. The email watcher adds an interview flag above the numbers
  * and a From your email block under them, each only while it has something in it. Networking adds
  * Follow-ups due after From your email, on days a nudge, check-in or thank-you is due.
  */

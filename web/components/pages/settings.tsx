@@ -32,7 +32,7 @@ import { isFiltersInput, PLACE_KEYS, PLACE_LABEL, REMOTE_LABEL, sameFilters, wit
 import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
-import { BATCH_MAX, batchHeadline, batchStep, batchStopped, type TailorBatchInfo } from "@/lib/tailor-shared"
+import { BATCH_MAX, batchHeadline, batchStep, batchStopped, pauseByHand, pauseRest, type TailorBatchInfo } from "@/lib/tailor-shared"
 import type { Filters, Resume, SourceInfo, SourceKey } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -775,6 +775,7 @@ function Tailoring({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
   const live = state?.running && state.batch ? state.batch : null
   const tailoringOne = !!state?.running && !live
   const last = info.latest
+  const pause = state?.pause
   const blockedBy = live
     ? null
     : tailoringOne
@@ -833,7 +834,15 @@ function Tailoring({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
       {last && last.total > 0 && !live && (
         <p className="mt-1 text-sm text-muted-foreground">
           Last run: {last.startedOn === today ? "today" : formatDate(last.startedOn)}, {batchWhen(last)}. {batchHeadline(last)}.{" "}
-          {batchStopped(last) && <span className="text-warning">{batchStopped(last)}</span>}
+          {batchStopped(last) && <span className={cn(!pause && "text-warning")}>{batchStopped(last)}</span>}
+        </p>
+      )}
+      {pause && !live && (
+        <p className="mt-1 flex items-start gap-2 text-sm">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+          <span>
+            <span className="font-semibold text-warning">Paused: Claude&apos;s usage limit was reached.</span> {pauseRest(pause)}
+          </span>
         </p>
       )}
       <div className="mt-5 flex flex-col gap-2">
@@ -863,7 +872,7 @@ function Tailoring({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
             </p>
           ) : (
             <p className="text-muted-foreground">
-              Tailors {takes === 1 ? "1 job" : `${takes} jobs`} in To apply now, oldest saved first, the same way the morning catch-up does. To apply shows how each one goes.
+              Tailors {takes === 1 ? "1 job" : `${takes} jobs`} in To apply now, oldest saved first, the same way the morning catch-up does. To apply shows how each one goes.{pause ? ` ${pauseByHand(pause)}` : ""}
             </p>
           )}
           {batchStartError && !live && (

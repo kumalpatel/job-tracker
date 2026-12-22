@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils"
 import { OpenedReminder } from "./check-in"
 import { useLifecycle, type Action } from "./lifecycle-provider"
 import { keepFocusAfter } from "./page-parts"
-import { ResumeButton, ResumeChip, useResumeStatus } from "./resume-status"
+import { ResumeButton, ResumeChip, useResumeStatus, WaitingWhy } from "./resume-status"
 import { JustMoved, Score } from "./status"
 import { aboveRowLink, chip, clickableRow, focusRing, press, stretchedLink } from "./styles"
 
@@ -262,6 +262,7 @@ export function ToApplyRow({ job, from, resume, known = false }: { job: Job; fro
           {just && <JustMoved label={just} />}
           {job.next && <span className="text-xs text-muted-foreground">{job.next}</span>}
           {showChip && <ResumeChip status={status} />}
+          <WaitingWhy status={status} />
         </div>
       )}
       <OpenedReminder job={job} className={aboveRowLink} />

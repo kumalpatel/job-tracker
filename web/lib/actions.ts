@@ -20,7 +20,7 @@ import { storeFilters, storeLists, storeTailorBatch } from "./settings-store"
 import { awaitsAnswer, isJobId, isStatus } from "./lifecycle"
 import { startRun } from "./run"
 import { onThisComputer } from "./same-origin"
-import { kickTailorQueue, startTailor, startTailorBatch, type StartTailorResult } from "./tailor"
+import { kickTailorQueue, restartQueue, startTailor, startTailorBatch, type StartTailorResult } from "./tailor"
 import { dequeue, enqueue } from "./tailor-batch"
 import { readSchedule, setSchedule } from "./schedule"
 import { dismissSuggestion, EmailRefused, markSeen, notTracked, pickJob, readEmailState, revertEmail, setEmailWatch, startEmailCheck, undoApplied, type EmailWatchResult, type PutAway, type StartEmailResult } from "./email"
@@ -329,6 +329,16 @@ export async function startTailoring(jobId: unknown): Promise<StartTailorResult>
   } catch (e) {
     console.error("[actions] tailoring didn't start:", e)
     return { ok: false, busy: false, error: "tailoring didn't start" }
+  }
+}
+
+/** The usage-limit pause is over: start the queue that waited for it (checked again on the server, started once). */
+export async function restartTailoring(): Promise<void> {
+  if (!onThisComputer(await headers())) return
+  try {
+    restartQueue()
+  } catch (e) {
+    console.error("[actions] the tailor queue didn't start again:", e)
   }
 }
 

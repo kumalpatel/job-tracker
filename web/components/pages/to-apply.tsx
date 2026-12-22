@@ -7,7 +7,7 @@
 import { Bookmark } from "lucide-react"
 
 import { OpenedReminder } from "@/components/app/check-in"
-import { ResumeButton, ResumeChip, useResumeStatus } from "@/components/app/resume-status"
+import { ResumeButton, ResumeChip, useResumeStatus, WaitingWhy } from "@/components/app/resume-status"
 import { justSavedLabel, MarkAppliedButton, MoveBackMenu, MoveChip, PostingButton, TitleLink, useSavedWhen } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Empty, MoreLink, PageHeader } from "@/components/app/page-parts"
@@ -85,6 +85,7 @@ function Card({ job, resume, known }: { job: Job; resume?: ToApplyResume; known:
         {job.next && <span>· {job.next}</span>}
         <MoveChip job={job} />
         {(known || status === "tailoring") && <ResumeChip status={status} />}
+        <WaitingWhy status={status} />
       </div>
       <OpenedReminder job={job} className={aboveRowLink} />
 

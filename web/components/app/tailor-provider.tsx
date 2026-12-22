@@ -4,8 +4,8 @@
  * The tailor run, shared by every page, so a run started on a job page keeps being followed when
  * you leave it.
  *
- * - Reads where the run is from GET /api/tailor: on load, when the tab comes back, and every 2s
- *   while a run is going (whoever started it: the Tailor button or the terminal).
+ * - Reads where the run is from GET /api/tailor: on load, when the tab comes back, every minute, and
+ *   every 2s while a run is going (whoever started it: the Tailor button or the terminal).
  * - When a run it saw going ends: on that job's page, the page data reloads and the Tailored resume
  *   section updates in place; anywhere else, a toast says how it went with an "Open job" link.
  * - One run at a time: the server refuses a second start and says which run is going.
@@ -17,6 +17,9 @@
  *   To apply makes it look again a few times, to see the run start.
  * - A queue run that waited for a job page's run takes over the moment it ends; the progress file
  *   keeps how that run ended ("previous"), so its page still updates and its toast still shows.
+ *
+ * - After Claude's usage limit stopped a run, the queue is paused until it resets. The app looks again
+ *   once that time comes (or when you next open it) and starts the queue if jobs still wait.
  *
  * Without `start` (the /styleguide sandbox, tests) nothing starts and nothing is polled.
  */
@@ -31,6 +34,8 @@ import { useLifecycle } from "./lifecycle-provider"
 import { useRefreshInPlace } from "./refresh-in-place"
 
 const POLL_MS = 2000
+/** Otherwise, and in a hidden tab: often enough to notice a run or a pause that started elsewhere, and a pause that's over. */
+const SLOW_POLL_MS = 60_000
 
 type Ctx = {
   /** null until the first read. */
@@ -68,11 +73,14 @@ export function TailorProvider({
   children,
   start: startAction,
   startBatch: startBatchAction,
+  restart: restartAction,
   read = readState,
 }: {
   children: React.ReactNode
   start?: (jobId: string) => Promise<StartTailorResult>
   startBatch?: () => Promise<StartTailorResult>
+  /** Starts the queue again once a usage-limit pause is over. */
+  restart?: () => Promise<void>
   read?: () => Promise<TailorRunState | null>
 }) {
   const { refresh } = useRefreshInPlace()
@@ -147,12 +155,12 @@ export function TailorProvider({
         } else {
           const stopped = batchStopped(b)
           const one = !stopped && b.jobs.length === 1 && b.jobs[0].outcome === "ready" ? b.jobs[0] : null
-          // Nothing came of it: every job it tried couldn't be tailored.
+          // Nothing came of it: every job it tried couldn't be tailored. The headline says so, so only the count follows.
           const none = !stopped && b.jobs.length > 0 && b.jobs.every((j) => j.outcome === "failed")
           notify({
             kind: stopped || none ? "failed" : "refreshed",
             headline: stopped ? "Tailoring stopped" : none ? "Couldn't tailor" : one ? "Tailored" : "Tailored your To apply list",
-            where: one ? `${one.company || "the job"}'s resume is ready` : batchHeadline(b),
+            where: one ? `${one.company || "the job"}'s resume is ready` : none ? `${b.failed} ${b.failed === 1 ? "job" : "jobs"}` : batchHeadline(b),
             detail: stopped ?? (one ? one.title : b.finishedTime ? `Finished at ${b.finishedTime}` : "Your To apply list"),
             link: openToApply,
           })
@@ -173,16 +181,42 @@ export function TailorProvider({
     return next
   }, [read, apply])
 
-  // First read, and again whenever the tab comes back.
+  // A write's response can hand this provider new copies of its actions (and so a new poll), so
+  // timers call the latest one and depend only on there being any: a save must not cancel them.
+  const enabled = !!startAction
+  const latest = useRef({ poll, restart: restartAction })
   useEffect(() => {
-    if (!startAction) return
-    void poll()
+    latest.current = { poll, restart: restartAction }
+  }, [poll, restartAction])
+  const looks = useRef(new Set<ReturnType<typeof setTimeout>>())
+  useEffect(() => {
+    const timers = looks.current
+    return () => timers.forEach(clearTimeout)
+  }, [])
+  const lookAgain = useCallback((delays: number[]) => {
+    for (const ms of delays) {
+      const t = setTimeout(() => {
+        looks.current.delete(t)
+        void latest.current.poll()
+      }, ms)
+      looks.current.add(t)
+    }
+  }, [])
+
+  // First read, again whenever the tab comes back, and every minute (hidden or not).
+  useEffect(() => {
+    if (!enabled) return
+    void latest.current.poll()
     const onVisible = () => {
-      if (document.visibilityState === "visible") void poll()
+      if (document.visibilityState === "visible") void latest.current.poll()
     }
     document.addEventListener("visibilitychange", onVisible)
-    return () => document.removeEventListener("visibilitychange", onVisible)
-  }, [startAction, poll])
+    const t = setInterval(() => void latest.current.poll(), SLOW_POLL_MS)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible)
+      clearInterval(t)
+    }
+  }, [enabled])
 
   // A job just arrived in To apply: its save may have started the queue's worker, which holds a
   // just-saved job for 15 s (tailor/batch.py GRACE_SECONDS, room for Undo) before it starts. Look a
@@ -193,20 +227,28 @@ export function TailorProvider({
     const ids = new Set(toApplyIds ? toApplyIds.split(",") : [])
     const before = seenToApply.current
     seenToApply.current = ids
-    if (!startAction || !before || ![...ids].some((id) => !before.has(id))) return
-    const timers = [1500, 16_500, 19_000, 25_000, 40_000].map((ms) => setTimeout(() => void poll(), ms))
-    return () => timers.forEach(clearTimeout)
-  }, [startAction, toApplyIds, poll])
+    if (enabled && before && [...ids].some((id) => !before.has(id))) lookAgain([1500, 16_500, 19_000, 25_000, 40_000])
+  }, [enabled, toApplyIds, lookAgain])
 
   // Every 2s while a run is going (and the tab is visible).
   const running = !!state?.running
   useEffect(() => {
-    if (!startAction || !running) return
+    if (!enabled || !running) return
     const t = setInterval(() => {
-      if (document.visibilityState === "visible") void poll()
+      if (document.visibilityState === "visible") void latest.current.poll()
     }, POLL_MS)
     return () => clearInterval(t)
-  }, [startAction, running, poll])
+  }, [enabled, running])
+
+  // The pause is over and jobs still wait: start the queue, then look a few times to see it going.
+  const restart = !!state?.restart
+  useEffect(() => {
+    const go = latest.current.restart
+    if (!enabled || !restart || !go) return
+    go()
+      .catch(() => {}) // the next save or morning starts it
+      .finally(() => lookAgain([1500, 4000, 8000, 16_000]))
+  }, [enabled, restart, lookAgain])
 
   const start = useCallback(
     (jobId: string) => {

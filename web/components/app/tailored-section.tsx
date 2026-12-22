@@ -5,17 +5,21 @@
  * the step while it runs, the resume it made (PDF, keyword match, questions), what tailoring again
  * does, and what stopped it when it fails. Plus the header's "Needs answers" chip.
  */
-import { AlertTriangle, Check, FileText, LoaderCircle, MessageCircleQuestion, WandSparkles } from "lucide-react"
+import { AlertTriangle, Check, ChevronDown, FileText, LoaderCircle, MessageCircleQuestion, WandSparkles } from "lucide-react"
 import Link from "next/link"
+import { useState } from "react"
 
 import { Button, buttonVariants } from "@/components/ui/button"
 import { formatDate } from "@/lib/format"
 import { jobHref } from "@/lib/routes"
 import {
+  isBlocking,
   MISSING_LABEL,
   MISSING_ORDER,
+  pauseByHand,
   shortStep,
   stepText,
+  type QuestionSection,
   type Tailored,
   type TailoredResume,
   type TailorFailure,
@@ -30,16 +34,18 @@ import { useTailor } from "./tailor-provider"
 /** A keyword chip that wraps a long term onto more lines instead of cutting it (390px). */
 const wrapChip = "h-auto min-h-6 max-w-full py-0.5 whitespace-normal"
 
-/** Not a question: suggestions for the library. Left out of the count. */
-const ADDITIONS = "Library additions to consider"
+/** A line under a suggestion heading that needs one. */
+const SECTION_NOTE: Record<string, string> = {
+  "Claims the fact check couldn't back": "Already rewritten or left out, so they're not in this resume.",
+  "Library additions to consider": "Only add these if they're true. The tailor step never writes to the library.",
+}
 
 const pdfHref = (r: TailoredResume) => `/api/tailor/pdf/${r.id}`
 const linkClass = cn("font-semibold text-brand underline-offset-4 hover:underline", focusRing, "rounded-sm")
 
 export function NeedsAnswersChip({ tailored }: { tailored?: Tailored }) {
   const latest = tailored?.latest
-  // Both the run's own flag and the questions shown below, so the chip never points at "No questions".
-  if (!latest?.present || !latest.needsAnswers || !latest.questions.some((s) => s.heading !== ADDITIONS)) return null
+  if (!latest?.present || !latest.needsAnswers) return null
   return (
     <a href="#tailor-questions" className={cn(chip, "gap-1 bg-warning/10 text-warning transition-colors hover:bg-warning/12", focusRing)}>
       <MessageCircleQuestion className="size-3.5" aria-hidden />
@@ -135,6 +141,7 @@ export function TailoredSection({ job, tailored }: { job: Job; tailored?: Tailor
               )}
             </p>
           )}
+          {state?.pause && !blocked && <p className="text-sm text-muted-foreground">{pauseByHand(state.pause)}</p>}
           {startError?.jobId === job.id && (
             <p className="flex items-start gap-2 text-sm text-warning">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -176,7 +183,9 @@ function Result({ resume, sent }: { resume: TailoredResume; sent: TailoredResume
       </p>
     )
   }
-  const asked = resume.questions.filter((s) => s.heading !== ADDITIONS).reduce((n, s) => n + s.items.length, 0)
+  const questions = resume.questions.filter(isBlocking)
+  const suggestions = resume.questions.filter((s) => !isBlocking(s))
+  const asked = questions.reduce((n, s) => n + s.items.length, 0)
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
@@ -204,28 +213,51 @@ function Result({ resume, sent }: { resume: TailoredResume; sent: TailoredResume
           Questions to answer
           {asked > 0 && <span className={cn(chip, "bg-muted text-foreground tabular-nums")}>{asked}</span>}
         </h3>
-        {resume.questions.length === 0 ? (
-          <p className="mt-1 text-sm text-muted-foreground">No questions. Your library covered everything this job asks.</p>
+        {asked === 0 ? (
+          <p className="mt-1 text-sm text-muted-foreground">No questions. This resume is ready.</p>
         ) : (
           <>
-            <div className="mt-3 flex flex-col gap-4">
-              {resume.questions.map((s) => (
-                <div key={s.heading}>
-                  <h4 className={kicker}>{s.heading}</h4>
-                  {s.heading === ADDITIONS && (
-                    <p className="mt-1 text-sm text-muted-foreground">Only add these if they&apos;re true. The tailor step never writes to the library.</p>
-                  )}
-                  <ul className="mt-1.5 flex list-disc flex-col gap-1.5 pl-5 text-sm wrap-anywhere">
-                    {s.items.map((q, i) => (
-                      <li key={i}>{q}</li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
+            <QuestionLists sections={questions} className="mt-3" />
             <p className="mt-3 text-sm text-muted-foreground">To answer one, add it to your library, then tailor again.</p>
           </>
         )}
+        {suggestions.length > 0 && <Suggestions key={resume.id} sections={suggestions} />}
+      </div>
+    </div>
+  )
+}
+
+function QuestionLists({ sections, className }: { sections: QuestionSection[]; className?: string }) {
+  return (
+    <div className={cn("flex flex-col gap-4", className)}>
+      {sections.map((s) => (
+        <div key={s.heading}>
+          <h4 className={kicker}>{s.heading}</h4>
+          {SECTION_NOTE[s.heading] && <p className="mt-1 text-sm text-muted-foreground">{SECTION_NOTE[s.heading]}</p>}
+          <ul className="mt-1.5 flex list-disc flex-col gap-1.5 pl-5 text-sm wrap-anywhere">
+            {s.items.map((q, i) => (
+              <li key={i}>{q}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** What could make a later resume better. Closed until asked for, and never a warning: the resume is ready without it. */
+function Suggestions({ sections }: { sections: QuestionSection[] }) {
+  const [open, setOpen] = useState(false)
+  const n = sections.reduce((sum, s) => sum + s.items.length, 0)
+  return (
+    <div className="mt-4 text-muted-foreground">
+      <Button variant="ghost" size="sm" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls="tailor-suggestions" className={cn("-ml-2.5", press)}>
+        Suggestions ({n})
+        <ChevronDown className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")} aria-hidden />
+      </Button>
+      <div id="tailor-suggestions" hidden={!open}>
+        <p className="mt-1 text-sm">Optional. If one is true, add it to your library and the next resume can use it.</p>
+        <QuestionLists sections={sections} className="mt-3" />
       </div>
     </div>
   )
