@@ -192,11 +192,26 @@ def link(
             raise TailorError(f"{folder} is already linked to another job or was sent; its row was not changed")
 
 
+BLOCKING = ("Questions the job asks",)
+"""The questions.md sections that make a resume Needs answers (Kumal, Dec 2026). Every other one is a
+suggestion: the resume is Ready without it. web/lib/tailor-shared.ts BLOCKING_SECTIONS is the same
+list; a test keeps them equal."""
+
+
+def needs_answers(sections: dict[str, list[str]]) -> bool:
+    return any(sections.get(heading) for heading in BLOCKING)
+
+
 def questions_md(title: str, company: str, sections: dict[str, list[str]], suggestions: list[str]) -> str | None:
-    """questions.md, or None when nothing needs an answer."""
+    """questions.md, or None when there's nothing to ask (library additions alone don't make one)."""
     if not any(sections.values()):
         return None
-    lines = [f"# Questions: {title} at {company}", "", "This resume needs your answers before it's ready. Nothing below was guessed or filled in.", ""]
+    intro = (
+        "The job asks things only you can answer; answer those before you apply. Anything else below is a suggestion."
+        if needs_answers(sections)
+        else "This resume is ready. Everything below is a suggestion."
+    )
+    lines = [f"# Questions: {title} at {company}", "", f"{intro} Nothing below was guessed or filled in.", ""]
     for heading, items in sections.items():
         if items:
             lines += [f"## {heading}", "", *[f"- [ ] {q}" for q in items], ""]

@@ -1,10 +1,11 @@
 """python -m tailor --job <file|url|job-id>
 python -m tailor --queue
 python -m tailor --batch [--trigger daily|manual] [--count N]
-python -m tailor --questions
+python -m tailor --questions [--blocking-only]
 
---questions lists every open question from the jobs' questions.md in one numbered list and saves it
-to data/open-questions.md (tailor/questions.py). It changes nothing else.
+--questions lists every open question from the jobs' questions.md in one numbered list, the ones a job
+asks first and the suggestions after them, and saves it to data/open-questions.md
+(tailor/questions.py). It changes nothing else. --blocking-only prints only the first part.
 
 --queue tailors the jobs waiting in the tailor queue (saved to To apply), one at a time; --batch
 first queues To apply jobs that still have no resume, then does the same (tailor/batch.py, which
@@ -24,12 +25,13 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from job_tracker import db
 
-from . import batch, build, library, output, pipeline, progress, questions
-from .claude import TailorError, claude_runner
+from . import batch, build, library, output, pause, pipeline, progress, questions
+from .claude import ClaudeUnavailable, TailorError, claude_runner
 from .jobinput import load as load_job
 
 
@@ -40,6 +42,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     what.add_argument("--queue", action="store_true", help="tailor the jobs waiting in the queue (saved to To apply), oldest first")
     what.add_argument("--batch", action="store_true", help="queue To apply jobs with no resume yet (up to --count), then tailor the queue")
     what.add_argument("--questions", action="store_true", help="list every open question across jobs, numbered (read-only)")
+    p.add_argument("--blocking-only", action="store_true", help="with --questions: leave the suggestions out (the saved file keeps them)")
     p.add_argument("--trigger", choices=("daily", "manual"), default="manual", help="with --batch: who started it (default: manual)")
     p.add_argument("--count", type=int, default=None, help=f"with --batch: how many (0 to {batch.MAX_COUNT}; default: what Settings says)")
     p.add_argument("--db", default=str(db.DEFAULT_DB_PATH), help="the job tracker database (default: data/job_tracker.db)")
@@ -81,9 +84,12 @@ def report(r: pipeline.Result) -> str:
     gained = sorted({k.term for k in r.tailored.hit} - {k.term for k in r.base.hit})
     lines.append(f"  gained: {', '.join(gained) or 'none'}")
     lines.append("  still missing: " + (", ".join(f"{m['term']} ({m['status']})" for m in r.missing) or "none"))
-    n_questions = sum(len(v) for v in r.questions.values())
+    asked = sum(len(r.questions.get(h, [])) for h in output.BLOCKING)
+    suggested = sum(len(v) for v in r.questions.values()) - asked
     lines.append("")
-    lines.append(f"Questions: {n_questions} in questions.md (needs answers)" if n_questions else "Questions: none")
+    lines.append(f"Questions: {asked} the job asks, in questions.md (needs answers)" if asked else "Questions: none (ready)")
+    if suggested:
+        lines.append(f"Suggestions: {suggested} in questions.md")
     lines.append("Linked to the job's record." if r.linked else "Not linked: this input didn't match a job in the database.")
     return "\n".join(lines)
 
@@ -99,11 +105,14 @@ def main(argv: list[str] | None = None) -> int:
         if not args.batch:
             _say("tailor: error: --trigger and --count go with --batch")
             return 2
+    if args.blocking_only and not args.questions:
+        _say("tailor: error: --blocking-only goes with --questions")
+        return 2
     if args.batch or args.queue:
         return _batch(args, resume_dir, db_path)
     if args.questions:
         try:
-            print(questions.run(db_path, resume_dir, say=_say), end="")
+            print(questions.run(db_path, resume_dir, say=_say, blocking_only=args.blocking_only), end="")
         except (TailorError, sqlite3.Error, OSError) as exc:
             _say(f"tailor: error: {exc}")
             return 1
@@ -150,6 +159,14 @@ def _batch(args, resume_dir: Path, db_path: Path) -> int:
         conn.close()
 
 
+def _pause(change) -> None:
+    """Start or lift the pause on tailoring saved jobs; how this run went doesn't depend on it."""
+    try:
+        change()
+    except sqlite3.Error as exc:
+        _say(f"tailor: couldn't record the usage-limit pause: {exc}")
+
+
 def _run(args, resume_dir: Path, db_path: Path, prog: progress.Progress) -> tuple[int, str | None, dict | None]:
     try:
         conn = db.connect(db_path)
@@ -177,7 +194,10 @@ def _run(args, resume_dir: Path, db_path: Path, prog: progress.Progress) -> tupl
         return 3, None, {"kind": "fact_check", "message": str(exc), "failures": failures, "questions": exc.questions}
     except TailorError as exc:
         _say(f"tailor: error: {exc}")
+        if isinstance(exc, ClaudeUnavailable) and exc.is_limit:
+            _pause(lambda: pause.begin(conn, str(exc), datetime.now(UTC)))
         return 1, None, {"kind": "error", "message": str(exc)}
+    _pause(lambda: pause.lift(conn, datetime.now(UTC)))
     print(report(result))
     return 0, output.rel(result.folder), None
 

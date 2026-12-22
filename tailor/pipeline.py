@@ -175,7 +175,7 @@ def tailor(
                 conn,
                 job.job_id,
                 folder,
-                needs_answers=any(questions.values()),
+                needs_answers=output.needs_answers(questions),
                 base_score=base_score.score,
                 tailored_score=tailored_score.score,
             )

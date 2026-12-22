@@ -6,13 +6,15 @@ Made-up jobs and a small made-up library; never the real database or ~/Projects/
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from pathlib import Path
 
 import pytest
 import yaml
 
 from job_tracker import db
-from tailor import cli, questions
+from tailor import cli, output, questions
 
 NOW = "2026-12-21T14:00:00+00:00"
 EARLIER = "2026-12-20T14:00:00+00:00"
@@ -96,9 +98,9 @@ def run(dbfile, resume_dir, capsys) -> tuple[int, str, str]:
 
 def test_nothing_open(setup, resume_dir, capsys):
     dbfile, add_job = setup
-    add_job(1, "Acme", "Engineer", questions_md("Engineer", "Acme", {"Keywords you might have": [kw_missing("Rust")]}), needs=False)
-    code, out, _ = run(dbfile, resume_dir, capsys)
-    assert code == 0
+    add_job(1, "Acme", "Engineer", None, needs=False)
+    code, out, err = run(dbfile, resume_dir, capsys)
+    assert code == 0 and err == ""
     assert out == "No open questions.\n"
     assert (dbfile.parent / "open-questions.md").read_text() == "No open questions.\n"
 
@@ -119,12 +121,14 @@ def test_reads_every_section_and_numbers_them_through_in_groups(setup, resume_di
     add_job(1, "Acme", "Engineer", md)
     code, out, _ = run(dbfile, resume_dir, capsys)
     assert code == 0
-    assert "6 questions from 1 job. Answer by number." in out
+    assert "1 question to answer and 5 suggestions from 1 job. Answer by number." in out
     headings = [line[3:] for line in out.splitlines() if line.startswith("## ")]
     assert headings == list(questions.GROUPS)
     numbered = [line for line in out.splitlines() if line.split(". ")[0].isdigit()]
     assert [line.split(".")[0] for line in numbered] == ["1", "2", "3", "4", "5", "6"]
-    assert numbered[0] == "1. Did the dashboards serve more than one clinic?"
+    assert numbered[0] == "1. The job asks: Can you work on site 3 days a week?"
+    assert numbered[1] == "2. Did the dashboards serve more than one clinic?"
+    assert out.index("Can you work on site") < out.index("# Suggestions") < out.index("more than one clinic")
     assert "Rust isn't anywhere in the library" in out  # the "(required keyword)" bit is dropped
     assert "If you ran load tests, add a bullet." in out
     assert "The job asks: Can you work on site 3 days a week?" in out
@@ -144,7 +148,7 @@ def test_merges_duplicates_across_jobs_and_lists_the_jobs(setup, resume_dir, cap
         "Claims the fact check couldn't back": ["Is the pipeline  written in Python"],
     }))  # fmt: skip
     _, out, _ = run(dbfile, resume_dir, capsys)
-    assert "3 questions from 2 jobs" in out
+    assert "3 suggestions from 2 jobs" in out
     assert out.count("isn't anywhere in the library") == 2
     lines = out.splitlines()
     rust = next(i for i, line in enumerate(lines) if "Rust isn't" in line)
@@ -176,7 +180,7 @@ def test_drops_what_the_library_already_answers(setup, resume_dir, capsys):
         assert gone not in out
     for kept in ("Go is in your skills", "Bash is in your skills", "Rust isn't", "Java isn't", "Python at scale"):
         assert kept in out
-    assert "5 questions from 1 job" in out
+    assert "5 suggestions from 1 job" in out
 
 
 def test_only_the_newest_resume_and_not_skipped_or_closed_jobs(setup, resume_dir, capsys):
@@ -186,12 +190,12 @@ def test_only_the_newest_resume_and_not_skipped_or_closed_jobs(setup, resume_dir
     add_job(1, "Acme", "Engineer", one("NewTerm"), updated=NOW, folder_name="acme-new")
     add_job(2, "Beta", "SRE", one("SkippedTerm"), status="skipped")
     add_job(3, "Gamma", "Dev", one("ClosedTerm"), status="closed")
-    add_job(4, "Delta", "Dev", one("AnsweredTerm"), updated=NOW, folder_name="delta-new", needs=False)
-    add_job(4, "Delta", "Dev", one("StaleTerm"), updated=EARLIER, folder_name="delta-old")  # older one still needs answers
+    add_job(4, "Delta", "Dev", None, updated=NOW, folder_name="delta-new", needs=False)  # nothing to ask
+    add_job(4, "Delta", "Dev", one("StaleTerm"), updated=EARLIER, folder_name="delta-old")  # older one had questions
     add_job(5, "Echo", "Dev", one("AppliedTerm"), status="applied")
     _, out, _ = run(dbfile, resume_dir, capsys)
     assert "NewTerm" in out and "AppliedTerm" in out
-    for gone in ("OldTerm", "SkippedTerm", "ClosedTerm", "AnsweredTerm", "StaleTerm"):
+    for gone in ("OldTerm", "SkippedTerm", "ClosedTerm", "StaleTerm"):
         assert gone not in out
 
 
@@ -225,3 +229,47 @@ def test_a_missing_library_is_an_error(setup, tmp_path, capsys):
     dbfile, _ = setup
     code, out, err = run(dbfile, tmp_path / "nowhere", capsys)
     assert code == 1 and out == "" and "missing library file" in err
+
+
+# ---------------- what makes a resume Needs answers ----------------
+
+
+def test_only_what_the_job_asks_blocks():
+    assert output.needs_answers({"Questions the job asks": ["Can you travel?"]})
+    assert not output.needs_answers({"Questions the job asks": []})
+    others = [g for g in questions.GROUPS if g not in output.BLOCKING]
+    assert len(others) == 4 and not output.needs_answers({g: ["x"] for g in others})
+
+
+def test_the_dashboard_uses_the_same_rule():
+    ts = (Path(__file__).parents[1] / "web/lib/tailor-shared.ts").read_text(encoding="utf-8")
+    listed = re.search(r"BLOCKING_SECTIONS: readonly string\[\] = (\[.*?\])", ts, re.S)
+    assert listed and tuple(json.loads(listed[1])) == output.BLOCKING
+
+
+def test_questions_md_says_ready_with_only_suggestions():
+    asks = output.questions_md("T", "C", {"Questions the job asks": ["Q?"]}, [])
+    assert "answer those before you apply" in asks and "- [ ] Q?" in asks
+    only = output.questions_md("T", "C", {"Questions the job asks": [], "Keywords you might have": ["Rust?"]}, ["Add a bullet."])
+    assert "This resume is ready" in only and "- Add a bullet." in only
+
+
+def test_blocking_only_hides_the_suggestions_but_the_saved_file_keeps_them(setup, resume_dir, capsys):
+    dbfile, add_job = setup
+    add_job(1, "Acme", "Engineer", questions_md("Engineer", "Acme", {
+        "Questions the job asks": ["The job asks: Can you travel?"], "Keywords you might have": [kw_missing("Rust")],
+    }))  # fmt: skip
+    base = ["--db", str(dbfile), "--resume-dir", str(resume_dir)]
+    assert cli.main(["--questions", "--blocking-only", *base]) == 0
+    out = capsys.readouterr().out
+    assert "1 question to answer from 1 job." in out and "1. The job asks: Can you travel?" in out
+    assert "Rust" not in out and "uggestion" not in out
+    assert "Rust" in (dbfile.parent / "open-questions.md").read_text()
+    assert cli.main(["--job", "1", "--blocking-only", *base]) == 2
+
+
+def test_blocking_only_with_only_suggestions(setup, resume_dir, capsys):
+    dbfile, add_job = setup
+    add_job(1, "Acme", "Engineer", questions_md("Engineer", "Acme", {"Keywords you might have": [kw_missing("Rust")]}))
+    assert cli.main(["--questions", "--blocking-only", "--db", str(dbfile), "--resume-dir", str(resume_dir)]) == 0
+    assert capsys.readouterr().out == "No questions to answer.\n"

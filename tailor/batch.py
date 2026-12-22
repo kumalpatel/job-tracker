@@ -32,7 +32,9 @@ database busy) may not be: the job leaves the queue and the next 7:00 run tries 
 such errors in a row stop the run, since something is wrong with the setup rather than the jobs.
 Claude itself failing (claude.ClaudeUnavailable: a usage limit, not signed in, not installed,
 unreachable) stops it at once. A stop records why and leaves the job it was on, and the rest,
-queued for the next save or the next morning. Before the first job it checks that `claude` and
+queued for the next save or the next morning. A usage limit also pauses tailoring until it resets
+(tailor/pause.py): until then a save's worker does nothing, the 7:00 run only queues its catch-up,
+and the dashboard starts the queue again once the time has passed. Before the first job it checks that `claude` and
 `xelatex` can be found, so a daily run started with a bare PATH says so instead of failing job by job.
 
 Records: each time the worker gets the lock and finds work is a `tailor_batches` row (trigger
@@ -67,7 +69,7 @@ from pathlib import Path
 from job_tracker.db import utc_now
 from job_tracker.targeting import decode, raw
 
-from . import build, library, output, pipeline, progress
+from . import build, library, output, pause, pipeline, progress
 from .claude import ClaudeUnavailable, Runner, TailorError
 from .jobinput import load as load_job
 
@@ -314,6 +316,9 @@ def run(
                 say(f"queued {len(added)} To apply job{'s' if len(added) != 1 else ''} with no resume yet, oldest saved first")
         first = True
         while True:
+            if wait := _paused(conn, trigger, deps):
+                say(f"tailor: Claude's usage limit was reached, so nothing new starts {pause.describe(wait)}; {len(queued(conn))} waiting")
+                return 0
             with _queue_lock(db_path) as mine:
                 if not mine:
                     say("tailor: another tailor run is working through the queue; it takes these too")
@@ -333,6 +338,11 @@ def run(
         signal.signal(signal.SIGTERM, previous)
 
 
+def _paused(conn: sqlite3.Connection, trigger: str, deps: _Deps) -> pause.Pause | None:
+    """The usage-limit pause, for a run nobody asked for by hand."""
+    return None if trigger == "manual" else pause.active(conn, deps.now())
+
+
 def _work(db_path: Path, conn: sqlite3.Connection, trigger: str, first: bool, deps: _Deps) -> int:
     """With the queue lock held: let the first job wait out its grace (Undo), wait for tailor.lock,
     then tailor every queued job."""
@@ -342,6 +352,8 @@ def _work(db_path: Path, conn: sqlite3.Connection, trigger: str, first: bool, de
         return 0
 
     def ready() -> bool:  # again, once it's its turn: it may have waited a while for the lock
+        if _paused(conn, trigger, deps):  # the run it waited for hit the limit
+            return False
         drop_stale(conn)
         return bool(queued(conn)) or record_empty
 
@@ -359,6 +371,8 @@ def _run_held(prog, conn, trigger, record_empty, deps: _Deps) -> int:
     batch_id = _start(conn, trigger, len(waiting))
     prog.batch_started(batch_id, len(waiting), trigger)
     try:
+        if not pause.active(conn, deps.now()):
+            pause.clear(conn)  # one that has passed: this run is the start it was waiting for
         return _tailor_each(prog, conn, batch_id, deps)
     except BaseException as exc:
         # Stopped from outside (SIGTERM, Ctrl-C) or something unexpected: say so, then let it end.
@@ -413,6 +427,8 @@ def _tailor_each(prog, conn, batch_id, deps: _Deps) -> int:
             say(f"tailor: stopped: {exc}")
             _set_total(conn, batch_id, index - 1 + len(queued(conn)))  # "Stopped after 3 of 7": the rest still wait
             _finish(conn, batch_id, "stopped", exc.reason)
+            if exc.is_limit:
+                say(f"tailor: jobs you save wait {pause.describe(pause.begin(conn, str(exc), deps.now()))}")
             return STOPPED
         except Exception as exc:  # one job's failure doesn't stop the rest
             if not isinstance(exc, TailorError):
@@ -432,7 +448,8 @@ def _tailor_each(prog, conn, batch_id, deps: _Deps) -> int:
                 return STOPPED
         else:
             errors_in_a_row = 0
-            outcome = "needs_answers" if any(result.questions.values()) else "ready"
+            pause.clear(conn)  # Claude answers (a run started by hand during a pause)
+            outcome = "needs_answers" if output.needs_answers(result.questions) else "ready"
             _record(conn, batch_id, c.job_id, index, outcome, folder=output.rel(result.folder))
             _dequeue(conn, c.job_id)
             counts[outcome] += 1
