@@ -63,6 +63,8 @@ Everything in Settings is saved as you change it. The filters, the day boxes and
   - **Where:** Phoenix Metro, Tucson, Prescott and Casa Grande & Maricopa can each be turned on or off, plus **Remote (US)**, a fifth chip after them. A job passes if it's in a place that's on, or it's remote in the US while Remote (US) is on.
   - **Score cutoff:** untouched jobs scoring below it stay out of the lists. They wait in **Below your cutoff** on New matches, and search still finds them.
 
+  - **Sales roles hidden:** jobs with a sales title (Sales Engineer, Account Executive, BDR and similar) never reach your lists, unless you'd already saved, skipped or applied to them. **See titles** lists what's hidden. The rule is `is_sales_role` in `job_tracker/filters.py`; after changing it, run `--score-only`.
+
   Changing a filter re-scores your stored jobs ("Re-scoring your matches…") without checking the boards again. The "Right now" line shows how many jobs pass before and after.
 - **Untouched jobs:** how many days a new job stays in New matches before it moves to **Older**, and when it's hidden (search still finds it).
 - **Where jobs come from:** a switch for each source (Greenhouse, Lever, Ashby, Workable, Indeed). A source that's off is skipped from the next check on; the jobs it already found stay in your lists. The last source that's on can't be turned off. Each row says how the last check went (how many found, which boards didn't answer). Indeed's row says which searches your filters leave: Phoenix (its 50 miles reach Casa Grande and Maricopa), remote US, or both.
