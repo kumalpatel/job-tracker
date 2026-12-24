@@ -2,12 +2,13 @@
 in a later phase.)
 
 Order within a run:
-1. Every active company board (Greenhouse, Lever, Ashby, Workable).
+1. Every active company board (Greenhouse, Lever, Ashby, Workable, Workday), one at a time. A
+   company paused because its site kept blocking us is skipped (db._count_block).
 2. Indeed (if an `indeed_fn` is given and "indeed" is in `sources`).
 3. Short links: Greenhouse short apply links (grnh.se) on Indeed jobs are looked up once each (at
    most MAX_SHORT_LINKS_PER_RUN new ones per run; db.short_links remembers the answer), so harvest
    and dedupe can read the board they point at.
-4. Harvest: boards named in Indeed apply links that we don't know yet. Each one is collected right
+4. Harvest: boards named in Indeed apply links that we don't know yet (never Workday ones). Each one is collected right
    away; if that works the company is added (added_via 'harvest'), so its ATS copies are in the
    database before dedupe runs and win over the Indeed copies in this same run.
 5. `db.process_run`: board staleness, filters, dedupe links, Indeed closures, per-source stage counts.
@@ -30,16 +31,18 @@ from typing import Literal
 
 from . import db, dedupe, filters
 from .collectors import collect
+from .collectors._common import BoardJobs, BoardStopped
 from .collectors.indeed import IndeedResult
 from .discovery import boards_in, is_short_link, parse_board_url
-from .fetch import BoardNotFound, Fetcher, FetchError, HostDown, RedirectResolver, RobotsDisallowed
+from .fetch import Blocked, BoardNotFound, Fetcher, FetchError, HostDown, RedirectResolver, RobotsDisallowed
 from .models import ATS_NAMES, UNKNOWN_COMPANY, CollectorError, NormalizedJob
 from .targeting import DEFAULT as DEFAULT_TARGETING
 from .targeting import Targeting
 
 log = logging.getLogger(__name__)
 
-CollectFn = Callable[[str, str, Fetcher, str | None], list[NormalizedJob]]
+CollectFn = Callable[..., list[NormalizedJob]]
+"""(ats, slug, fetcher, company name), plus `category=` for a company that has one."""
 IndeedFn = Callable[..., IndeedResult]
 """`collectors.indeed.collect_all`, or a fake in tests. Called with no arguments, or with
 `searches=` (run_feed.py passes the searches Settings still wants), so it must accept that keyword
@@ -81,6 +84,9 @@ class RunSummary:
 
 
 def _describe(exc: Exception) -> tuple[str, int | None]:
+    if isinstance(exc, BoardStopped):
+        what, status = _describe(exc.cause)
+        return f"{what}, after {len(exc.jobs)} jobs" if exc.jobs else what, status
     if isinstance(exc, BoardNotFound):
         return "board not found (404); check the slug", 404
     if isinstance(exc, RobotsDisallowed):
@@ -112,6 +118,9 @@ def run_feed(
     _check_sources(sources)
     tell = progress or (lambda stage, done, total: None)
     companies = [c for c in db.active_companies(conn) if c.ats in sources]
+    for name, ats, _slug in db.paused_companies(conn):
+        if ats in sources:
+            log.info("%s (%s) is paused: its site kept blocking us. Turn it back on in Settings", name, ats)
     run_id = db.start_run(conn, now=now())
     if on_run_id is not None:
         on_run_id(run_id)
@@ -121,8 +130,7 @@ def run_feed(
     try:
         for i, company in enumerate(companies):
             tell("boards", i, len(companies))
-            jobs, error, http_status, duration_ms, started = _collect_board(company, fetcher, collect_fn, now)
-            _store_board(conn, summary, company, jobs, error, http_status, duration_ms, started)
+            _store_board(conn, summary, company, _collect_board(company, fetcher, collect_fn, now))
 
         if _wants_indeed(indeed_fn, sources):
             tell("indeed", None, None)
@@ -174,31 +182,45 @@ def _wants_indeed(indeed_fn: IndeedFn | None, sources: Collection[str]) -> bool:
     return indeed_fn is not None and "indeed" in sources
 
 
-def _collect_board(company: db.Company, fetcher: Fetcher, collect_fn: CollectFn, now: Callable[[], str]):
-    started = now()
-    t0 = time.monotonic()
-    jobs: list[NormalizedJob] = []
+@dataclass
+class _BoardResult:
+    started: str
+    jobs: list[NormalizedJob] = field(default_factory=list)
+    """With an error: what was read before it (Workday only; the others are all or nothing)."""
     error: str | None = None
     http_status: int | None = None
+    note: str | None = None
+    """Why a board that answered wasn't read to the end."""
+    blocked: bool = False
+    duration_ms: int = 0
+
+
+def _collect_board(company: db.Company, fetcher: Fetcher, collect_fn: CollectFn, now: Callable[[], str]) -> _BoardResult:
+    result = _BoardResult(started=now())
+    t0 = time.monotonic()
+    extra = {"category": company.category} if company.category else {}
     try:
-        jobs = collect_fn(company.ats, company.slug, fetcher, company.name)
+        result.jobs = collect_fn(company.ats, company.slug, fetcher, company.name, **extra)
+        if isinstance(result.jobs, BoardJobs):
+            result.note = result.jobs.note
     except Exception as exc:  # one board failing must never stop the run
-        error, http_status = _describe(exc)
-        if not isinstance(exc, (FetchError, CollectorError)):
+        result.error, result.http_status = _describe(exc)
+        cause = exc.cause if isinstance(exc, BoardStopped) else exc
+        result.jobs = exc.jobs if isinstance(exc, BoardStopped) else []
+        result.blocked = isinstance(cause, Blocked)
+        if not isinstance(cause, (FetchError, CollectorError)):
             log.exception("%s/%s crashed", company.ats, company.slug)
-    return jobs, error, http_status, int((time.monotonic() - t0) * 1000), started
+    result.duration_ms = int((time.monotonic() - t0) * 1000)
+    return result
 
 
 def _store_board(
     conn: sqlite3.Connection,
     summary: RunSummary,
     company: db.Company,
-    jobs: list[NormalizedJob],
-    error: str | None,
-    http_status: int | None,
-    duration_ms: int,
-    started: str,
+    result: _BoardResult,
 ) -> None:
+    jobs, error = result.jobs, result.error
     new = 0
     try:
         new = db.record_board_result(
@@ -206,16 +228,19 @@ def _store_board(
             summary.run_id,
             company_id=company.id,
             source=company.ats,
-            started_at=started,
-            duration_ms=duration_ms,
-            jobs=jobs if error is None else None,
-            http_status=http_status,
+            started_at=result.started,
+            duration_ms=result.duration_ms,
+            jobs=jobs,
+            http_status=result.http_status,
             error=error,
+            keep_jobs_on_error=bool(jobs),
+            note=result.note,
+            blocked=result.blocked,
         )
     except sqlite3.Error as exc:
         # The whole board's write rolled back. Try to at least record the failure; if the DB
         # is still unavailable, log it and move on to the next board.
-        error = f"could not save jobs: {exc}"
+        error, jobs, new = f"could not save jobs: {exc}", [], 0
         log.error("run %s: %s/%s %s", summary.run_id, company.ats, company.slug, error)
         try:
             db.record_board_result(
@@ -223,19 +248,21 @@ def _store_board(
                 summary.run_id,
                 company_id=company.id,
                 source=company.ats,
-                started_at=started,
-                duration_ms=duration_ms,
+                started_at=result.started,
+                duration_ms=result.duration_ms,
                 jobs=None,
                 error=error,
+                blocked=result.blocked,
             )
         except sqlite3.Error:
             log.exception("run %s: could not record the failure either", summary.run_id)
     summary.companies_checked += 1
     summary.checks += 1
+    summary.jobs_found += len(jobs)
+    summary.jobs_new += new
     if error is None:
-        summary.jobs_found += len(jobs)
-        summary.jobs_new += new
-        log.info("  %-10s %-24s %4d jobs (%d new)", company.ats, company.slug, len(jobs), new)
+        note = f"; not read to the end: {result.note}" if result.note else ""
+        log.info("  %-10s %-24s %4d jobs (%d new)%s", company.ats, company.slug, len(jobs), new, note)
     else:
         summary.failed_checks += 1
         summary.errors.append(f"{company.ats}/{company.slug}: {error}")
@@ -359,21 +386,21 @@ def _harvest(
         tried += 1
         known_name = name if name and name != UNKNOWN_COMPANY else None
         probe = db.Company(id=0, name=known_name, ats=ats, slug=slug, tags=())  # type: ignore[arg-type]
-        jobs, error, http_status, duration_ms, started = _collect_board(probe, fetcher, collect_fn, now)
-        if error is not None:
+        result = _collect_board(probe, fetcher, collect_fn, now)
+        if result.error is not None:
             # Not added: the link was off, or the board is down. A later Indeed result can try again.
-            log.info("  harvest    %-24s not added (%s)", f"{ats}/{slug}", error)
+            log.info("  harvest    %-24s not added (%s)", f"{ats}/{slug}", result.error)
             continue
         # With no name from Indeed, use the board's own (the collector falls back to the slug).
-        name = known_name or (jobs[0].company if jobs else slug)
+        name = known_name or (result.jobs[0].company if result.jobs else slug)
         try:
-            company = db.add_harvested_company(conn, name=name, ats=ats, slug=slug, now=started)
+            company = db.add_harvested_company(conn, name=name, ats=ats, slug=slug, now=result.started)
         except sqlite3.Error as exc:
             log.error("  harvest    %-24s could not be saved: %s", f"{ats}/{slug}", exc)
             continue
         summary.boards_added.append(f"{ats}/{slug}")
         log.info("  harvest    %-24s added %s", f"{ats}/{slug}", name)
-        _store_board(conn, summary, company, jobs, None, http_status, duration_ms, started)
+        _store_board(conn, summary, company, result)
 
 
 # ---------------- Dry run ----------------
@@ -403,7 +430,8 @@ def dry_run(
         summary.companies_checked += 1
         summary.checks += 1
         try:
-            jobs = collect_fn(c["ats"], c["slug"], fetcher, c["name"])
+            extra = {"category": c["category"]} if c.get("category") else {}
+            jobs = collect_fn(c["ats"], c["slug"], fetcher, c["name"], **extra)
         except Exception as exc:
             error, _ = _describe(exc)
             summary.failed_checks += 1

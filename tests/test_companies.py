@@ -5,8 +5,8 @@ from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, lo
 
 def test_seed_list_is_valid():
     companies = load_companies(DEFAULT_COMPANIES_PATH)
-    assert 45 <= len(companies) <= 60
-    assert {c["ats"] for c in companies} == {"greenhouse", "lever", "ashby", "workable"}
+    assert 45 <= len(companies) <= 75
+    assert {c["ats"] for c in companies} == {"greenhouse", "lever", "ashby", "workable", "workday"}
     assert any("arizona" in c["tags"] for c in companies)
     assert any("remote-friendly" in c["tags"] for c in companies)
 
@@ -16,7 +16,7 @@ def test_seed_list_is_valid():
     [
         ("companies: nope\n", "top-level 'companies:'"),
         ("[1, 2]\n", "top-level 'companies:'"),
-        ("companies:\n  - { name: X, ats: workday, slug: x }\n", "ats must be one of"),
+        ("companies:\n  - { name: X, ats: taleo, slug: x }\n", "ats must be one of"),
         ("companies:\n  - { name: X, ats: lever }\n", "missing slug"),
         ("companies:\n  - { ats: lever, slug: x }\n", "missing name"),
         ("companies:\n  - { name: X, ats: lever, slug: x, tags: [phx] }\n", "unknown tags"),

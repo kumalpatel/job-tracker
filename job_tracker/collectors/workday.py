@@ -1,0 +1,427 @@
+"""Workday public career sites ({tenant}.{wdN}.myworkdayjobs.com/{site}).
+
+The careers page loads its jobs from two JSON addresses, and so do we, with no login:
+
+- POST /wday/cxs/{tenant}/{site}/jobs {"appliedFacets", "limit", "offset", "searchText"}: 20 list
+  entries at a time (title, short location, "Posted 30+ Days Ago") plus the page's own filters
+  ("facets") with their ids.
+- GET /wday/cxs/{tenant}/{site}{externalPath}: one posting (description, every location, dates).
+
+These boards are nationwide and big (thousands of jobs), so we read only what the page's own location
+filters say is in Arizona or remote. A company with a `category` (Banner Health: "Information
+Technology") is narrowed further: that category of its Arizona jobs, plus its remote jobs.
+
+- A posting's own page is opened only when its title passes the filters (role family, level, type),
+  sales roles included, so Settings can list them. The rest are stored from the list entry
+  (`listing_only`): the filters drop them by title.
+- The slug is "{tenant}.{wdN}/{site}", as companies.py builds it from the three YAML fields.
+- `startDate` is the real posted date ("Posted 13 Days Ago" on Dec 23 → 2026-12-10).
+- Sites that block bots: see "Strict hosts" in fetch.py. We stop; we never try to get past it.
+
+What came back is a `BoardJobs` list. Its `note` is set whenever we can't be sure we saw every Arizona
+and remote job (a cap, fewer postings than the site's own total, no Arizona filter, an unreadable
+posting), so jobs it didn't show aren't taken for closed. A block or a dead site partway raises
+`BoardStopped`, which carries the jobs read until then.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from urllib.parse import quote
+
+from .. import filters
+from ..fetch import BoardNotFound, Blocked, FetchError, HostDown, RobotsDisallowed, RobotsUnreadable, StrictFetcher
+from ..models import (
+    CollectorError,
+    NormalizedJob,
+    clean_title,
+    html_to_text,
+    normalize_employment_type,
+    safe_url,
+    to_utc_iso,
+    unique_locations,
+)
+from ._common import BoardJobs, BoardStopped, as_str, merge_duplicates, require_list
+
+log = logging.getLogger(__name__)
+
+PAGE_SIZE = 20
+"""What the careers page itself asks for. Workday refuses more."""
+MAX_PAGES = 60
+"""List pages per company per run (1,200 list entries)."""
+MAX_DETAILS = 100
+"""Postings opened per company per run."""
+MAX_BAD_DETAILS = 5
+"""Unreadable postings before we take the site, not the posting, for broken."""
+
+_SLUG = re.compile(r"^(?P<tenant>[A-Za-z0-9_-]+)\.(?P<wd>wd\d+)/(?P<site>[A-Za-z0-9_-]+)$")
+
+
+@dataclass(frozen=True)
+class Site:
+    tenant: str
+    wd: str
+    site: str
+
+    @property
+    def origin(self) -> str:
+        return f"https://{self.tenant}.{self.wd}.myworkdayjobs.com"
+
+    @property
+    def public_url(self) -> str:
+        return f"{self.origin}/{self.site}/"
+
+    @property
+    def api(self) -> str:
+        return f"{self.origin}/wday/cxs/{self.tenant}/{self.site}"
+
+
+def parse_slug(slug: str) -> Site:
+    m = _SLUG.match(slug.strip()) if isinstance(slug, str) else None
+    if m is None:
+        raise ValueError(f"not a Workday slug: {slug!r} (expected tenant.wdN/site)")
+    return Site(**m.groupdict())
+
+
+def job_key(tenant: str, path: str) -> str | None:
+    """The posting's id: its tenant and what follows the last "_" of its path ("intel/JR0290307").
+    Requisition numbers repeat between companies, and a number posted twice gets "-1", "-2"."""
+    tail = path.rstrip("/").rsplit("/", 1)[-1].rpartition("_")[2]
+    return f"{tenant.lower()}/{tail}" if tail and re.fullmatch(r"[A-Za-z0-9.-]+", tail) else None
+
+
+def collect(
+    slug: str, fetcher: StrictFetcher, company_name: str | None = None, *, category: str | None = None
+) -> BoardJobs:
+    site = parse_slug(slug)
+    # The JSON address isn't under the page's own path, so ask robots.txt about the page: a site that
+    # keeps crawlers off its careers page (Arizona State University) keeps us off its data too.
+    fetcher.require_allowed(site.public_url, strict=True)
+    fetcher.require_allowed(f"{site.public_url}job/", strict=True)
+    first = _search(site, fetcher, {}, 0)
+    queries, note = _queries(first, category)
+
+    entries: dict[str, tuple[dict, bool]] = {}
+    pages = 1
+    jobs: list[NormalizedJob] = []
+    name = company_name or site.tenant
+    try:
+        for facets, remote_query, expected in queries:
+            offset, total = 0, None
+            seen: set[str] = set()
+            while total is None or offset < total:
+                if pages >= MAX_PAGES:
+                    note = f"stopped at this app's limit of {MAX_PAGES} pages"
+                    break
+                page = _search(site, fetcher, facets, offset)
+                pages += 1
+                rows = require_list(page, "jobPostings", "workday")
+                if total is None:
+                    total = _total(page)  # only the first page's total is right: later ones say 0
+                for row in rows:
+                    path = _path(row) if isinstance(row, dict) else None
+                    if path is None:
+                        note = "a posting had no link"
+                        continue
+                    seen.add(path)
+                    if remote_query or path not in entries:
+                        entries[path] = (row, remote_query)
+                if not rows:
+                    break
+                offset += PAGE_SIZE
+            # Short, repeated or empty pages, or a job that moved up a page while we read.
+            if total is not None and len(seen) != total:
+                note = note or f"{len(seen)} of {total} postings were listed"
+            elif total == 0 and expected:
+                note = note or f"the list was empty, but the site's filter counts {expected}"
+            if pages >= MAX_PAGES and note:
+                break
+
+        opened = gone = bad = 0
+        for path, (row, from_remote) in entries.items():
+            title = clean_title(row.get("title"))
+            key = job_key(site.tenant, path)
+            if not title or not key:
+                log.warning("workday %s: skipped a posting without a title or id: %r at %s", slug, row.get("title"), path)
+                note = note or "a posting had no title or id"
+                continue
+            if not _worth_opening(title):
+                jobs.append(_from_list(site, row, path, key, title, name, from_remote))
+                continue
+            if opened >= MAX_DETAILS:
+                note = f"stopped at this app's limit of {MAX_DETAILS} descriptions"
+                continue
+            opened += 1
+            try:
+                detail = fetcher.get_json(site.api + _quoted(path), strict=True)
+                jobs.append(_from_page(site, detail, row, path, key, name, from_remote))
+            except BoardNotFound:
+                gone += 1  # taken down since the list was read
+            except (Blocked, HostDown, RobotsDisallowed, RobotsUnreadable):
+                raise
+            except (FetchError, CollectorError) as exc:
+                # One broken posting mustn't cost the rest. It isn't stored from the list entry, which
+                # may only say "2 Locations": the next run tries it again.
+                bad += 1
+                log.warning("workday %s: couldn't read posting %s: %s", slug, key, exc)
+                if bad >= MAX_BAD_DETAILS:
+                    raise
+        if bad:
+            note = note or f"{bad} {'posting' if bad == 1 else 'postings'} couldn't be read"
+        if gone > 1 and gone == opened:
+            note = note or "none of its postings would open"
+    except (FetchError, CollectorError) as exc:
+        raise BoardStopped(exc, merge_duplicates(jobs)) from exc
+    return BoardJobs(merge_duplicates(jobs), note=note)
+
+
+def _worth_opening(title: str) -> bool:
+    """The filters that only need a title (filters.evaluate has the rest). A sales title is opened too:
+    Settings lists the sales roles that would otherwise pass."""
+    return (
+        filters.role_family(title) is not None
+        and filters.too_senior(title) is None
+        and filters.not_full_time("unknown", title) is None
+    )
+
+
+# ---------------- The list ----------------
+
+
+def _search(site: Site, fetcher: StrictFetcher, facets: dict[str, list[str]], offset: int) -> dict:
+    body = {"appliedFacets": facets, "limit": PAGE_SIZE, "offset": offset, "searchText": ""}
+    page = fetcher.post_json(f"{site.api}/jobs", body, strict=True)
+    if not isinstance(page, dict):
+        raise CollectorError(f"workday: expected an object, got {type(page).__name__}")
+    return page
+
+
+def _total(page: dict) -> int:
+    total = page.get("total")
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        raise CollectorError("workday: the list has no total")
+    return total
+
+
+def _path(row: dict) -> str | None:
+    path = as_str(row.get("externalPath"))
+    return path if path and path.startswith("/") and "//" not in path and ".." not in path else None
+
+
+def _quoted(path: str) -> str:
+    return quote(path, safe="/%")
+
+
+@dataclass(frozen=True)
+class _Choice:
+    param: str
+    id: str
+    label: str
+    count: int
+
+
+def _choices(facets: object) -> Iterator[_Choice]:
+    """Every value of the page's filters, however deep (locations sit inside a group)."""
+    for facet in facets if isinstance(facets, list) else []:
+        if not isinstance(facet, dict):
+            continue
+        param = as_str(facet.get("facetParameter"))
+        for value in facet.get("values") or []:
+            if not isinstance(value, dict):
+                continue
+            if "values" in value:
+                yield from _choices([value])
+            elif param and (vid := as_str(value.get("id"))) and (label := as_str(value.get("descriptor"))):
+                count = value.get("count")
+                yield _Choice(param, vid, label, count if isinstance(count, int) else 0)
+
+
+_AZ = re.compile(r"\bAZ\b|\bArizona\b")
+_REMOTE_LABEL = re.compile(r"\b(?:remote|virtual|telecommut\w*|work (?:from|at) home)\b", re.IGNORECASE)
+_NOT_REMOTE = re.compile(r"\b(?:no|not|non|hybrid|unavailable|ineligible)\b", re.IGNORECASE)
+
+
+_Query = tuple[dict[str, list[str]], bool, int]
+
+
+def _is_remote(label: str) -> bool:
+    return bool(_REMOTE_LABEL.search(label)) and not _NOT_REMOTE.search(label)
+
+
+def _queries(first: dict, category: str | None) -> tuple[list[_Query], str | None]:
+    """The searches that cover the company's Arizona and remote jobs, each (facets, is it the remote
+    type, how many jobs the filter says it has at least), and a note if they can't be known to cover
+    them all. Two filters in one search narrow it, so
+    each filter gets its own; one filter's values add up."""
+    choices = list(_choices(first.get("facets")))
+    places = [c for c in choices if c.param.lower().startswith("location")]
+    if not places:
+        if _total(first) == 0:
+            return [], "the site listed no jobs at all"
+        raise CollectorError("workday: the page has no location filter")
+
+    remote_type = [c for c in choices if c.param == "remoteType" and _is_remote(c.label)]
+    remote = [c for c in places if _is_remote(c.label) and not filters.outside_us(c.label)]
+    # A state filter covers every Arizona office, even one whose name doesn't say where it is.
+    arizona = [c for c in places if c.label == "Arizona" and c.param != "locations"][:1] or [
+        c for c in places if c.param == "locations" and (_AZ.search(c.label) or filters.is_az_place(c.label))
+    ]
+
+    note = None
+    narrowed: dict[str, list[str]] = {}
+    if category:
+        wanted = [c for c in choices if c.label.casefold() == category.casefold() and not c.param.lower().startswith("location")]
+        if wanted:
+            narrowed = {wanted[0].param: [wanted[0].id]}
+        else:
+            # Renamed, or nothing open in it today: we can't tell, so nothing is taken for closed.
+            note, arizona = f"no “{category}” category on the site", []
+
+    if not (arizona or remote or remote_type):
+        # It may really have none today, but a filter that changed looks the same.
+        return [], note or "the site's filters show no Arizona or remote jobs"
+
+    # A job in two offices is counted under both, so only the largest count is certain.
+    count = {(c.param, c.id): c.count for c in choices}
+    queries: list[_Query] = []
+    if arizona and narrowed:
+        queries.append(({arizona[0].param: [c.id for c in arizona], **narrowed}, False, min(arizona[0].count, wanted[0].count)))
+        arizona = []
+    by_param: dict[str, list[str]] = {}
+    for c in (*arizona, *remote):
+        ids = by_param.setdefault(c.param, [])
+        if c.id not in ids:
+            ids.append(c.id)
+    queries.extend(({param: ids}, False, max(count[param, i] for i in ids)) for param, ids in by_param.items())
+    if remote_type:
+        queries.append(({"remoteType": [c.id for c in remote_type]}, True, max(c.count for c in remote_type)))
+    return queries, note
+
+
+# ---------------- One posting ----------------
+
+
+def _from_list(
+    site: Site, row: dict, path: str, key: str, title: str, company: str, remote: bool
+) -> NormalizedJob:
+    place = as_str(row.get("locationsText"))
+    url = safe_url(f"{site.origin}/{site.site}{_quoted(path)}")
+    return NormalizedJob(
+        source="workday",
+        ats="workday",
+        external_id=key,
+        company=company,
+        title=title,
+        locations=unique_locations([clean_location(place, city=_listed_city(row))]) if place else (),
+        remote=remote or bool(place and _is_remote(place)),
+        employment_type=normalize_employment_type(as_str(row.get("timeType"))),
+        url=url,
+        apply_url=url,
+        listing_only=True,
+    )
+
+
+def _from_page(site: Site, detail: object, row: dict, path: str, key: str, company: str, remote: bool) -> NormalizedJob:
+    info = detail.get("jobPostingInfo") if isinstance(detail, dict) else None
+    if not isinstance(info, dict):
+        raise CollectorError("workday: a posting has no 'jobPostingInfo'")
+    title = clean_title(info.get("title")) or clean_title(row.get("title"))
+    assert title  # the list entry had one
+    first = as_str(info.get("location"))
+    more = info.get("additionalLocations")
+    others = [p.strip() for p in (more if isinstance(more, list) else [more]) if isinstance(p, str) and p.strip()]
+    in_us = _country(info) == "US"
+    places = [clean_location(first, city=None if others else _listed_city(row), in_us=in_us)] if first else []
+    places += [clean_location(p) for p in others]
+    remote_type = as_str(info.get("remoteType")) or as_str(row.get("remoteType")) or ""
+    url = safe_url(info.get("externalUrl")) or safe_url(f"{site.origin}/{site.site}{_quoted(path)}")
+    return NormalizedJob(
+        source="workday",
+        ats="workday",
+        external_id=key,
+        company=company,
+        title=title,
+        locations=unique_locations(places),
+        remote=remote or _is_remote(remote_type) or any(_is_remote(p) for p in (first or "", *others)),
+        employment_type=normalize_employment_type(as_str(info.get("timeType"))),
+        posted_at=to_utc_iso(info.get("startDate")),
+        url=url,
+        apply_url=url,
+        description=html_to_text(as_str(info.get("jobDescription"))),
+        extra={"requisition": as_str(info.get("jobReqId"))},
+    )
+
+
+def _country(info: dict) -> str | None:
+    place = info.get("jobRequisitionLocation")
+    country = place.get("country") if isinstance(place, dict) else None
+    return as_str(country.get("alpha2Code")) if isinstance(country, dict) else None
+
+
+def _listed_city(row: dict) -> str | None:
+    """Banner Health's list entries name the state and city next to the building:
+    ["R4464112", "Arizona", "Phoenix"] → "Phoenix, AZ". Other sites put other things there, so only
+    a real Arizona city counts."""
+    fields = [as_str(f) or "" for f in row.get("bulletFields") or []] if isinstance(row.get("bulletFields"), list) else []
+    for state, city in zip(fields, fields[1:]):
+        if state == "Arizona" and filters.is_az_place(place := f"{city}, AZ"):
+            return place
+    return None
+
+
+_STATES = {
+    "Alabama": "AL", "Alaska": "AK", "Arizona": "AZ", "Arkansas": "AR", "California": "CA", "Colorado": "CO",
+    "Connecticut": "CT", "Delaware": "DE", "Florida": "FL", "Georgia": "GA", "Hawaii": "HI", "Idaho": "ID",
+    "Illinois": "IL", "Indiana": "IN", "Iowa": "IA", "Kansas": "KS", "Kentucky": "KY", "Louisiana": "LA",
+    "Maine": "ME", "Maryland": "MD", "Massachusetts": "MA", "Michigan": "MI", "Minnesota": "MN",
+    "Mississippi": "MS", "Missouri": "MO", "Montana": "MT", "Nebraska": "NE", "Nevada": "NV",
+    "New Hampshire": "NH", "New Jersey": "NJ", "New Mexico": "NM", "New York": "NY", "North Carolina": "NC",
+    "North Dakota": "ND", "Ohio": "OH", "Oklahoma": "OK", "Oregon": "OR", "Pennsylvania": "PA",
+    "Rhode Island": "RI", "South Carolina": "SC", "South Dakota": "SD", "Tennessee": "TN", "Texas": "TX",
+    "Utah": "UT", "Vermont": "VT", "Virginia": "VA", "Washington": "WA", "West Virginia": "WV",
+    "Wisconsin": "WI", "Wyoming": "WY", "District of Columbia": "DC",
+}  # fmt: skip
+_ABBRS = frozenset(_STATES.values())
+_COUNTRY_FIRST = re.compile(r"^(?:United States of America|United States|USA|US)\s*[-,]\s*(?=\S)")
+_COUNTRY_LAST = re.compile(r"\s*,\s*(?:United States of America|United States|USA|US)$")
+_CITY = r"[A-Z][A-Za-z.' ]*[A-Za-z.]"
+
+
+def clean_location(text: str, *, city: str | None = None, in_us: bool = False) -> str:
+    """Workday sites write places their own way. "Phoenix, AZ" is what the filters and the duplicate
+    check read, so a form that can only mean one place is rewritten to it:
+
+        US, Arizona, Phoenix · United States-Arizona-Gilbert · AZ - Chandler - Cooper Rd ·
+        USA - Mesa, AZ · CHANDLER, AZ · Phoenix, AZ, USA · Virtual US (→ "Remote - US")
+
+    `city` is the city the list entry names next to a building (_listed_city), used only when the
+    text itself doesn't say. `in_us`: the posting's
+    page says this place is in the US, so "CA - San Jose" is California and not Canada. Anything else
+    ("Phoenix Campus (Main)", "IN - Bangalore") is returned as the site wrote it."""
+    text = re.sub(r"\s+", " ", text).strip()
+    if re.fullmatch(r"Virtual[ -]*(?:US|USA|United States)", text):
+        return "Remote - US"
+    if _REMOTE_LABEL.search(text):
+        return text
+    rest = _COUNTRY_FIRST.sub("", text)
+    named_us = rest != text
+    rest = _COUNTRY_LAST.sub("", rest)
+    if m := re.fullmatch(rf"({_CITY}),\s*([A-Z]{{2}})", rest):
+        if m[2] in _ABBRS:
+            return f"{_tidy_caps(m[1])}, {m[2]}"
+        return city or text
+    # State first. A full state name alone could be a country (Georgia), so it needs the "US" before it.
+    if m := re.fullmatch(rf"({'|'.join(_STATES)})\s*[-,]\s*({_CITY})", rest):
+        return f"{_tidy_caps(m[2])}, {_STATES[m[1]]}" if named_us or in_us else city or text
+    if m := re.fullmatch(rf"([A-Z]{{2}})\s*-\s*({_CITY})(?: - .+)?", rest):
+        place = f"{_tidy_caps(m[2])}, {m[1]}"
+        if m[1] in _ABBRS and (named_us or in_us or (m[1] == "AZ" and filters.is_az_place(place))):
+            return place
+    return city or text
+
+
+def _tidy_caps(city: str) -> str:
+    return city.title() if city.isupper() else city

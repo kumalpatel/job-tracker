@@ -316,8 +316,9 @@ def _run(
     try:
         with fetcher_factory() as fetcher:
             if conn is None:
+                paused = _stored_paused(args.db)
                 summary = dry_run(
-                    seeds,
+                    [s for s in seeds if (s["ats"], s["slug"]) not in paused],
                     fetcher,
                     indeed_fn=indeed_fn,
                     sources=sources,
@@ -545,6 +546,21 @@ def _write_and_rescore(
         return code
     finally:
         conn.close()
+
+
+def _stored_paused(path) -> set[tuple[str, str]]:
+    """(ats, slug) of the paused companies, read without changing the database: a dry run doesn't ask
+    a site that keeps blocking us either. Empty if there's no database, or one from before pausing."""
+    try:
+        raw = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    except (sqlite3.Error, ValueError):
+        return set()
+    try:
+        return {(ats, slug) for ats, slug in raw.execute("SELECT ats, slug FROM companies WHERE paused_at IS NOT NULL")}
+    except sqlite3.Error:
+        return set()
+    finally:
+        raw.close()
 
 
 def _stored_short_links(path) -> dict[str, str | None]:

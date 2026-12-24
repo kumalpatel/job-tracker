@@ -15,8 +15,8 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
-Ats = Literal["greenhouse", "lever", "ashby", "workable"]
-ATS_NAMES: tuple[Ats, ...] = ("greenhouse", "lever", "ashby", "workable")
+Ats = Literal["greenhouse", "lever", "ashby", "workable", "workday"]
+ATS_NAMES: tuple[Ats, ...] = ("greenhouse", "lever", "ashby", "workable", "workday")
 
 EmploymentType = Literal["full_time", "part_time", "contract", "internship", "temporary", "unknown"]
 EMPLOYMENT_TYPES: tuple[EmploymentType, ...] = (
@@ -87,6 +87,9 @@ class NormalizedJob:
     """Plain text, paragraphs separated by blank lines."""
     role_family: RoleFamily | None = None
     """Filled by the filter phase, not by collectors."""
+    listing_only: bool = False
+    """Read from a list that gives only a title and a short location (Workday, for a title the filters
+    drop anyway): no description. Never overwrites details stored earlier. Not stored itself."""
     extra: dict = field(default_factory=dict, compare=False, repr=False)
     """Source-specific bits a later phase might want (department, team). Not stored yet."""
 

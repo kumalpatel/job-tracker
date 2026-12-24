@@ -1,0 +1,276 @@
+{
+ "first": {
+  "total": 183,
+  "jobPostings": [
+   {
+    "title": "Business Risk and Controls Advisor II",
+    "externalPath": "/job/San-Antonio-Home-Office-I/Business-Risk-and-Controls-Advisor-II_R0122453",
+    "timeType": "Full time",
+    "locationsText": "6 Locations",
+    "postedOn": "Posted Today",
+    "bulletFields": [
+     "R0122453"
+    ]
+   },
+   {
+    "title": "Decision Science Analyst Senior – Credit Card Analytics",
+    "externalPath": "/job/San-Antonio-Home-Office-I/Decision-Science-Analyst-Senior---Credit-Card-Analytics_R0122607",
+    "timeType": "Full time",
+    "locationsText": "6 Locations",
+    "postedOn": "Posted Today",
+    "bulletFields": [
+     "R0122607"
+    ]
+   },
+   {
+    "title": "Decision Science Analyst I - Credit Card Analytics",
+    "externalPath": "/job/San-Antonio-Home-Office-IIIII/Decision-Science-Analyst-I---Credit-Card-Analytics_R0123298",
+    "timeType": "Full time",
+    "locationsText": "5 Locations",
+    "postedOn": "Posted Today",
+    "bulletFields": [
+     "R0123298"
+    ]
+   }
+  ],
+  "facets": [
+   {
+    "facetParameter": "timeType",
+    "descriptor": "Full/Part-time",
+    "values": [
+     {
+      "descriptor": "Full time",
+      "id": "00469b0d01bd108600dfc384abbd01a9",
+      "count": 183
+     }
+    ]
+   },
+   {
+    "facetParameter": "workerSubType",
+    "descriptor": "Job Type",
+    "values": [
+     {
+      "descriptor": "Regular",
+      "id": "e283bdbc2d121086c9f48325e446089f",
+      "count": 183
+     }
+    ]
+   },
+   {
+    "facetParameter": "jobFamilyGroup",
+    "descriptor": "Job Category",
+    "values": [
+     {
+      "descriptor": "Banking",
+      "id": "e283bdbc2d1210875c91916ac9630c05",
+      "count": 1
+     },
+     {
+      "descriptor": "Customer Service & Sales",
+      "id": "e283bdbc2d1210875c91897c2bee0bff",
+      "count": 10
+     },
+     {
+      "descriptor": "Information Technology",
+      "id": "e283bdbc2d1210875c9178c49ddb0bf3",
+      "count": 35
+     }
+    ]
+   },
+   {
+    "facetParameter": "locationMainGroup",
+    "values": [
+     {
+      "facetParameter": "locations",
+      "descriptor": "Locations",
+      "values": [
+       {
+        "descriptor": "Albany Metro, GA Home",
+        "id": "e283bdbc2d12108761e78648a11a1d70",
+        "count": 1
+       },
+       {
+        "descriptor": "Anchorage Metro, AK Home",
+        "id": "e283bdbc2d12108761e7e85155801df2",
+        "count": 1
+       },
+       {
+        "descriptor": "Phoenix Campus (Main)",
+        "id": "e283bdbc2d121087600bc2217c191b18",
+        "count": 79
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "matches": [
+  {
+   "title": "Software Developer - APIs and Data Services",
+   "externalPath": "/job/San-Antonio-Home-Office-I/Software-Developer---APIs-and-Data-Services_R0121677",
+   "timeType": "Full time",
+   "locationsText": "2 Locations",
+   "postedOn": "Posted Yesterday",
+   "bulletFields": [
+    "R0121677"
+   ]
+  },
+  {
+   "title": "Application Support Engineer - Mid Level",
+   "externalPath": "/job/Phoenix-Campus-Main/Application-Support-Engineer---Mid-Level_R0123181",
+   "timeType": "Full time",
+   "locationsText": "Phoenix Campus (Main)",
+   "postedOn": "Posted Yesterday",
+   "bulletFields": [
+    "R0123181"
+   ]
+  },
+  {
+   "title": "Infrastructure Support Engineer, Intermediate Level",
+   "externalPath": "/job/Phoenix-Campus-Main/Infrastructure-Support-Engineer--Intermediate-Level_R0123184",
+   "timeType": "Full time",
+   "locationsText": "Phoenix Campus (Main)",
+   "postedOn": "Posted 7 Days Ago",
+   "bulletFields": [
+    "R0123184"
+   ]
+  },
+  {
+   "title": "Infrastructure Support Engineer, Mid-Level",
+   "externalPath": "/job/Phoenix-Campus-Main/Infrastructure-Engineer-I_R0123183-1",
+   "timeType": "Full time",
+   "locationsText": "Phoenix Campus (Main)",
+   "postedOn": "Posted 7 Days Ago",
+   "bulletFields": [
+    "R0123183"
+   ]
+  }
+ ],
+ "details": {
+  "/job/San-Antonio-Home-Office-I/Software-Developer---APIs-and-Data-Services_R0121677": {
+   "jobPostingInfo": {
+    "id": "1c61fb8265ad100cdd80bf5aab8b0000",
+    "title": "Software Developer - APIs and Data Services",
+    "jobDescription": "<p><b>Why USAA?</b></p><p>At USAA, our mission is to empower our members to achieve financial security through highly competitive products, exceptional service and trusted advice. We seek to be the #1 choice for the military community and their families.<br /><br />Embrace a fulfilling career at USAA, where our core values – honesty, integrity, loyalty and service – define how we treat each other and our members. Be part of what truly makes us special and impactful.<br /><br />We are proud to support active-duty military spouses. USAA roles may offer remote or hybrid flexibility for active-duty military spouses consistent with applicable policy and business needs.</p><p></p><p></p><p><b>The Opportunity</b></p><p><span style=\"color:#4a4a4a\"><span style=\"font-size:inherit\">As a </span><b><span style=\"font-size:inherit\">Software Developer</span></b><span style=\"font-size:inherit\"> on the Me",
+    "location": "San Antonio Home Office I",
+    "additionalLocations": [
+     "Phoenix Campus (Main)"
+    ],
+    "postedOn": "Posted Yesterday",
+    "startDate": "2026-12-22",
+    "timeType": "Full time",
+    "jobReqId": "R0121677",
+    "jobPostingId": "Software-Developer---APIs-and-Data-Services_R0121677",
+    "jobPostingSiteId": "USAAJOBSWD",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "San Antonio Home Office I",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://usaa.wd1.myworkdayjobs.com/USAAJOBSWD/job/San-Antonio-Home-Office-I/Software-Developer---APIs-and-Data-Services_R0121677"
+   }
+  },
+  "/job/Phoenix-Campus-Main/Application-Support-Engineer---Mid-Level_R0123181": {
+   "jobPostingInfo": {
+    "id": "be6b32c6d439100a9eef5bcdc6650000",
+    "title": "Application Support Engineer - Mid Level",
+    "jobDescription": "<p><b>Why USAA?</b></p><p>At USAA, our mission is to empower our members to achieve financial security through highly competitive products, exceptional service and trusted advice. We seek to be the #1 choice for the military community and their families.<br /><br />Embrace a fulfilling career at USAA, where our core values – honesty, integrity, loyalty and service – define how we treat each other and our members. Be part of what truly makes us special and impactful.<br /><br />We are proud to support active-duty military spouses. USAA roles may offer remote or hybrid flexibility for active-duty military spouses consistent with applicable policy and business needs.</p><p></p><p></p><p><b>The Opportunity</b></p><p>The <b>Application Support Engineer</b> serves as a Tier 2 (L2) technical support resource within the Association’s Production Management organization. This role is responsible f",
+    "location": "Phoenix Campus (Main)",
+    "postedOn": "Posted Yesterday",
+    "startDate": "2026-12-22",
+    "timeType": "Full time",
+    "jobReqId": "R0123181",
+    "jobPostingId": "Application-Support-Engineer---Mid-Level_R0123181",
+    "jobPostingSiteId": "USAAJOBSWD",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "Phoenix Campus (Main)",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://usaa.wd1.myworkdayjobs.com/USAAJOBSWD/job/Phoenix-Campus-Main/Application-Support-Engineer---Mid-Level_R0123181",
+    "endDate": "2026-12-27"
+   }
+  },
+  "/job/Phoenix-Campus-Main/Infrastructure-Support-Engineer--Intermediate-Level_R0123184": {
+   "jobPostingInfo": {
+    "id": "a76ddafebd7a100b07547254f2f30000",
+    "title": "Infrastructure Support Engineer, Intermediate Level",
+    "jobDescription": "<p><b>Why USAA?</b></p><p>At USAA, our mission is to empower our members to achieve financial security through highly competitive products, exceptional service and trusted advice. We seek to be the #1 choice for the military community and their families.<br /><br />Embrace a fulfilling career at USAA, where our core values – honesty, integrity, loyalty and service – define how we treat each other and our members. Be part of what truly makes us special and impactful.<br /><br />We are proud to support active-duty military spouses. USAA roles may offer remote or hybrid flexibility for active-duty military spouses consistent with applicable policy and business needs.</p><p></p><p></p><p><b>The Opportunity</b></p><p>We are seeking multiple dedicated <b>Infrastructure Support Engineers - Intermediate Level </b>to provide Tier 2 technical support, operational engineering, and production suppor",
+    "location": "Phoenix Campus (Main)",
+    "postedOn": "Posted 7 Days Ago",
+    "startDate": "2026-12-16",
+    "timeType": "Full time",
+    "jobReqId": "R0123184",
+    "jobPostingId": "Infrastructure-Support-Engineer--Intermediate-Level_R0123184",
+    "jobPostingSiteId": "USAAJOBSWD",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "Phoenix Campus (Main)",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://usaa.wd1.myworkdayjobs.com/USAAJOBSWD/job/Phoenix-Campus-Main/Infrastructure-Support-Engineer--Intermediate-Level_R0123184"
+   }
+  },
+  "/job/Phoenix-Campus-Main/Infrastructure-Engineer-I_R0123183-1": {
+   "jobPostingInfo": {
+    "id": "10600c9a323b100afca286f61fac0001",
+    "title": "Infrastructure Support Engineer, Mid-Level",
+    "jobDescription": "<p><b>Why USAA?</b></p><p>At USAA, our mission is to empower our members to achieve financial security through highly competitive products, exceptional service and trusted advice. We seek to be the #1 choice for the military community and their families.<br /><br />Embrace a fulfilling career at USAA, where our core values – honesty, integrity, loyalty and service – define how we treat each other and our members. Be part of what truly makes us special and impactful.<br /><br />We are proud to support active-duty military spouses. USAA roles may offer remote or hybrid flexibility for active-duty military spouses consistent with applicable policy and business needs.</p><p></p><p></p><p><b>The Opportunity</b></p><p>We are seeking multiple dedicated <b>Infrastructure Support Engineers </b>to provide Tier 2 technical support, operational engineering, and production support for enterprise infr",
+    "location": "Phoenix Campus (Main)",
+    "postedOn": "Posted 7 Days Ago",
+    "startDate": "2026-12-16",
+    "timeType": "Full time",
+    "jobReqId": "R0123183",
+    "jobPostingId": "Infrastructure-Engineer-I_R0123183-1",
+    "jobPostingSiteId": "USAAJOBSWD",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "Phoenix Campus (Main)",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://usaa.wd1.myworkdayjobs.com/USAAJOBSWD/job/Phoenix-Campus-Main/Infrastructure-Engineer-I_R0123183-1"
+   }
+  }
+ }
+}

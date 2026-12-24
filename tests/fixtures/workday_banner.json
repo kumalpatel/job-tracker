@@ -1,0 +1,388 @@
+{
+ "first": {
+  "total": 1347,
+  "jobPostings": [
+   {
+    "title": "Medical Assistant Family Practice",
+    "externalPath": "/job/Banner-Med-Grp-4530-E-Ray-Rd-Suite-150/Medical-Assistant-Family-Practice_R4454234",
+    "locationsText": "Banner Med Grp (4530 E Ray Rd, Suite 150)",
+    "postedOn": "Posted Today",
+    "bulletFields": [
+     "R4454234",
+     "Arizona",
+     "Phoenix"
+    ]
+   },
+   {
+    "title": "Registered Nurse RN Operating Room Neuro",
+    "externalPath": "/job/BUMC-Phoenix-1111-E-McDowell-Rd/Registered-Nurse-RN-Operating-Room-Neuro_R4464112",
+    "locationsText": "BUMC Phoenix (1111 E McDowell Rd)",
+    "postedOn": "Posted Today",
+    "bulletFields": [
+     "R4464112",
+     "Arizona",
+     "Phoenix"
+    ]
+   },
+   {
+    "title": "Senior Intraop Surgical Technologist Neuro",
+    "externalPath": "/job/BUMC-Phoenix-1111-E-McDowell-Rd/Senior-Intraop-Surgical-Technologist-Neuro_R4464111",
+    "locationsText": "BUMC Phoenix (1111 E McDowell Rd)",
+    "postedOn": "Posted Today",
+    "bulletFields": [
+     "R4464111",
+     "Arizona",
+     "Phoenix"
+    ]
+   }
+  ],
+  "facets": [
+   {
+    "facetParameter": "jobFamilyGroup",
+    "descriptor": "Job Category",
+    "values": [
+     {
+      "descriptor": "Clinical Care",
+      "id": "f9337f5d523101807418eec65507500c",
+      "count": 582
+     },
+     {
+      "descriptor": "Nursing",
+      "id": "f9337f5d5231011bed0cf4c65507680c",
+      "count": 429
+     },
+     {
+      "descriptor": "Information Technology",
+      "id": "f9337f5d5231017ac462f1c655075e0c",
+      "count": 13
+     }
+    ]
+   },
+   {
+    "facetParameter": "remoteType",
+    "descriptor": "Remote Type",
+    "values": [
+     {
+      "descriptor": "Hybrid",
+      "id": "63da3abe0c341001f157c72620b10000",
+      "count": 17
+     },
+     {
+      "descriptor": "Remote",
+      "id": "63da3abe0c341001f157c68c4d500000",
+      "count": 14
+     }
+    ]
+   },
+   {
+    "facetParameter": "timeType",
+    "descriptor": "Time Type",
+    "values": [
+     {
+      "descriptor": "Full time",
+      "id": "de0f91f452ec013e31565f56460a5900",
+      "count": 1064
+     },
+     {
+      "descriptor": "Part time",
+      "id": "de0f91f452ec0143803d5f56460a5800",
+      "count": 245
+     }
+    ]
+   },
+   {
+    "facetParameter": "Job_Profile",
+    "descriptor": "Job Profile",
+    "values": [
+     {
+      "descriptor": "Medical Assistant",
+      "id": "aa3ef833d8f40130fa7840f5d30d4222",
+      "count": 116
+     },
+     {
+      "descriptor": "Certified Patient Care Assistant",
+      "id": "aa3ef833d8f401f3be4aacf5d30dce23",
+      "count": 98
+     }
+    ]
+   },
+   {
+    "facetParameter": "workerSubType",
+    "descriptor": "Job Type",
+    "values": [
+     {
+      "descriptor": "Regular",
+      "id": "f9337f5d523101fd0e59ff5407077c01",
+      "count": 1155
+     },
+     {
+      "descriptor": "Banner Registry",
+      "id": "f9337f5d523101a88c7dff5407077d01",
+      "count": 146
+     }
+    ]
+   },
+   {
+    "facetParameter": "locationMainGroup",
+    "values": [
+     {
+      "facetParameter": "locationHierarchy2",
+      "descriptor": "State",
+      "values": [
+       {
+        "descriptor": "Arizona",
+        "id": "9b3a94a4058301a515e0d7b115074505",
+        "count": 1120
+       },
+       {
+        "descriptor": "California",
+        "id": "9b3a94a40583010402cbd8b115074b05",
+        "count": 5
+       }
+      ]
+     },
+     {
+      "facetParameter": "locationHierarchy1",
+      "descriptor": "City",
+      "values": [
+       {
+        "descriptor": "Ahwatukee",
+        "id": "63da3abe0c341001fa16ec5d42260000",
+        "count": 4
+       },
+       {
+        "descriptor": "Ajo",
+        "id": "df70f3f1678f1001fecccbb5bcc10000",
+        "count": 2
+       },
+       {
+        "descriptor": "Mesa",
+        "id": "9b3a94a4058301b1dbc696b11507a103",
+        "count": 276
+       },
+       {
+        "descriptor": "Phoenix",
+        "id": "9b3a94a4058301918dd4a1b11507e903",
+        "count": 277
+       }
+      ]
+     },
+     {
+      "facetParameter": "locations",
+      "descriptor": "Locations",
+      "values": [
+       {
+        "descriptor": "Banner Alzheimer's Institute (1114 E McDowell Rd)",
+        "id": "9b3a94a405830199be0f69f01b078610",
+        "count": 1
+       },
+       {
+        "descriptor": "Banner Alzheimer's Institute (901 E Willetta St)",
+        "id": "9b3a94a40583014bb75d6af01b078b10",
+        "count": 1
+       },
+       {
+        "descriptor": "Banner Health Corp Mesa (525 W Brown Rd)",
+        "id": "9b3a94a40583017597005af31b07541a",
+        "count": 8
+       },
+       {
+        "descriptor": "Banner Health Corp Phoenix at The Bond (3200 E Camelback Rd)",
+        "id": "9b3a94a40583013f4bfa5df31b07631a",
+        "count": 20
+       },
+       {
+        "descriptor": "Banner Home Care Mesa",
+        "id": "df70f3f1678f1001f53065cb7ea30000",
+        "count": 3
+       },
+       {
+        "descriptor": "Banner Home Care Phoenix",
+        "id": "df70f3f1678f1001f46c5dedbdbb0000",
+        "count": 8
+       },
+       {
+        "descriptor": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+        "id": "9b3a94a40583018c1d9ebdef1b07510e",
+        "count": 86
+       },
+       {
+        "descriptor": "BUMC Phoenix (1111 E McDowell Rd)",
+        "id": "362ae9e3008210010d3e10b92e300000",
+        "count": 123
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "matches": [
+  {
+   "title": "IT Technician I",
+   "externalPath": "/job/Banner-Thunderbird-Med-Ctr-5555-W-Thunderbird-Rd/IT-Technician-I_R4461130",
+   "locationsText": "Banner Thunderbird Med Ctr (5555 W Thunderbird Rd)",
+   "postedOn": "Posted Today",
+   "bulletFields": [
+    "R4461130",
+    "Arizona",
+    "Glendale"
+   ]
+  },
+  {
+   "title": "IT Technician",
+   "externalPath": "/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/IT-Technician_R4459476",
+   "locationsText": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+   "postedOn": "Posted Today",
+   "bulletFields": [
+    "R4459476",
+    "Arizona",
+    "Mesa"
+   ]
+  },
+  {
+   "title": "Technical Service Desk Analyst I",
+   "externalPath": "/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/Technical-Service-Desk-Analyst-I_R4460263",
+   "locationsText": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+   "postedOn": "Posted Today",
+   "bulletFields": [
+    "R4460263",
+    "Arizona",
+    "Mesa"
+   ]
+  },
+  {
+   "title": "Clinical Service Desk Analyst I",
+   "externalPath": "/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/Clinical-Service-Desk-Analyst-I_R4462160",
+   "locationsText": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+   "postedOn": "Posted Today",
+   "bulletFields": [
+    "R4462160",
+    "Arizona",
+    "Mesa"
+   ]
+  }
+ ],
+ "details": {
+  "/job/Banner-Thunderbird-Med-Ctr-5555-W-Thunderbird-Rd/IT-Technician-I_R4461130": {
+   "jobPostingInfo": {
+    "id": "b198b18f2c141008935a076c94a90000",
+    "title": "IT Technician I",
+    "jobDescription": "<p style=\"text-align:left\"><b>Primary City/State:</b></p>Glendale, Arizona<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Department Name: </b></p>101 Corp Banner Staffing Services AZ<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Work Shift: </b></p><p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Job Category:</b></p>Information Technology<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p>Banner Health was named to Fortune’s Most Innovative Companies in America 2025 list for the third consecutive year and named to Newsweek&#39;s list of Most Trustworthy Companies in America for the second year in a row. We’re proud to be recognized for our commitment to the latest health care advancements and excellent patient care.</p>",
+    "location": "Banner Thunderbird Med Ctr (5555 W Thunderbird Rd)",
+    "postedOn": "Posted Today",
+    "startDate": "2026-12-23",
+    "timeType": "Part time",
+    "jobReqId": "R4461130",
+    "jobPostingId": "IT-Technician-I_R4461130",
+    "jobPostingSiteId": "Careers",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "Banner Thunderbird Med Ctr (5555 W Thunderbird Rd)",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://bannerhealth.wd108.myworkdayjobs.com/Careers/job/Banner-Thunderbird-Med-Ctr-5555-W-Thunderbird-Rd/IT-Technician-I_R4461130"
+   }
+  },
+  "/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/IT-Technician_R4459476": {
+   "jobPostingInfo": {
+    "id": "18dac8077c481000e0e4de21957c0000",
+    "title": "IT Technician",
+    "jobDescription": "<p style=\"text-align:left\"><b>Primary City/State:</b></p>Mesa, Arizona<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Department Name: </b></p>101 Corp Banner Staffing Services AZ<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Work Shift: </b></p>Day<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Job Category:</b></p>Information Technology<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><br /><p><span style=\"color:#4a4a4a\"><span style=\"font-size:inherit\">Banner Health was named to Fortune’s Most Innovative Companies in America 2025 list for the third consecutive year and named to Newsweek&#39;s list of Most Trustworthy Companies in America for the second year in a row. We’re proud to be recognized for our commitment to th",
+    "location": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+    "postedOn": "Posted Today",
+    "startDate": "2026-12-23",
+    "timeType": "Part time",
+    "jobReqId": "R4459476",
+    "jobPostingId": "IT-Technician_R4459476",
+    "jobPostingSiteId": "Careers",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://bannerhealth.wd108.myworkdayjobs.com/Careers/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/IT-Technician_R4459476"
+   }
+  },
+  "/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/Technical-Service-Desk-Analyst-I_R4460263": {
+   "jobPostingInfo": {
+    "id": "c5306550d17e10057510118662cd0000",
+    "title": "Technical Service Desk Analyst I",
+    "jobDescription": "<p style=\"text-align:left\"><b>Primary City/State:</b></p>Mesa, Arizona<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Department Name: </b></p>101 Corp Banner Staffing Services AZ<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Work Shift: </b></p>Night<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Job Category:</b></p>Information Technology<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p><span style=\"color:#4a4a4a\"><span style=\"font-size:inherit\">Banner Health was named to Fortune’s Most Innovative Companies in America 2025 list for the third consecutive year and named to Newsweek&#39;s list of Most Trustworthy Companies in America for the second year in a row. We’re proud to be recognized for our commitment to the la",
+    "location": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+    "postedOn": "Posted Today",
+    "startDate": "2026-12-23",
+    "timeType": "Part time",
+    "jobReqId": "R4460263",
+    "jobPostingId": "Technical-Service-Desk-Analyst-I_R4460263",
+    "jobPostingSiteId": "Careers",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://bannerhealth.wd108.myworkdayjobs.com/Careers/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/Technical-Service-Desk-Analyst-I_R4460263"
+   }
+  },
+  "/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/Clinical-Service-Desk-Analyst-I_R4462160": {
+   "jobPostingInfo": {
+    "id": "b5a43908ad4f100162e2dbec53f40000",
+    "title": "Clinical Service Desk Analyst I",
+    "jobDescription": "<p style=\"text-align:left\"><b>Primary City/State:</b></p>Mesa, Arizona<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Department Name: </b></p>101 Corp Banner Staffing Services AZ<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Work Shift: </b></p>Day<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Job Category:</b></p>Information Technology<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p>Banner Health was named to Fortune’s Most Innovative Companies in America 2025 list for the third consecutive year and named to Newsweek&#39;s list of Most Trustworthy Companies in America for the second year in a row. We’re proud to be recognized for our commitment to the latest health care advancements and excellent patient care.</p><",
+    "location": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+    "postedOn": "Posted Today",
+    "startDate": "2026-12-23",
+    "timeType": "Part time",
+    "jobReqId": "R4462160",
+    "jobPostingId": "Clinical-Service-Desk-Analyst-I_R4462160",
+    "jobPostingSiteId": "Careers",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "Banner Staffing Svcs Mesa (525 W Brown Rd)",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://bannerhealth.wd108.myworkdayjobs.com/Careers/job/Banner-Staffing-Svcs-Mesa-525-W-Brown-Rd/Clinical-Service-Desk-Analyst-I_R4462160"
+   }
+  }
+ }
+}

@@ -4,7 +4,8 @@ The dashboard writes two JSON values to `app_settings`:
 
 - `filters`: {"max_required_years": null | int, "places": {"phoenix_metro": bool, "tucson": bool,
   "prescott": bool, "casa_grande_maricopa": bool}, "remote": bool, "worth_moving": bool}
-- `sources`: {"greenhouse": bool, "lever": bool, "ashby": bool, "workable": bool, "indeed": bool}
+- `sources`: {"greenhouse": bool, "lever": bool, "ashby": bool, "workable": bool, "workday": bool,
+  "indeed": bool}
 
 A missing key, or a value that isn't what it should be, means the default, which is exactly what
 the run did before Settings could change it: no limit on years asked (they only lower the score),
