@@ -276,6 +276,25 @@ export async function saveSource(input: { source: SourceKey; on: boolean }): Pro
   )
 }
 
+/**
+ * Check a paused company again from the next run on. Python paused it because its site blocked several
+ * runs in a row (job_tracker/db.py _count_block); the count starts over.
+ */
+export async function resumeCompany(input: { id: number }): Promise<WriteResult> {
+  const id = input?.id
+  if (!Number.isInteger(id) || id < 1) return { ok: false, error: "the change wasn't valid" }
+  return write(() =>
+    refusing(() =>
+      inTransaction((conn) => {
+        const done = conn.prepare("UPDATE companies SET paused_at = NULL, blocked_runs = 0 WHERE id = ? AND paused_at IS NOT NULL").run(id)
+        // Already back on (another tab): nothing to change, and nothing wrong.
+        if (!done.changes && !conn.prepare("SELECT 1 FROM companies WHERE id = ?").get(id)) throw new Refused("this company isn't in the database")
+        bumpWriteCounter(conn)
+      }),
+    ),
+  )
+}
+
 /* ---------------- Refresh and the daily run ---------------- */
 
 export type RefreshResult = { ok: true; state: RunState } | { ok: false; busy: true; state: RunState } | { ok: false; busy: false; error: string }

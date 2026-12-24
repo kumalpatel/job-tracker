@@ -19,7 +19,7 @@ export type Family =
   | "it_systems"
   | "solutions_support"
   | "product_platform"
-export type Source = "Greenhouse" | "Lever" | "Ashby" | "Workable" | "Indeed"
+export type Source = "Greenhouse" | "Lever" | "Ashby" | "Workable" | "Workday" | "Indeed"
 
 /** A dated status change. Dates are ISO days ("2026-12-18"), with no time or time zone. */
 export type RepostKind = "applied" | "saved" | "dismissed"
@@ -77,7 +77,7 @@ export type AgingRule = { olderAfterDays: number; hideAfterDays: number }
 /** The places Settings can turn on or off (job_tracker/targeting.py PLACE_KEYS). */
 export type PlaceKey = "phoenix_metro" | "tucson" | "prescott" | "casa_grande_maricopa"
 /** The sources a run can check (job_tracker/targeting.py SOURCE_KEYS). */
-export type SourceKey = "greenhouse" | "lever" | "ashby" | "workable" | "indeed"
+export type SourceKey = "greenhouse" | "lever" | "ashby" | "workable" | "workday" | "indeed"
 
 /** What the run looks for, saved in app_settings ("filters") and read by every run. */
 export type Filters = {
@@ -121,7 +121,14 @@ export type SourceInfo = {
   found: number
   /** How this source did on the last run. */
   check: SourceCheck
+  /** Companies whose site blocked several runs in a row: no run checks them until you turn them back on. */
+  paused?: PausedCompany[]
+  /** Boards that answered on the last run but weren't read to the end, and why. */
+  partly?: SourceProblem[]
 }
+
+/** `id` is the companies row. */
+export type PausedCompany = { id: number; name: string }
 
 /** One board (or Indeed) that didn't answer on the last run. */
 export type SourceProblem = { name: string; error: string }
@@ -130,9 +137,9 @@ export type SourceCheck =
   /** Every board (or the Indeed search) answered. `checked` boards were read. */
   | { state: "ok"; checked: number }
   /** Some boards answered, some didn't. */
-  | { state: "partial"; checked: number; failed: number; problems: SourceProblem[] }
+  | { state: "partial"; checked: number; failed: number; problems: SourceProblem[]; /** Failing ones not listed (nor paused). */ more?: number }
   /** Nothing from this source answered. */
-  | { state: "failed"; checked: number; failed: number; problems: SourceProblem[] }
+  | { state: "failed"; checked: number; failed: number; problems: SourceProblem[]; /** Failing ones not listed (nor paused). */ more?: number }
   /** The last run didn't read it (no run yet, or a run limited to other sources). */
   | { state: "unchecked" }
 

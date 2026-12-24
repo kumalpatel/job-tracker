@@ -3,14 +3,14 @@ import { headers } from "next/headers"
 import { Suspense } from "react"
 
 import { SettingsPage } from "@/components/pages/settings"
-import { saveFilters, saveSource, saveTailorBatch } from "@/lib/actions"
+import { resumeCompany, saveFilters, saveSource, saveTailorBatch } from "@/lib/actions"
 import { getResume, getSettings, getSources, getTailorBatch } from "@/lib/data"
 import { onThisComputer } from "@/lib/same-origin"
 import { upgradeOutdatedSchedule } from "@/lib/schedule"
 
 export const metadata: Metadata = { title: "Settings" }
 
-const writes = { saveFilters, saveSource, saveTailorBatch }
+const writes = { saveFilters, saveSource, resumeCompany, saveTailorBatch }
 
 export default function Page() {
   // Read per request from the database, so inside Suspense.

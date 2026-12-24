@@ -4,7 +4,7 @@
  *
  * Stored in app_settings as JSON, in Python's spelling:
  *   filters: { max_required_years: null | int, places: { phoenix_metro, tucson, prescott, casa_grande_maricopa }, remote, worth_moving }
- *   sources: { greenhouse, lever, ashby, workable, indeed }
+ *   sources: { greenhouse, lever, ashby, workable, workday, indeed }
  * Missing or unreadable values mean the defaults, which are what the run did before Settings could
  * change it: no years limit, every place, remote, the Worth moving for list on, every source. A place missing from a saved value
  * is on, so a place added later starts on.
@@ -20,7 +20,7 @@ export const PLACE_LABEL: Record<PlaceKey, string> = {
 }
 /** The remote filter's name, as its Settings chip and the words about it say. */
 export const REMOTE_LABEL = "Remote (US)"
-export const SOURCE_KEYS = ["greenhouse", "lever", "ashby", "workable", "indeed"] as const satisfies SourceKey[]
+export const SOURCE_KEYS = ["greenhouse", "lever", "ashby", "workable", "workday", "indeed"] as const satisfies SourceKey[]
 
 /** The choices for "Most years a job can require", loosest first. null: no limit. */
 export const YEAR_LIMITS = [null, 5, 3, 1] as const

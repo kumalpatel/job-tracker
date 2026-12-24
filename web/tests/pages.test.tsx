@@ -296,7 +296,7 @@ describe("Settings", () => {
   const lifecycleWrites = (saveSettings = vi.fn(ok)): LifecycleWrites => ({ saveStatus: ok, undoActions: ok, saveOpened: ok, saveNotYet: ok, saveSettings })
 
   /** Settings with working saves and a run provider whose re-score can be watched. */
-  function setup({ passing = settings.passing, list = sources, saveFilters = vi.fn(ok), saveSource = vi.fn(ok) } = {}) {
+  function setup({ passing = settings.passing, list = sources, saveFilters = vi.fn(ok), saveSource = vi.fn(ok), resumeCompany = vi.fn(ok) } = {}) {
     let next: RunState = { running: false, last: null }
     const read = vi.fn(async () => next)
     const rescoring: RunState = { running: true, kind: "score-only", startedAt: "2026-12-18T15:00:00+00:00", startedTime: "8:00 AM", stage: "processing", done: null, total: null }
@@ -306,7 +306,7 @@ describe("Settings", () => {
       <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} writes={lifecycleWrites()}>
         <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs} writes={runWrites} read={read}>
           <Shell>
-            <SettingsPage filters={f} passing={n} movingPassing={settings.movingPassing} salesHidden={settings.salesHidden} sources={list} resume={resume} writes={{ saveFilters, saveSource }} />
+            <SettingsPage filters={f} passing={n} movingPassing={settings.movingPassing} salesHidden={settings.salesHidden} sources={list} resume={resume} writes={{ saveFilters, saveSource, resumeCompany }} />
           </Shell>
         </RunProvider>
       </LifecycleProvider>
@@ -321,7 +321,7 @@ describe("Settings", () => {
     expect(screen.queryByText(/Not used yet/)).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Replace/ })).toBeDisabled()
     expect(screen.getByText(/^Coming later: for now the resume is rebuilt/)).toBeInTheDocument()
-    for (const sw of screen.getAllByRole("switch", { name: /^Check (Greenhouse|Lever|Ashby|Workable|Indeed)$/ })) expect(sw).not.toHaveAttribute("aria-disabled", "true")
+    for (const sw of screen.getAllByRole("switch", { name: /^Check (Greenhouse|Lever|Ashby|Workable|Workday|Indeed)$/ })) expect(sw).not.toHaveAttribute("aria-disabled", "true")
     expect(screen.getByRole("combobox", { name: "Most years a job can require" })).toHaveTextContent("No limit")
     // Remote (US) is the fifth chip, after the places, in the same list; there's no remote switch any more.
     const chips = within(screen.getByRole("group", { name: "Where" })).getAllByRole("button")
@@ -436,6 +436,25 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Couldn't save · the database is busy with a run"), { timeout: 3000 })
     expect(screen.getByRole("button", { name: "Prescott" })).toHaveAttribute("aria-pressed", "true")
     expect(t.startRescore).not.toHaveBeenCalled()
+  })
+
+  it("names a paused Workday company and turns it back on, keeping the focus in its row", async () => {
+    const list = sources.map((s) =>
+      s.key === "workday"
+        ? { ...s, paused: [{ id: 7, name: "Boeing" }], partly: [{ name: "Intel", error: "stopped at this app's limit of 60 pages" }] }
+        : s,
+    )
+    const resumeCompany = vi.fn<(input: { id: number }) => Promise<{ ok: true } | { ok: false; error: string }>>(async () => ({ ok: false, error: "the database is busy with a run" }))
+    setup({ list, resumeCompany: resumeCompany as never })
+    expect(screen.getByText(/is paused: its site blocked 3 checks in a row/)).toHaveTextContent("Boeing is paused")
+    expect(screen.getByText(/Intel was read only in part: stopped at this app's limit of 60 pages/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Turn back on Boeing" }))
+    expect(await screen.findByText("Couldn't turn Boeing back on")).toBeInTheDocument()
+    resumeCompany.mockResolvedValue({ ok: true })
+    fireEvent.click(screen.getByRole("button", { name: "Turn back on Boeing" }))
+    expect(await screen.findByText("Boeing back on")).toBeInTheDocument()
+    expect(resumeCompany).toHaveBeenLastCalledWith({ id: 7 })
+    expect(screen.getByRole("switch", { name: "Check Workday" })).toHaveFocus()
   })
 
   it("turns a source off: saved, its row says so, and the last one on stays on", async () => {
