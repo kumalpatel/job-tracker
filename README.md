@@ -2,7 +2,7 @@
 
 A daily, ranked feed of tech jobs to apply to, built for one person and run on your own Mac.
 
-It reads the public job boards of companies that use Greenhouse, Lever, Ashby and Workable, plus Indeed (via JobSpy) for local Phoenix employers that never post on a board. Every posting goes through the same steps: duplicates are merged, your filters are applied (junior to mid level, full-time, Phoenix Metro / Tucson / Prescott / Casa Grande & Maricopa or remote in the US), and each job is scored 0–100 against your resume. A dashboard shows the best new matches and keeps track of what you saved, applied to or skipped. A job you've already acted on never comes back as new, even when it's reposted.
+It reads the public job boards of companies that use Greenhouse, Lever, Ashby, Workable and Workday (Arizona and remote jobs only), plus Indeed (via JobSpy) for local Phoenix employers that never post on a board. Every posting goes through the same steps: duplicates are merged, your filters are applied (junior to mid level, full-time, Phoenix Metro / Tucson / Prescott / Casa Grande & Maricopa or remote in the US), and each job is scored 0–100 against your resume. A dashboard shows the best new matches and keeps track of what you saved, applied to or skipped. A job you've already acted on never comes back as new, even when it's reposted.
 
 No logins, no paid APIs, no LinkedIn. The full rules are in [SPEC.md](SPEC.md); the design is in [DESIGN.md](DESIGN.md).
 
@@ -67,7 +67,7 @@ Everything in Settings is saved as you change it. The filters, the day boxes and
 
   Changing a filter re-scores your stored jobs ("Re-scoring your matches…") without checking the boards again. The "Right now" line shows how many jobs pass before and after.
 - **Untouched jobs:** how many days a new job stays in New matches before it moves to **Older**, and when it's hidden (search still finds it).
-- **Where jobs come from:** a switch for each source (Greenhouse, Lever, Ashby, Workable, Indeed). A source that's off is skipped from the next check on; the jobs it already found stay in your lists. The last source that's on can't be turned off. Each row says how the last check went (how many found, which boards didn't answer). Indeed's row says which searches your filters leave: Phoenix (its 50 miles reach Casa Grande and Maricopa), remote US, or both.
+- **Where jobs come from:** a switch for each source (Greenhouse, Lever, Ashby, Workable, Workday, Indeed). A source that's off is skipped from the next check on; the jobs it already found stay in your lists. The last source that's on can't be turned off. Each row says how the last check went (how many found, which boards didn't answer). A Workday company whose site blocks 3 checks in a row is paused; **Turn back on** checks it again. Indeed's row says which searches your filters leave: Phoenix (its 50 miles reach Casa Grande and Maricopa), remote US, or both.
 - **Your resume:** the skills the score uses. Replacing it from the dashboard is coming later; see `--sync-resume` below.
 
 ## Re-scoring and the resume
@@ -129,6 +129,8 @@ uv run python run_feed.py --daily                  # a check, then the catch-up 
 ```
 
 Exit codes: 0 done (however each job went, nothing to tailor, or another worker took the jobs), 1 error, 6 stopped because Claude failed or the setup looks broken. Only one worker runs at a time (`data/tailor-queue.lock`), and it waits for a job page's run instead of stopping. Each run is recorded in the database (`tailor_batches`, `tailor_batch_jobs`); the queue is `tailor_queue`.
+
+To add a Workday company, copy its line in `data/companies.yaml` from the careers page's address, `https://{tenant}.{wd}.myworkdayjobs.com/{site}`: `{ name: Intel, ats: workday, tenant: intel, wd: wd1, site: External, tags: [arizona] }`. Only its Arizona and remote jobs are read; an optional `category: Information Technology` narrows the Arizona ones to that job category. A site whose robots.txt keeps crawlers out is skipped.
 
 Not built yet: adding a company from the dashboard, and the web-search discovery script described in SPEC.md.
 
