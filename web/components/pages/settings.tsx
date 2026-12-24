@@ -11,7 +11,7 @@
  * decide what the next check reads. "Where jobs come from" shows how each source did on the last
  * check and the daily 7:00 switch. A check is started from Refresh in the top bar.
  */
-import { CircleCheck, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
+import { CircleCheck, CircleDashed, CirclePause, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
@@ -34,13 +34,14 @@ import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
 import { BATCH_MAX, batchHeadline, batchStep, batchStopped, pauseByHand, pauseRest, type TailorBatchInfo } from "@/lib/tailor-shared"
-import type { Filters, HiddenJob, Resume, SourceInfo, SourceKey } from "@/lib/types"
+import type { Filters, HiddenJob, PausedCompany, Resume, SourceInfo, SourceKey } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 /** The server actions Settings saves through (lib/actions.ts). Without them (the styleguide, tests) changes stay on the page. */
 export type SettingsWrites = {
   saveFilters: (input: { filters: Filters }) => Promise<WriteResult>
   saveSource: (input: { source: SourceKey; on: boolean }) => Promise<WriteResult>
+  resumeCompany?: (input: { id: number }) => Promise<WriteResult>
   saveTailorBatch?: (input: { on?: boolean; count?: number }) => Promise<WriteResult>
 }
 
@@ -115,7 +116,7 @@ export function SettingsPage({
         <div className="flex flex-col gap-6 md:gap-8">
           <Untouched />
           <Card id="sources" title="Where jobs come from" note="Each check reads these job boards.">
-            <SourcesList initial={sources} save={writes?.saveSource} />
+            <SourcesList initial={sources} save={writes?.saveSource} resume={writes?.resumeCompany} />
           </Card>
           {tailorBatch && <Tailoring info={tailorBatch} save={writes?.saveTailorBatch} />}
         </div>
@@ -592,7 +593,7 @@ function FiltersForm({
   )
 }
 
-function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: SettingsWrites["saveSource"] }) {
+function SourcesList({ initial, save, resume }: { initial: SourceInfo[]; save?: SettingsWrites["saveSource"]; resume?: SettingsWrites["resumeCompany"] }) {
   const { lastRun, relativeDay, notify } = useLifecycle()
   const { schedule, scheduleBusy, setDaily } = useRun()
   const fromServer = (list: SourceInfo[]) => Object.fromEntries(list.map((s) => [s.key, s.enabled])) as Record<SourceKey, boolean>
@@ -662,7 +663,7 @@ function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: Settings
             <li key={s.key} className="flex items-center gap-4 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <p className="font-semibold">{s.name}</p>
-                <p className="text-sm text-muted-foreground">{s.what}</p>
+                <p className="text-sm text-pretty text-muted-foreground">{s.what}</p>
                 {!enabled ? (
                   <p className="mt-0.5 text-sm text-muted-foreground">Off: not checked</p>
                 ) : empty ? (
@@ -670,6 +671,7 @@ function SourcesList({ initial, save }: { initial: SourceInfo[]; save?: Settings
                 ) : (
                   <SourceResult source={s} />
                 )}
+                {!!s.paused?.length && <PausedCompanies companies={s.paused} sourceOn={enabled} resume={resume} />}
               </div>
               <Switch
                 checked={enabled}
@@ -939,7 +941,8 @@ function Tailoring({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
 /** How one source did on the last check: worked, some boards didn't answer, or nothing answered. */
 function SourceResult({ source: s }: { source: SourceInfo }) {
   const c = s.check
-  const boards = (n: number) => `${n} ${n === 1 ? "board" : "boards"}`
+  const board = s.key === "workday" ? "site" : "board"
+  const boards = (n: number) => `${n} ${board}${n === 1 ? "" : "s"}`
   const found = (
     <>
       <span className="font-semibold text-foreground tabular-nums">{s.found.toLocaleString("en-US")}</span> found
@@ -948,14 +951,17 @@ function SourceResult({ source: s }: { source: SourceInfo }) {
   if (c.state === "unchecked") return <p className="mt-0.5 text-sm text-muted-foreground">Not checked on the last run</p>
   if (c.state === "ok")
     return (
-      <p className="mt-0.5 flex items-start gap-1.5 text-sm text-muted-foreground">
-        <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
-        <span>
-          {found} · {s.name === "Indeed" ? "the search worked" : c.checked === 1 ? "the board answered" : `all ${boards(c.checked)} answered`}
-        </span>
-      </p>
+      <>
+        <p className="mt-0.5 flex items-start gap-1.5 text-sm text-muted-foreground">
+          <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
+          <span>
+            {found} · {s.name === "Indeed" ? "the search worked" : c.checked === 1 ? `the ${board} answered` : `all ${boards(c.checked)} answered`}
+          </span>
+        </p>
+        <PartlyRead source={s} />
+      </>
     )
-  const more = c.failed - c.problems.length
+  const more = c.more ?? c.failed - c.problems.length
   return (
     <div className="mt-0.5 text-sm">
       <p className="flex items-start gap-1.5 text-warning">
@@ -966,7 +972,7 @@ function SourceResult({ source: s }: { source: SourceInfo }) {
             ? s.name === "Indeed"
               ? "The search didn't work"
               : c.checked === 1
-                ? "The board didn't answer"
+                ? `The ${board} didn't answer`
                 : `None of the ${boards(c.checked)} answered`
             : `${c.failed} of ${boards(c.checked)} didn't answer`}
         </span>
@@ -974,13 +980,76 @@ function SourceResult({ source: s }: { source: SourceInfo }) {
       {/* Indented to the text, past the icon (size-4 + gap-1.5), so they read as its detail. */}
       <ul className="mt-0.5 flex flex-col pl-5.5 text-muted-foreground">
         {c.problems.map((p, i) => (
-          <li key={i} className="truncate" title={s.name === "Indeed" ? p.error : `${p.name}: ${p.error}`}>
+          <li key={i} className="wrap-break-word">
             {s.name === "Indeed" ? p.error : `${p.name}: ${p.error}`}
           </li>
         ))}
         {more > 0 && <li>and {more} more</li>}
       </ul>
+      <PartlyRead source={s} />
     </div>
+  )
+}
+
+/** Boards that answered but weren't read to the end, so the count isn't taken for everything they have. */
+function PartlyRead({ source: s }: { source: SourceInfo }) {
+  if (!s.partly?.length) return null
+  return (
+    <ul className="mt-0.5 flex flex-col gap-0.5 text-sm text-muted-foreground">
+      {s.partly.map((p) => (
+        <li key={p.name} className="flex items-start gap-1.5">
+          <CircleDashed className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>
+            {p.name} was read only in part: {p.error}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Companies no check reads because their site kept blocking us, each with a button to try again. */
+function PausedCompanies({ companies, sourceOn, resume }: { companies: PausedCompany[]; sourceOn: boolean; resume?: SettingsWrites["resumeCompany"] }) {
+  const { notify } = useLifecycle()
+  const [busy, setBusy] = useState<number | null>(null)
+  const list = useRef<HTMLUListElement>(null)
+  const turnOn = (c: PausedCompany) => {
+    if (!resume || busy !== null) return
+    // The button goes away with its row: hand the focus to the source's own switch first.
+    const next = list.current?.closest("li")?.querySelector<HTMLElement>("[role=switch]")
+    setBusy(c.id)
+    const failed = (where: string) => notify({ kind: "failed", headline: `Couldn't turn ${c.name} back on`, where, detail: "It's still paused", link: null })
+    void resume({ id: c.id })
+      .then((res) => {
+        if (!res.ok) return failed(res.error)
+        next?.focus()
+        notify({
+          kind: "refreshed",
+          headline: `${c.name} back on`,
+          where: sourceOn ? "included in the next check" : "checked once its source is on",
+          detail: "If its site blocks 3 more checks in a row, it's paused again",
+          link: null,
+        })
+      })
+      .catch(() => failed("the app didn't answer"))
+      .finally(() => setBusy(null))
+  }
+  return (
+    <ul ref={list} className="mt-2 flex flex-col gap-2">
+      {companies.map((c) => (
+        <li key={c.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm">
+          <span className="flex min-w-0 items-start gap-1.5 text-muted-foreground">
+            <CirclePause className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+            <span>
+              <span className="font-semibold text-foreground">{c.name}</span> is paused: its site blocked 3 checks in a row
+            </span>
+          </span>
+          <Button variant="outline" size="sm" className={cn("max-sm:ml-5.5", press, busyButton)} aria-disabled={busy !== null || undefined} aria-label={`Turn back on ${c.name}`} onClick={() => turnOn(c)}>
+            Turn back on
+          </Button>
+        </li>
+      ))}
+    </ul>
   )
 }
 

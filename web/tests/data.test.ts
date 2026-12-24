@@ -119,7 +119,7 @@ describe("reading", () => {
     expect(await data.getLastRun()).toEqual({ date: "2026-12-18", time: "7:00 AM", status: "ok", error: null })
     const sources = await data.getSources()
     expect(sources.find((s) => s.name === "Greenhouse")).toMatchObject({ what: "2 company job boards", found: 58, enabled: true, check: { state: "ok", checked: 1 } })
-    expect(sources.find((s) => s.name === "Lever")?.check).toEqual({ state: "failed", checked: 1, failed: 1, problems: [{ name: "Co 2", error: "HTTP 503" }] })
+    expect(sources.find((s) => s.name === "Lever")?.check).toEqual({ state: "failed", checked: 1, failed: 1, problems: [{ name: "Co 2", error: "HTTP 503" }], more: 0 })
     expect(sources.find((s) => s.name === "Ashby")?.check).toEqual({ state: "unchecked" })
     expect(sources.find((s) => s.name === "Indeed")?.check).toEqual({ state: "ok", checked: 1 })
     // On by default (Settings hasn't turned it off), but it has no boards to check.
@@ -378,14 +378,59 @@ describe("filters and sources", () => {
 
   it("turns a source off and on, one at a time, and never the last one", async () => {
     expect(await actions.saveSource({ source: "lever", on: false })).toEqual({ ok: true })
-    expect(stored("sources")).toEqual({ greenhouse: true, lever: false, ashby: true, workable: true, indeed: true })
+    expect(stored("sources")).toEqual({ greenhouse: true, lever: false, ashby: true, workable: true, workday: true, indeed: true })
     expect((await data.getSources()).find((s) => s.key === "lever")?.enabled).toBe(false)
-    for (const s of ["greenhouse", "ashby", "workable"] as const) expect((await actions.saveSource({ source: s, on: false })).ok).toBe(true)
+    for (const s of ["greenhouse", "ashby", "workable", "workday"] as const) expect((await actions.saveSource({ source: s, on: false })).ok).toBe(true)
     expect(await actions.saveSource({ source: "indeed", on: false })).toEqual({ ok: false, error: "keep at least one source on" })
     expect(stored("sources").indeed).toBe(true)
-    for (const s of ["greenhouse", "lever", "ashby", "workable"] as const) expect((await actions.saveSource({ source: s, on: true })).ok).toBe(true)
+    for (const s of ["greenhouse", "lever", "ashby", "workable", "workday"] as const) expect((await actions.saveSource({ source: s, on: true })).ok).toBe(true)
     expect((await actions.saveSource({ source: "linkedin" as never, on: false })).ok).toBe(false)
     expect((await actions.saveSource({ source: "lever", on: "no" as never })).ok).toBe(false)
+  })
+})
+
+describe("Workday in Settings", () => {
+  const workday = async () => (await data.getSources()).find((s) => s.key === "workday")!
+  let id = 0
+  beforeAll(() => {
+    const c = new DatabaseSync(fx.file)
+    const add = c.prepare("INSERT INTO companies (name, ats, slug, added_via, created_at, blocked_runs, paused_at) VALUES (?, 'workday', ?, 'seed', 't', ?, ?)")
+    add.run("Intel", "intel.wd1/External", 0, null)
+    id = Number(add.run("Boeing", "boeing.wd1/EXTERNAL_CAREERS", 3, "2026-12-18T14:00:00+00:00").lastInsertRowid)
+    c.prepare(
+      "INSERT INTO run_sources (run_id, company_id, source, started_at, duration_ms, ok, jobs_found, complete, note) VALUES (1, (SELECT id FROM companies WHERE name = 'Intel'), 'workday', 't', 5, 1, 40, 0, 'stopped at this app''s limit of 60 pages')",
+    ).run()
+    c.close()
+  })
+
+  it("counts the career sites, names the paused one, and says what was read only in part", async () => {
+    expect(await workday()).toEqual({
+      key: "workday",
+      name: "Workday",
+      what: "2 company career sites · Arizona and remote jobs only",
+      enabled: true,
+      boards: 2,
+      found: 40,
+      check: { state: "ok", checked: 1 },
+      paused: [{ id, name: "Boeing" }],
+      partly: [{ name: "Intel", error: "stopped at this app's limit of 60 pages" }],
+    })
+  })
+
+  it("doesn't name a paused company twice on the run that paused it", async () => {
+    const c = new DatabaseSync(fx.file)
+    c.prepare("INSERT INTO run_sources (run_id, company_id, source, started_at, duration_ms, ok, error) VALUES (1, ?, 'workday', 't', 5, 0, 'the site refused us (HTTP 403)')").run(id)
+    c.close()
+    expect((await workday()).check).toEqual({ state: "partial", checked: 2, failed: 1, problems: [], more: 0 })
+  })
+
+  it("turns a paused company back on with its count at zero", async () => {
+    expect(await actions.resumeCompany({ id })).toEqual({ ok: true })
+    expect(peek("SELECT blocked_runs, paused_at FROM companies WHERE id = ?", id)).toEqual([{ blocked_runs: 0, paused_at: null }])
+    expect((await workday()).paused).toBeUndefined()
+    expect(await actions.resumeCompany({ id })).toEqual({ ok: true }) // a second click, or another tab
+    expect((await actions.resumeCompany({ id: 99999 })).ok).toBe(false)
+    for (const bad of [0, 1.5, "1", undefined]) expect((await actions.resumeCompany({ id: bad as never })).ok).toBe(false)
   })
 })
 

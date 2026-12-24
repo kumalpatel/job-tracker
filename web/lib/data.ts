@@ -317,7 +317,7 @@ function repostInfo(targetIds: number[]): Map<number, { kind: RepostKind; on: st
   return out
 }
 
-const SOURCE_NAME: Record<string, Source> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workable: "Workable", indeed: "Indeed" }
+const SOURCE_NAME: Record<string, Source> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workable: "Workable", workday: "Workday", indeed: "Indeed" }
 
 function toJob(r: JobRow, events: HistoryRow[], repost: { kind: RepostKind; on: string } | undefined): Job {
   const status: Status = isStatus(r.status) ? r.status : "new"
@@ -471,11 +471,11 @@ function readSources(): SourceInfo[] {
     (conn.prepare("SELECT ats, COUNT(*) AS n FROM companies WHERE active = 1 GROUP BY ats").all() as { ats: string; n: number }[]).map((r) => [r.ats, r.n]),
   )
   const last = conn.prepare("SELECT id FROM runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get() as { id: number } | undefined
-  type Row = { source: string; ok: number; jobs_found: number; error: string | null; name: string | null; slug: string | null }
+  type Row = { source: string; company_id: number | null; ok: number; jobs_found: number; error: string | null; note: string | null; name: string | null; slug: string | null }
   const rows = last
     ? (conn
         .prepare(
-          `SELECT rs.source, rs.ok, rs.jobs_found, rs.error, c.name, c.slug
+          `SELECT rs.source, rs.company_id, rs.ok, rs.jobs_found, rs.error, rs.note, c.name, c.slug
              FROM run_sources rs LEFT JOIN companies c ON c.id = rs.company_id
             WHERE rs.run_id = ? ORDER BY rs.id`,
         )
@@ -484,17 +484,27 @@ function readSources(): SourceInfo[] {
   const bySource = new Map<string, Row[]>()
   for (const r of rows) bySource.set(r.source, [...(bySource.get(r.source) ?? []), r])
 
+  const pausedRows = conn
+    .prepare("SELECT id, name, ats FROM companies WHERE active = 1 AND paused_at IS NOT NULL ORDER BY name COLLATE NOCASE")
+    .all() as { id: number; name: string; ats: string }[]
+
   const on = parseSources(settingValue("sources"))
   const info = (source: SourceKey, what: string, count: number | null): SourceInfo => {
     const mine = bySource.get(source) ?? []
     const found = mine.reduce((n, r) => n + r.jobs_found, 0)
-    return { key: source, name: SOURCE_NAME[source], what, enabled: on[source], boards: count, found, check: checkOf(source, mine) }
+    const paused = pausedRows.filter((c) => c.ats === source).map(({ id, name }) => ({ id, name }))
+    const partly = mine.filter((r) => r.ok && r.note).map((r) => ({ name: r.name ?? r.slug ?? "A board", error: plainError(r.note) }))
+    // A paused company has a line of its own, so it isn't named again among the ones that didn't answer.
+    const check = checkOf(source, mine, new Set(paused.map((c) => c.id)))
+    return { key: source, name: SOURCE_NAME[source], what, enabled: on[source], boards: count, found, check, ...(paused.length && { paused }), ...(partly.length && { partly }) }
   }
   const board = (ats: SourceKey) => {
     const n = boards.get(ats) ?? 0
     return info(ats, `${n} company job ${n === 1 ? "board" : "boards"}`, n)
   }
-  return [board("greenhouse"), board("lever"), board("ashby"), board("workable"), info("indeed", indeedSearches(parseFilters(settingValue("filters"))), null)]
+  const sites = boards.get("workday") ?? 0
+  const workday = info("workday", `${sites} company career ${sites === 1 ? "site" : "sites"} · Arizona and remote jobs only`, sites)
+  return [board("greenhouse"), board("lever"), board("ashby"), board("workable"), workday, info("indeed", indeedSearches(parseFilters(settingValue("filters"))), null)]
 }
 
 /**
@@ -512,15 +522,16 @@ function indeedSearches(f: Filters): string {
   return "Not searched: Phoenix Metro, Casa Grande & Maricopa and Remote (US) are all off"
 }
 
-function checkOf(source: string, rows: { ok: number; error: string | null; name: string | null; slug: string | null }[]): SourceCheck {
+function checkOf(source: string, rows: { company_id: number | null; ok: number; error: string | null; name: string | null; slug: string | null }[], paused: Set<number>): SourceCheck {
   if (!rows.length) return { state: "unchecked" }
   const bad = rows.filter((r) => !r.ok)
   if (!bad.length) return { state: "ok", checked: rows.length }
-  const problems = bad.slice(0, MAX_PROBLEMS).map((r) => ({
+  const named = bad.filter((r) => r.company_id === null || !paused.has(r.company_id))
+  const problems = named.slice(0, MAX_PROBLEMS).map((r) => ({
     name: source === "indeed" ? "Indeed" : (r.name ?? r.slug ?? "A board"),
     error: plainError(r.error),
   }))
-  return { state: bad.length === rows.length ? "failed" : "partial", checked: rows.length, failed: bad.length, problems }
+  return { state: bad.length === rows.length ? "failed" : "partial", checked: rows.length, failed: bad.length, problems, more: named.length - problems.length }
 }
 
 /** The run log's error, shortened for the screen ("indeed: all 6 searches returned 0 jobs (blocked?)" → without the prefix). */

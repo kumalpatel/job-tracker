@@ -27,6 +27,7 @@ export const FAKE_SOURCES: SourceInfo[] = [
   { key: "lever", name: "Lever", boards: 34, what: "34 company job boards", enabled: true, found: 31, check: { state: "ok", checked: 34 } },
   { key: "ashby", name: "Ashby", boards: 22, what: "22 company job boards", enabled: true, found: 19, check: { state: "ok", checked: 22 } },
   { key: "workable", name: "Workable", boards: 25, what: "25 company job boards", enabled: true, found: 12, check: { state: "partial", checked: 25, failed: 2, problems: [{ name: "Northwind", error: "HTTP 503" }, { name: "Arroyo Health", error: "timed out" }] } },
+  { key: "workday", name: "Workday", boards: 9, what: "9 company career sites · Arizona and remote jobs only", enabled: true, found: 640, check: { state: "ok", checked: 9 } },
   { key: "indeed", name: "Indeed", boards: null, what: "Search: software or data, Phoenix Metro", enabled: false, found: 0, check: { state: "unchecked" } },
 ]
 
