@@ -11,13 +11,23 @@ Rule matching uses `RobotFileParser.can_fetch`: first matching rule wins, plain 
 
 Redirects are followed by hand (at most 5), so every hop gets its own host's robots check and
 rate limit.
+
+Strict hosts (Workday's career sites, `strict=True`): these sites sometimes answer with a bot check,
+and we never try to get past one. So, for them:
+- A "Security Check" page, a 403 or a 429 raises Blocked at once, with no retry, and the host isn't
+  asked again for the rest of the run.
+- robots.txt has to be readable. Only a real 404 means "no rules"; anything else that isn't a
+  robots.txt (406, a 5xx, an HTML page, no answer) raises RobotsUnreadable, and the host is skipped
+  for the rest of the run.
 """
 
 from __future__ import annotations
 
 import email.utils
 import logging
+import json
 import random
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -52,12 +62,28 @@ class RobotsDisallowed(FetchError):
     """robots.txt says we may not fetch this URL."""
 
 
+class RobotsUnreadable(FetchError):
+    """A strict host's robots.txt couldn't be read, so we don't know what it allows: skip it this run."""
+
+
+class Blocked(FetchError):
+    """A strict host refused us (a security check page, 403 or 429). Never retried or worked around."""
+
+
 class HostDown(FetchError):
     """The host failed repeatedly earlier in this run, so it is skipped for the rest of it."""
 
 
 class Fetcher(Protocol):
     def get_json(self, url: str) -> Any: ...
+
+
+class StrictFetcher(Protocol):
+    """What the Workday collector needs: a public search is a POST there, and its hosts are strict."""
+
+    def get_json(self, url: str, *, strict: bool = False) -> Any: ...
+    def post_json(self, url: str, body: dict, *, strict: bool = False) -> Any: ...
+    def require_allowed(self, url: str, *, strict: bool = False) -> None: ...
 
 
 class RedirectResolver(Protocol):
@@ -74,10 +100,37 @@ class _HostState:
     failures: int = 0
     """Requests in a row that ended in a network error or a 5xx after all retries."""
     down: bool = False
+    strict: bool = False
+    refused: FetchError | None = None
+    """Strict hosts: why it isn't asked again this run (Blocked or RobotsUnreadable)."""
 
 
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+BLOCK_STATUSES = frozenset({403, 429})
+_SECURITY_CHECK = re.compile(r"security check|enable javascript and cookies", re.IGNORECASE)
+
+
+def _is_html(response: httpx.Response) -> bool:
+    return "html" in response.headers.get("Content-Type", "").lower() or response.text.lstrip()[:1] == "<"
+
+
+_ROBOTS_LINE = re.compile(r"^\ufeff?\s*(?:user-agent|allow|disallow|sitemap|crawl-delay|host)\s*:", re.IGNORECASE | re.MULTILINE)
+
+
+def _looks_like_robots(text: str) -> bool:
+    """Empty and comment-only files are real ones, with no rules. "Service unavailable" isn't."""
+    lines = [line for line in text.removeprefix("\ufeff").splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    return not lines or bool(_ROBOTS_LINE.search(text))
+
+
+def _block_reason(response: httpx.Response) -> str | None:
+    """Why this answer means the site doesn't want us, or None if it doesn't."""
+    if _is_html(response) and _SECURITY_CHECK.search(response.text):
+        return f"the site showed a security check (HTTP {response.status_code})"
+    if response.status_code in BLOCK_STATUSES:
+        return f"the site refused us (HTTP {response.status_code})"
+    return None
 
 
 class PoliteFetcher:
@@ -129,11 +182,31 @@ class PoliteFetcher:
 
     # ---------- public ----------
 
-    def get_json(self, url: str) -> Any:
+    def get_json(self, url: str, *, strict: bool = False) -> Any:
         if url in self._cache:
             log.debug("cache hit %s", url)
             return self._cache[url]
-        response = self._get(url)
+        return self._json(url, url, self._get(url, strict=strict))
+
+    def post_json(self, url: str, body: dict, *, strict: bool = False) -> Any:
+        """A read-only search some public pages do as a POST. Same politeness as get_json, and cached
+        by URL and body. A redirect is an error: nothing is ever posted to another address."""
+        key = f"post:{url} {json.dumps(body, sort_keys=True)}"
+        if key in self._cache:
+            log.debug("cache hit %s", key)
+            return self._cache[key]
+        state = self._ready(url, strict)
+        response = self._request(url, state=state, body=body)
+        if response.status_code in REDIRECT_STATUSES:
+            raise FetchError(f"redirected instead of answering (HTTP {response.status_code})", url=url, status=response.status_code)
+        return self._json(url, key, response)
+
+    def require_allowed(self, url: str, *, strict: bool = False) -> None:
+        """Raise RobotsDisallowed (or why the host is off limits) unless robots.txt allows this URL.
+        Fetches robots.txt if needed, never the URL itself."""
+        self._ready(url, strict)
+
+    def _json(self, url: str, key: str, response: httpx.Response) -> Any:
         if response.status_code == 404:
             raise BoardNotFound("board not found (404)", url=url, status=404)
         if response.status_code >= 400:
@@ -142,7 +215,7 @@ class PoliteFetcher:
             data = response.json()
         except ValueError as exc:
             raise FetchError(f"response was not JSON: {exc}", url=url, status=response.status_code) from exc
-        self._cache[url] = data
+        self._cache[key] = data
         return data
 
     def redirect_target(self, url: str) -> tuple[int, str | None]:
@@ -191,23 +264,35 @@ class PoliteFetcher:
         parts = urlsplit(url)
         return f"{parts.scheme}://{parts.netloc}"
 
-    def _host(self, url: str) -> _HostState:
+    def _host(self, url: str, strict: bool = False) -> _HostState:
         origin = self._origin(url)
         state = self._hosts.get(origin)
-        if state is None:
-            state = _HostState(min_interval=self.min_interval)
+        if state is None or (strict and not state.strict):
+            # Asked for strictly after an ordinary request: its rules are read again, strictly.
+            last = state.last_request if state else None
+            state = _HostState(min_interval=self.min_interval, strict=strict, last_request=last)
             self._hosts[origin] = state
-            self._load_robots(origin, state)
+            if strict:
+                self._load_strict_robots(origin, state)
+            else:
+                self._load_robots(origin, state)
         return state
 
-    def _get(self, url: str) -> httpx.Response:
+    def _ready(self, url: str, strict: bool = False) -> _HostState:
+        """The host's state, if this URL may be asked for now. Raises why not otherwise."""
+        state = self._host(url, strict)
+        if state.refused is not None:
+            raise state.refused
+        if state.down:
+            raise HostDown(f"{self._origin(url)} kept failing; skipped for the rest of this run", url=url)
+        if not self.allowed(url):
+            raise RobotsDisallowed(f"robots.txt disallows {url}", url=url)
+        return state
+
+    def _get(self, url: str, *, strict: bool = False) -> httpx.Response:
         """GET with retries, following redirects by hand so each hop is checked and rate-limited."""
         for _ in range(MAX_REDIRECTS + 1):
-            state = self._host(url)
-            if state.down:
-                raise HostDown(f"{self._origin(url)} kept failing; skipped for the rest of this run", url=url)
-            if not self.allowed(url):
-                raise RobotsDisallowed(f"robots.txt disallows {url}", url=url)
+            state = self._ready(url, strict)
             response = self._request(url, state=state)
             location = response.headers.get("Location")
             if response.status_code in REDIRECT_STATUSES and location:
@@ -227,30 +312,63 @@ class PoliteFetcher:
             return
         code = response.status_code
         if 200 <= code < 300:
-            parser = RobotFileParser(robots_url)
-            parser.parse(response.text.splitlines())
-            state.robots = parser
-            delay = parser.crawl_delay(ROBOTS_AGENT)
-            if delay is not None:
-                try:
-                    state.min_interval = max(state.min_interval, float(delay))
-                except (TypeError, ValueError):
-                    pass
+            self._read_rules(robots_url, response, state)
         elif 400 <= code < 500 and code != 429:
             state.allow_all = True
         else:
             log.warning("robots.txt for %s answered HTTP %s; treating host as disallowed this run", origin, code)
             state.disallow_all = True
 
+    def _load_strict_robots(self, origin: str, state: _HostState) -> None:
+        """Rules, or a 404, or the host is off limits this run (state.refused)."""
+        url = f"{origin}/robots.txt"
+
+        def unreadable(why: str, status: int | None = None) -> RobotsUnreadable:
+            return RobotsUnreadable(f"robots.txt couldn't be read ({why}), so it was skipped", url=url, status=status)
+
+        try:
+            response = self._get_robots(url, state)
+        except Blocked as exc:
+            state.refused = exc
+            return
+        except FetchError as exc:
+            state.refused = unreadable("no answer", exc.status)
+            return
+        code = response.status_code
+        if code == 404:
+            state.allow_all = True
+        elif not 200 <= code < 300:
+            state.refused = unreadable(f"HTTP {code}", code)
+        elif _is_html(response):
+            state.refused = unreadable("it's a web page", code)
+        elif not _looks_like_robots(response.text):
+            state.refused = unreadable("it isn't a robots.txt", code)
+        else:
+            self._read_rules(url, response, state)
+
     def _get_robots(self, url: str, state: _HostState) -> httpx.Response:
         for _ in range(MAX_REDIRECTS + 1):
-            response = self._request(url, state=state)
+            # Workday answers 406 to a robots.txt request that only accepts JSON.
+            response = self._request(url, state=state, accept="text/plain, */*;q=0.5" if state.strict else None)
             location = response.headers.get("Location")
             if response.status_code in REDIRECT_STATUSES and location:
                 url = urljoin(url, location)
                 continue
             return response
         raise FetchError(f"more than {MAX_REDIRECTS} redirects", url=url)
+
+    @staticmethod
+    def _read_rules(robots_url: str, response: httpx.Response, state: _HostState) -> None:
+        parser = RobotFileParser(robots_url)
+        text = response.text
+        parser.parse((text.removeprefix("\ufeff") if state.strict else text).splitlines())
+        state.robots = parser
+        delay = parser.crawl_delay(ROBOTS_AGENT)
+        if delay is not None:
+            try:
+                state.min_interval = max(state.min_interval, float(delay))
+            except (TypeError, ValueError):
+                pass
 
     def _wait_turn(self, state: _HostState) -> None:
         if state.last_request is not None:
@@ -264,13 +382,19 @@ class PoliteFetcher:
         if state.failures >= self.down_after:
             state.down = True
 
-    def _request(self, url: str, *, state: _HostState) -> httpx.Response:
+    def _request(
+        self, url: str, *, state: _HostState, body: dict | None = None, accept: str | None = None
+    ) -> httpx.Response:
         attempt = 0
         while True:
             self._wait_turn(state)
             self.requests_made += 1
             try:
-                response = self._client.get(url)
+                headers = {"Accept": accept} if accept else None
+                if body is None:
+                    response = self._client.get(url, headers=headers)
+                else:
+                    response = self._client.post(url, json=body, headers=headers)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 if attempt >= self.max_retries:
                     self._failed(state)
@@ -278,6 +402,9 @@ class PoliteFetcher:
                 delay = self._backoff(attempt)
                 log.info("network error on %s (%s); retrying in %.1fs", url, exc, delay)
             else:
+                if state.strict and (why := _block_reason(response)):
+                    state.refused = Blocked(why, url=url, status=response.status_code)
+                    raise state.refused
                 if response.status_code not in RETRY_STATUSES:
                     state.failures = 0
                     return response

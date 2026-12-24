@@ -476,7 +476,7 @@ _PLACE_GROUP = {
 """Which Settings place a city belongs to; every other AZ_PLACES city is the Phoenix metro."""
 
 
-def _az_cities(location: str) -> list[str]:
+def az_cities(location: str) -> list[str]:
     """The Arizona cities this location names, in order ("casa grande", "tempe")."""
     t = _plain(location)
     if _AZ_STATE.search(t):
@@ -488,13 +488,13 @@ def _az_cities(location: str) -> list[str]:
 
 def az_place_groups(location: str) -> frozenset[str]:
     """The Settings places (targeting.PLACE_KEYS) this location is in: empty if it isn't in one."""
-    return frozenset(_PLACE_GROUP.get(c, "phoenix_metro") for c in _az_cities(location))
+    return frozenset(_PLACE_GROUP.get(c, "phoenix_metro") for c in az_cities(location))
 
 
 def local_city(location: str, places: frozenset[str]) -> str | None:
     """The first city in this location that's in a place Settings has on, as it's shown in the
     score's "Local: …" reason ("Queen Creek"); None if there's none."""
-    return next((c.title() for c in _az_cities(location) if _PLACE_GROUP.get(c, "phoenix_metro") in places), None)
+    return next((c.title() for c in az_cities(location) if _PLACE_GROUP.get(c, "phoenix_metro") in places), None)
 
 
 def is_az_place(location: str) -> bool:

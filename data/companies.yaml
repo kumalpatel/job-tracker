@@ -5,6 +5,12 @@
 # Every slug was checked against its live public endpoint on 2026-12-19.
 # Tags: arizona = has Phoenix-metro / Arizona openings; remote-friendly = posts US-remote roles.
 # Fields: name, ats (greenhouse | lever | ashby | workable), slug, tags.
+#
+# Workday entries have tenant, wd and site instead of a slug: they're the three parts of the careers
+# page's address, https://{tenant}.{wd}.myworkdayjobs.com/{site}. Only Arizona and remote jobs are
+# read. `category` (optional) reads just that job category of the Arizona jobs, by its exact name in
+# the page's own filter. Before adding one, open https://{tenant}.{wd}.myworkdayjobs.com/robots.txt:
+# a site that disallows /{site}/ is skipped (that's why Arizona State University isn't here).
 
 companies:
   # ---- Arizona (Greenhouse) ----
@@ -72,3 +78,15 @@ companies:
   - { name: Hugging Face, ats: workable, slug: huggingface, tags: [remote-friendly] }
   - { name: Netguru, ats: workable, slug: netguru, tags: [remote-friendly] }
   - { name: RemoFirst, ats: workable, slug: remofirst, tags: [remote-friendly] }
+
+  # ---- Arizona (Workday; checked 2026-12-23) ----
+  - { name: Intel, ats: workday, tenant: intel, wd: wd1, site: External, tags: [arizona] }
+  - { name: USAA, ats: workday, tenant: usaa, wd: wd1, site: USAAJOBSWD, tags: [arizona] }
+  - { name: Boeing, ats: workday, tenant: boeing, wd: wd1, site: EXTERNAL_CAREERS, tags: [arizona] }
+  - { name: Northrop Grumman, ats: workday, tenant: ngc, wd: wd1, site: Northrop_Grumman_External_Site, tags: [arizona] }
+  - { name: Republic Services, ats: workday, tenant: republic, wd: wd5, site: Republic, tags: [arizona, remote-friendly] }
+  - { name: Vanguard, ats: workday, tenant: vanguard, wd: wd5, site: vanguard_external, tags: [arizona] }
+  - { name: Wells Fargo, ats: workday, tenant: wf, wd: wd1, site: WellsFargoJobs, tags: [arizona] }
+  - { name: Microchip, ats: workday, tenant: microchiphr, wd: wd5, site: External, tags: [arizona] }
+  # Banner has over a thousand Arizona jobs, nearly all clinical: only its IT category and remote jobs.
+  - { name: Banner Health, ats: workday, tenant: bannerhealth, wd: wd108, site: Careers, category: Information Technology, tags: [arizona, remote-friendly] }

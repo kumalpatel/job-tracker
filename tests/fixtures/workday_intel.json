@@ -1,0 +1,327 @@
+{
+ "first": {
+  "total": 821,
+  "jobPostings": [
+   {
+    "title": "Senior Physical Design Engineer (PnR/EDA)",
+    "externalPath": "/job/US-Arizona-Phoenix/Senior-Physical-Design-Engineer--PnR-EDA-_JR0290307",
+    "locationsText": "2 Locations",
+    "postedOn": "Posted Today",
+    "bulletFields": [
+     "Spotlight Job",
+     "JR0290307"
+    ]
+   },
+   {
+    "title": "Defect Metrology Engineer",
+    "externalPath": "/job/Ireland-Leixlip/Defect-Metrology-Engineer_JR0284843",
+    "locationsText": "Ireland, Leixlip",
+    "postedOn": "Posted 6 Days Ago",
+    "bulletFields": [
+     "Spotlight Job",
+     "JR0284843"
+    ]
+   },
+   {
+    "title": "Senior Memory Design Engineer",
+    "externalPath": "/job/US-Texas-Austin/Senior-Memory-Design-Engineer_JR0289870",
+    "locationsText": "US, Texas, Austin",
+    "postedOn": "Posted 12 Days Ago",
+    "bulletFields": [
+     "Spotlight Job",
+     "JR0289870"
+    ]
+   }
+  ],
+  "facets": [
+   {
+    "facetParameter": "jobFamilyGroup",
+    "descriptor": "Job Category",
+    "values": [
+     {
+      "descriptor": "Manufacturing and Process Development",
+      "id": "dc8bf79476611087d67b5159c64a703c",
+      "count": 226
+     },
+     {
+      "descriptor": "Silicon Hardware Engineering",
+      "id": "c37a9eaa90371000c6fd2261025d0000",
+      "count": 162
+     },
+     {
+      "descriptor": "Information Technology",
+      "id": "dc8bf79476611087d67b2cccdde47034",
+      "count": 8
+     }
+    ]
+   },
+   {
+    "facetParameter": "workerSubType",
+    "descriptor": "Job Type",
+    "values": [
+     {
+      "descriptor": "Regular",
+      "id": "dc8bf79476611087dfde9c6b065bae76",
+      "count": 699
+     },
+     {
+      "descriptor": "Intel Contract Employee (Fixed Term)",
+      "id": "dc8bf79476611087dfde8d38b882ae74",
+      "count": 78
+     }
+    ]
+   },
+   {
+    "facetParameter": "timeType",
+    "descriptor": "Time Type",
+    "values": [
+     {
+      "descriptor": "Full time",
+      "id": "dc193d6170de10860883d9bf7c0e01a9",
+      "count": 804
+     },
+     {
+      "descriptor": "Part time",
+      "id": "dc193d6170de10860883d9a5954a01a8",
+      "count": 17
+     }
+    ]
+   },
+   {
+    "facetParameter": "locationMainGroup",
+    "values": [
+     {
+      "facetParameter": "locations",
+      "descriptor": "Locations",
+      "values": [
+       {
+        "descriptor": "Belgium, Brussels",
+        "id": "1e4a4eb3adf101b2ad12d377bf814ed0",
+        "count": 1
+       },
+       {
+        "descriptor": "Canada, Toronto",
+        "id": "1e4a4eb3adf1019f4237e975bf81b3ce",
+        "count": 4
+       },
+       {
+        "descriptor": "US, Arizona, Phoenix",
+        "id": "1e4a4eb3adf101b8aec18a77bf810dd0",
+        "count": 181
+       },
+       {
+        "descriptor": "Virtual China",
+        "id": "04a88582f0711000b7e81d112c410000",
+        "count": 2
+       },
+       {
+        "descriptor": "Virtual Germany",
+        "id": "b37ada9ee1bc1002082aad97120d0000",
+        "count": 1
+       },
+       {
+        "descriptor": "Virtual India",
+        "id": "fabab36f05f51000ba74e9448dc20000",
+        "count": 1
+       },
+       {
+        "descriptor": "Virtual Japan",
+        "id": "c559ea5919e51000bbde44fcd8d20000",
+        "count": 1
+       },
+       {
+        "descriptor": "Virtual South Korea",
+        "id": "04a88582f0711000bf71a4efcc680000",
+        "count": 1
+       },
+       {
+        "descriptor": "Virtual US",
+        "id": "1e4a4eb3adf101cc4e292078bf8199d0",
+        "count": 1
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "matches": [
+  {
+   "title": "Database Administrator PL/SQL Developer",
+   "externalPath": "/job/US-Arizona-Phoenix/Database-Administrator-PL-SQL-Developer_JR0286800",
+   "locationsText": "2 Locations",
+   "postedOn": "Posted 30+ Days Ago",
+   "bulletFields": [
+    "Spotlight Job",
+    "JR0286800"
+   ]
+  },
+  {
+   "title": "Customer Success Engineer - Intel Foundry",
+   "externalPath": "/job/US-Oregon-Hillsboro/Customer-Success-Engineer---Intel-Foundry_JR0290232-1",
+   "locationsText": "4 Locations",
+   "postedOn": "Posted 7 Days Ago",
+   "bulletFields": [
+    "JR0290232"
+   ]
+  },
+  {
+   "title": "AI Platforms Engineer",
+   "externalPath": "/job/US-California-Folsom/AI-Platforms-Engineer_JR0289990",
+   "locationsText": "3 Locations",
+   "postedOn": "Posted 7 Days Ago",
+   "bulletFields": [
+    "JR0289990"
+   ]
+  },
+  {
+   "title": "CDS and Network Security Engineer",
+   "externalPath": "/job/US-California-Santa-Clara/CDS-and-Network-Security-Engineer_JR0289994",
+   "locationsText": "2 Locations",
+   "postedOn": "Posted 9 Days Ago",
+   "bulletFields": [
+    "JR0289994"
+   ]
+  }
+ ],
+ "details": {
+  "/job/US-Arizona-Phoenix/Database-Administrator-PL-SQL-Developer_JR0286800": {
+   "jobPostingInfo": {
+    "id": "2d8049db2aac1001ae8425ffed990000",
+    "title": "Database Administrator PL/SQL Developer",
+    "jobDescription": "<h1><b>Job Details:</b></h1><p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><h2>Job Description:&nbsp;</h2><p><span>Intel is shaping the future of technology to help create a better future for the entire world. Our work in pushing forward fields like AI, analytics, and cloud-to-edge technology is at the heart of countless innovations. With a career at Intel, you&#39;ll have the opportunity to use technology to power major breakthroughs and create enhancements that improve our everyday quality of life. Join us and help make the future more wonderful for everyone. Want to learn more? Visit our YouTube Channel or the link below. </span></p><p></p><p><span><a href=\"https://jobs.intel.com/en/life-at-intel\" target=\"_blank\">Life at Intel</a></span></p><p><br /><br />Intel&#39;s Foundry Automation (IFA) team is hiring a Software Application Development Engineer - Government P",
+    "location": "US, Arizona, Phoenix",
+    "additionalLocations": [
+     "US, Oregon, Hillsboro"
+    ],
+    "postedOn": "Posted 30+ Days Ago",
+    "startDate": "2026-10-30",
+    "timeType": "Full time",
+    "jobReqId": "JR0286800",
+    "jobPostingId": "Database-Administrator-PL-SQL-Developer_JR0286800",
+    "jobPostingSiteId": "External",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "USA - AZ - Chandler",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://intel.wd1.myworkdayjobs.com/External/job/US-Arizona-Phoenix/Database-Administrator-PL-SQL-Developer_JR0286800"
+   }
+  },
+  "/job/US-Oregon-Hillsboro/Customer-Success-Engineer---Intel-Foundry_JR0290232-1": {
+   "jobPostingInfo": {
+    "id": "ba91a5533ca41001865e4c7045230001",
+    "title": "Customer Success Engineer - Intel Foundry",
+    "jobDescription": "<h1><b>Job Details:</b></h1><p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><h2>Job Description:&nbsp;</h2><p><b><u>About the Role</u></b><br />Intel Foundry is building a world-class Customer Success organization to ensure seamless execution across the customer-to-manufacturing lifecycle. As a Customer Success Engineer, you will serve as a strategic interface between customers and Intel&#39;s cross-functional teams, ensuring customer requirements are translated into successful operational outcomes.<br /><br />This highly visible role combines technical expertise, program leadership, and customer engagement to drive successful customer onboarding, product execution, manufacturing readiness, and volume production. You will work directly with customers while partnering across engineering, manufacturing, supply chain, business operations, and planning organizations to de",
+    "location": "US, Oregon, Hillsboro",
+    "additionalLocations": [
+     "US, California, Folsom",
+     "US, California, Santa Clara",
+     "US, Arizona, Phoenix"
+    ],
+    "postedOn": "Posted 7 Days Ago",
+    "startDate": "2026-12-16",
+    "timeType": "Full time",
+    "jobReqId": "JR0290232",
+    "jobPostingId": "Customer-Success-Engineer---Intel-Foundry_JR0290232-1",
+    "jobPostingSiteId": "External",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "USA - OR - Hillsboro",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://intel.wd1.myworkdayjobs.com/External/job/US-Oregon-Hillsboro/Customer-Success-Engineer---Intel-Foundry_JR0290232-1"
+   }
+  },
+  "/job/US-California-Folsom/AI-Platforms-Engineer_JR0289990": {
+   "jobPostingInfo": {
+    "id": "e7d5d4d112021001ac160f6c41160000",
+    "title": "AI Platforms Engineer",
+    "jobDescription": "<h1><b>Job Details:</b></h1><p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><h2>Job Description:&nbsp;</h2><p>We are looking for a talented AI Platforms Engineer who operates at the intersection of cloud-native systems engineering, hardware optimization, advanced AI infrastructure architecture, and open-source platform development. In this role, you will build, scale, and maintain a hybrid enterprise AI platform, balancing robust self-hosted environments with scalable cloud-native services. You will specialize in deploying, scaling, and managing open-source foundation models using cutting-edge inference engines (specifically liteLLM on Google Cloud Platform), while ensuring the platform supports critical capabilities-including centralized LLM gateways, model gardens, distributed AI observability networks, asset catalogs, and developer efficiency toolchains.<br /></p><",
+    "location": "US, California, Folsom",
+    "additionalLocations": [
+     "US, Arizona, Phoenix",
+     "US, Oregon, Hillsboro"
+    ],
+    "postedOn": "Posted 7 Days Ago",
+    "startDate": "2026-12-16",
+    "timeType": "Full time",
+    "jobReqId": "JR0289990",
+    "jobPostingId": "AI-Platforms-Engineer_JR0289990",
+    "jobPostingSiteId": "External",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "USA - CA - Folsom",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://intel.wd1.myworkdayjobs.com/External/job/US-California-Folsom/AI-Platforms-Engineer_JR0289990",
+    "timeLeftToApply": "7 days left to apply",
+    "endDate": "2026-12-31",
+    "jobPostingEndDateAsText": "End Date: December 31, 2026"
+   }
+  },
+  "/job/US-California-Santa-Clara/CDS-and-Network-Security-Engineer_JR0289994": {
+   "jobPostingInfo": {
+    "id": "ba91a5533ca41000dc29d514848c0000",
+    "title": "CDS and Network Security Engineer",
+    "jobDescription": "<h1><b>Job Details:</b></h1><p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><h2>Job Description:&nbsp;</h2><p>The world is transforming - and so is Intel. Intel is a company of bold and curious inventors and problem solvers who create some of the most astounding technology advancements and experiences in the world. With a legacy of relentless innovation and a commitment to bring smart, connected devices to every person on Earth, our diverse and brilliant teams are continually searching for tomorrow&#39;s technology and revel in the challenge that changing the world for the better brings. We work every single day to design and manufacture silicon products that empower people&#39;s digital lives. Come join us and do something wonderful.<br /><br /><b>About Intel</b><br />The world is transforming - and so is Intel. Intel is a company of bold and curious inventors and pr",
+    "location": "US, California, Santa Clara",
+    "additionalLocations": [
+     "US, Arizona, Phoenix"
+    ],
+    "postedOn": "Posted 9 Days Ago",
+    "startDate": "2026-12-14",
+    "timeType": "Full time",
+    "jobReqId": "JR0289994",
+    "jobPostingId": "CDS-and-Network-Security-Engineer_JR0289994",
+    "jobPostingSiteId": "External",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "USA - CA - Santa Clara",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "externalUrl": "https://intel.wd1.myworkdayjobs.com/External/job/US-California-Santa-Clara/CDS-and-Network-Security-Engineer_JR0289994"
+   }
+  }
+ }
+}

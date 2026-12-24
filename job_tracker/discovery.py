@@ -2,7 +2,8 @@
 
 When an Indeed result's apply link is a Greenhouse / Lever / Ashby / Workable posting, we learn the
 company's board slug, and usually the posting's own id on that board, which lets dedupe match the
-two copies exactly.
+two copies exactly. A Workday link is read for that match only: Workday companies are never added on
+their own (Kumal, Dec 2026: Indeed links to over a hundred of them, and each takes a while to read).
 
 Recognised links (anything else is ignored):
 - boards.greenhouse.io/{slug}/jobs/{id}, job-boards.greenhouse.io/{slug}/jobs/{id},
@@ -10,6 +11,8 @@ Recognised links (anything else is ignored):
 - jobs.lever.co/{slug}/{id}[/apply]
 - jobs.ashbyhq.com/{slug}/{id}[/application]
 - apply.workable.com/{slug}/j/{shortcode}
+- {tenant}.{wdN}.myworkdayjobs.com[/{language}]/{site}/job/{place}/{title}_{id}[/apply], and the same
+  posting on {wdN}.myworkdaysite.com/recruiting/{tenant}/{site}/job/...
 
 EU-hosted boards (boards.eu.greenhouse.io, jobs.eu.lever.co) use different APIs and are skipped.
 
@@ -82,7 +85,40 @@ def parse_board_url(url: str | None) -> BoardRef | None:
         job_id = segs[2] if len(segs) >= 3 and segs[1] == "j" else None
         return BoardRef("workable", slug, job_id) if slug else None
 
-    return None
+    return _workday(host, segs)
+
+
+_WD_HOST = re.compile(r"^(?P<tenant>[a-z0-9_-]+)(?:\.(?P<wd>wd\d+))?\.myworkdayjobs\.com$")
+_WD_SHARED_HOST = re.compile(r"^(?P<wd>wd\d+)\.myworkdaysite\.com$")
+
+
+def _workday(host: str, segs: list[str]) -> BoardRef | None:
+    if segs and re.fullmatch(r"[a-z]{2}-[A-Za-z]{2}", segs[0]):
+        segs = segs[1:]  # /en-US/
+    if m := _WD_HOST.match(host):
+        tenant, wd = m["tenant"], m["wd"]
+    elif (m := _WD_SHARED_HOST.match(host)) and len(segs) >= 2 and segs[0] == "recruiting":
+        tenant, wd, segs = segs[1].lower(), m["wd"], segs[2:]
+    else:
+        return None
+    if not segs or not _SLUG.match(tenant) or not _SLUG.match(segs[0]):
+        return None
+    job_id = None
+    if len(segs) >= 3 and segs[1] in ("job", "details"):
+        path = segs[2:]
+        while path and path[-1].lower() in ("apply", "applymanually", "autofillwithresume", "login"):
+            path = path[:-1]
+        tail = path[-1].rpartition("_")[2] if path and "_" in path[-1] else ""
+        job_id = f"{tenant}/{tail}" if re.fullmatch(r"[A-Za-z0-9.-]+", tail) else None
+    # Without the wdN (some links leave it out) the slug still names the tenant, which is all dedupe uses.
+    return BoardRef("workday", f"{tenant}.{wd}/{segs[0]}" if wd else f"{tenant}/{segs[0]}", job_id)
+
+
+def board_key(ats: str, slug: str) -> str:
+    """The company a board belongs to, for matching copies of a job. A Workday company can have
+    several sites, so its tenant is the company."""
+    slug = slug.lower()
+    return f"board:{ats}:{re.split(r'[./]', slug)[0] if ats == 'workday' else slug}"
 
 
 SHORT_LINK_HOSTS = frozenset({"grnh.se", "www.grnh.se"})
@@ -102,12 +138,12 @@ def is_short_link(url: str | None) -> bool:
 
 def boards_in(jobs: Iterable[NormalizedJob]) -> dict[tuple[str, str], str]:
     """{(ats, slug as written): company name} for every distinct board the jobs' apply links point
-    at. Slugs are compared case-insensitively; the first spelling and company name seen win."""
+    at, except Workday ones (never added automatically). Slugs are compared case-insensitively; the first spelling and company name seen win."""
     found: dict[tuple[str, str], str] = {}
     seen: set[tuple[str, str]] = set()
     for job in jobs:
         ref = parse_board_url(job.apply_url)
-        if ref is None:
+        if ref is None or ref.ats == "workday":
             continue
         key = (ref.ats, ref.slug.lower())
         if key in seen:

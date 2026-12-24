@@ -37,13 +37,13 @@ def job(locations, *, remote=False, description="", title="Software Engineer", t
 
 def test_missing_settings_are_todays_rules():
     assert parse_filters(None) == Targeting(None, frozenset({"phoenix_metro", "tucson", "prescott", "casa_grande_maricopa"}), True)
-    assert parse_sources(None) == ("greenhouse", "lever", "ashby", "workable", "indeed")
+    assert parse_sources(None) == ("greenhouse", "lever", "ashby", "workable", "workday", "indeed")
 
 
 def test_partial_settings_keep_the_defaults_for_the_rest():
     t = parse_filters({"places": {"tucson": False}})
     assert t.places == frozenset({"phoenix_metro", "prescott", "casa_grande_maricopa"}) and t.remote and t.max_required_years is None
-    assert parse_sources({"lever": False}) == ("greenhouse", "ashby", "workable", "indeed")
+    assert parse_sources({"lever": False}) == ("greenhouse", "ashby", "workable", "workday", "indeed")
 
 
 @pytest.mark.parametrize(
@@ -84,7 +84,7 @@ def test_unreadable_json_in_the_database_means_the_defaults(tmp_path, caplog):
     put(conn, "filters", {"max_required_years": 3, "remote": False})
     put(conn, "sources", {"indeed": False})
     assert targeting.load(conn) == Targeting(3, frozenset(targeting.PLACE_KEYS), False)
-    assert targeting.enabled_sources(conn) == ("greenhouse", "lever", "ashby", "workable")
+    assert targeting.enabled_sources(conn) == ("greenhouse", "lever", "ashby", "workable", "workday")
     conn.close()
 
 

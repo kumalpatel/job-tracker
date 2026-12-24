@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from . import dedupe, filters, targeting
 from .models import ATS_NAMES, EMPLOYMENT_TYPES, ROLE_FAMILIES, SALARY_PERIODS, NormalizedJob
@@ -45,6 +45,10 @@ def _in(values: Iterable[str]) -> str:
     return ", ".join(f"'{v}'" for v in values)
 
 
+_ATS_BEFORE_V14 = ("greenhouse", "lever", "ashby", "workable")
+"""The sources v1 and v3 knew. Frozen: an old migration must keep making the tables it always made."""
+
+
 
 
 _SCHEMA_V1 = f"""
@@ -57,7 +61,7 @@ CREATE TABLE statuses (
 CREATE TABLE companies (
     id              INTEGER PRIMARY KEY,
     name            TEXT NOT NULL,
-    ats             TEXT NOT NULL CHECK (ats IN ({_in(ATS_NAMES)})),
+    ats             TEXT NOT NULL CHECK (ats IN ({_in(_ATS_BEFORE_V14)})),
     slug            TEXT NOT NULL,
     tags            TEXT NOT NULL DEFAULT '[]',
     added_via       TEXT NOT NULL CHECK (added_via IN ('seed', 'harvest', 'search', 'manual')),
@@ -100,7 +104,7 @@ CREATE INDEX run_sources_company ON run_sources(company_id);
 CREATE TABLE jobs (
     id                INTEGER PRIMARY KEY,
     source            TEXT NOT NULL,
-    ats               TEXT CHECK (ats IS NULL OR ats IN ({_in(ATS_NAMES)})),
+    ats               TEXT CHECK (ats IS NULL OR ats IN ({_in(_ATS_BEFORE_V14)})),
     external_id       TEXT NOT NULL,
     company_id        INTEGER REFERENCES companies(id) ON DELETE SET NULL,
     company           TEXT NOT NULL,
@@ -205,7 +209,7 @@ DROP VIEW IF EXISTS job_feed_state;
 CREATE TABLE jobs_v3 (
     id                INTEGER PRIMARY KEY,
     source            TEXT NOT NULL,
-    ats               TEXT CHECK (ats IS NULL OR ats IN ({_in(ATS_NAMES)})),
+    ats               TEXT CHECK (ats IS NULL OR ats IN ({_in(_ATS_BEFORE_V14)})),
     external_id       TEXT NOT NULL,
     company_id        INTEGER REFERENCES companies(id) ON DELETE SET NULL,
     company           TEXT NOT NULL,
@@ -586,6 +590,103 @@ ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = 
 """
 
 
+_JOB_COLUMNS_V14 = f"{_JOB_COLUMNS}, closed_reason, move_for"
+_COMPANY_COLUMNS_V14 = "id, name, ats, slug, tags, added_via, active, created_at, last_checked_at, last_job_count, last_error"
+
+# v14: Workday. The CHECK on `ats` is in two tables and SQLite can't change one in place, so both
+# are rebuilt the way v3 did it (foreign keys off, row counts and references checked before commit).
+# The literal list is frozen: another source needs another migration.
+_SCHEMA_V14 = f"""
+DROP VIEW IF EXISTS job_feed_state;
+
+CREATE TABLE companies_v14 (
+    id              INTEGER PRIMARY KEY,
+    name            TEXT NOT NULL,
+    ats             TEXT NOT NULL CHECK (ats IN ('greenhouse', 'lever', 'ashby', 'workable', 'workday')),
+    slug            TEXT NOT NULL,
+    tags            TEXT NOT NULL DEFAULT '[]',
+    added_via       TEXT NOT NULL CHECK (added_via IN ('seed', 'harvest', 'search', 'manual')),
+    active          INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at      TEXT NOT NULL,
+    last_checked_at TEXT,
+    last_job_count  INTEGER,
+    last_error      TEXT,
+    -- Workday only: read just this job category of its Arizona jobs (data/companies.yaml `category`).
+    category        TEXT,
+    -- Runs in a row the site blocked us (a security check, 403 or 429). At BLOCKED_RUNS_TO_PAUSE
+    -- the company is paused: no run checks it until Settings turns it back on (paused_at NULL again).
+    blocked_runs    INTEGER NOT NULL DEFAULT 0,
+    paused_at       TEXT,
+    UNIQUE (ats, slug)
+);
+INSERT INTO companies_v14 ({_COMPANY_COLUMNS_V14}) SELECT {_COMPANY_COLUMNS_V14} FROM companies;
+DROP TABLE companies;
+ALTER TABLE companies_v14 RENAME TO companies;
+
+CREATE TABLE jobs_v14 (
+    id                INTEGER PRIMARY KEY,
+    source            TEXT NOT NULL,
+    ats               TEXT CHECK (ats IS NULL OR ats IN ('greenhouse', 'lever', 'ashby', 'workable', 'workday')),
+    external_id       TEXT NOT NULL,
+    company_id        INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+    company           TEXT NOT NULL,
+    title             TEXT NOT NULL,
+    role_family       TEXT REFERENCES role_families(code),
+    locations         TEXT NOT NULL DEFAULT '[]',
+    remote            INTEGER NOT NULL DEFAULT 0 CHECK (remote IN (0, 1)),
+    employment_type   TEXT NOT NULL DEFAULT 'unknown' CHECK (employment_type IN ({_in(EMPLOYMENT_TYPES)})),
+    salary_min        REAL,
+    salary_max        REAL,
+    salary_currency   TEXT,
+    salary_period     TEXT CHECK (salary_period IS NULL OR salary_period IN ({_in(SALARY_PERIODS)})),
+    posted_at         TEXT,
+    first_seen_at     TEXT NOT NULL,
+    last_seen_at      TEXT NOT NULL,
+    first_seen_run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+    last_seen_run_id  INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+    url               TEXT,
+    apply_url         TEXT,
+    description       TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'new' REFERENCES statuses(code),
+    status_changed_at TEXT NOT NULL,
+    duplicate_of      INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+    repost_of         INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+    flags             TEXT NOT NULL DEFAULT '[]',
+    excluded_reason   TEXT,
+    missed_runs       INTEGER NOT NULL DEFAULT 0,
+    listing_closed_at TEXT,
+    closed_reason     TEXT CHECK (closed_reason IS NULL OR closed_reason IN ('missed_runs', 'too_old', 'ats_closed')),
+    move_for          TEXT,
+    UNIQUE (source, external_id)
+);
+INSERT INTO jobs_v14 ({_JOB_COLUMNS_V14}) SELECT {_JOB_COLUMNS_V14} FROM jobs;
+DROP TABLE jobs;
+ALTER TABLE jobs_v14 RENAME TO jobs;
+CREATE INDEX jobs_status ON jobs(status);
+CREATE INDEX jobs_company ON jobs(company_id);
+CREATE INDEX jobs_last_seen_run ON jobs(last_seen_run_id);
+CREATE INDEX jobs_duplicate_of ON jobs(duplicate_of);
+CREATE INDEX jobs_repost_of ON jobs(repost_of);
+
+CREATE VIEW job_feed_state AS
+SELECT id,
+       CASE
+         WHEN duplicate_of IS NOT NULL      THEN 'duplicate'
+         WHEN status != 'new'               THEN 'acted'
+         WHEN excluded_reason IS NOT NULL   THEN 'excluded'
+         WHEN listing_closed_at IS NOT NULL THEN 'closed'
+         WHEN repost_of IS NOT NULL         THEN 'repost'
+         ELSE 'new'
+       END AS feed_state
+FROM jobs;
+
+-- complete = 0: the board answered (ok = 1) but wasn't read to the end (a cap, say), so a job it
+-- didn't show may still be open and isn't counted as missed. note says why, for Settings.
+ALTER TABLE run_sources ADD COLUMN complete INTEGER NOT NULL DEFAULT 1 CHECK (complete IN (0, 1));
+ALTER TABLE run_sources ADD COLUMN note TEXT;
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -607,6 +708,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V11),
     Migration(_SCHEMA_V12, foreign_keys_off=True),
     Migration(_SCHEMA_V13),
+    Migration(_SCHEMA_V14, foreign_keys_off=True),
 )
 
 
@@ -655,11 +757,10 @@ def migrate(conn: sqlite3.Connection) -> None:
             )
 
 
-_COUNTED_TABLES = ("jobs", "status_history", "companies", "runs", "run_sources", "tailor_batches", "tailor_batch_jobs")
-
-
 def _row_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in _COUNTED_TABLES if _has_table(conn, t)}
+    """Rows in every table (not SQLite's own)."""
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    return {t: conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables}
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
@@ -679,7 +780,8 @@ def _apply(conn: sqlite3.Connection, migration: Migration, target: int) -> None:
         # executescript commits any open transaction first; the BEGIN keeps this migration in one.
         conn.executescript(f"BEGIN;\n{migration.script}\nPRAGMA user_version = {target};")
         if migration.foreign_keys_off:
-            after = _row_counts(conn)
+            counts = _row_counts(conn)
+            after = {t: counts.get(t) for t in before}  # a table the migration adds has nothing to compare
             if after != before:
                 raise sqlite3.IntegrityError(
                     f"migration to v{target} changed row counts {before} -> {after}; "
@@ -719,6 +821,8 @@ class Company:
     ats: str
     slug: str
     tags: tuple[str, ...]
+    category: str | None = None
+    """Workday only: read just this job category of its Arizona jobs."""
 
 
 class SeedCompany(TypedDict):
@@ -726,10 +830,11 @@ class SeedCompany(TypedDict):
     ats: str
     slug: str
     tags: list[str]
+    category: NotRequired[str | None]
 
 
 def sync_seed_companies(conn: sqlite3.Connection, seeds: Iterable[SeedCompany], *, now: str | None = None) -> int:
-    """Add seed companies missing from the DB, and keep name/tags of rows that came from the seed
+    """Add seed companies missing from the DB, and keep name/tags/category of rows that came from the seed
     list in step with it. Rows added another way (harvest, search, manual) are never touched, and
     nothing is deactivated or deleted. Returns rows added."""
     now = now or utc_now()
@@ -742,13 +847,14 @@ def sync_seed_companies(conn: sqlite3.Connection, seeds: Iterable[SeedCompany], 
             ).fetchone()
             if exists:
                 conn.execute(
-                    "UPDATE companies SET name = ?, tags = ? WHERE ats = ? AND slug = ? AND added_via = 'seed'",
-                    (s["name"], tags, s["ats"], s["slug"]),
+                    "UPDATE companies SET name = ?, tags = ?, category = ? WHERE ats = ? AND slug = ? AND added_via = 'seed'",
+                    (s["name"], tags, s.get("category"), s["ats"], s["slug"]),
                 )
             else:
                 conn.execute(
-                    "INSERT INTO companies (name, ats, slug, tags, added_via, created_at) VALUES (?, ?, ?, ?, 'seed', ?)",
-                    (s["name"], s["ats"], s["slug"], tags, now),
+                    "INSERT INTO companies (name, ats, slug, tags, category, added_via, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, 'seed', ?)",
+                    (s["name"], s["ats"], s["slug"], tags, s.get("category"), now),
                 )
                 added += 1
     return added
@@ -780,8 +886,35 @@ def add_harvested_company(conn: sqlite3.Connection, *, name: str, ats: str, slug
 
 
 def active_companies(conn: sqlite3.Connection) -> list[Company]:
-    rows = conn.execute("SELECT id, name, ats, slug, tags FROM companies WHERE active = 1 ORDER BY id").fetchall()
-    return [Company(r["id"], r["name"], r["ats"], r["slug"], tuple(json.loads(r["tags"]))) for r in rows]
+    """The companies a run checks: active, and not paused (see _count_block)."""
+    rows = conn.execute(
+        "SELECT id, name, ats, slug, tags, category FROM companies WHERE active = 1 AND paused_at IS NULL ORDER BY id"
+    ).fetchall()
+    return [Company(r["id"], r["name"], r["ats"], r["slug"], tuple(json.loads(r["tags"])), r["category"]) for r in rows]
+
+
+def paused_companies(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    """(name, ats, slug) of the companies runs skip because their site kept blocking us."""
+    rows = conn.execute("SELECT name, ats, slug FROM companies WHERE active = 1 AND paused_at IS NOT NULL ORDER BY id")
+    return [(r["name"], r["ats"], r["slug"]) for r in rows]
+
+
+BLOCKED_RUNS_TO_PAUSE = 3
+"""A company whose site blocks this many runs in a row is paused until Settings turns it back on."""
+
+
+def _count_block(conn: sqlite3.Connection, company_id: int, *, blocked: bool, ok: bool, now: str) -> bool:
+    """Keep the count of runs in a row a site blocked us. An answer resets it. Any other failure (a
+    timeout, a 500) leaves it as it was: it doesn't show the block is over. True if this paused it."""
+    if blocked:
+        conn.execute("UPDATE companies SET blocked_runs = blocked_runs + 1 WHERE id = ?", (company_id,))
+        return conn.execute(
+            "UPDATE companies SET paused_at = ? WHERE id = ? AND paused_at IS NULL AND blocked_runs >= ?",
+            (now, company_id, BLOCKED_RUNS_TO_PAUSE),
+        ).rowcount > 0
+    if ok:
+        conn.execute("UPDATE companies SET blocked_runs = 0 WHERE id = ?", (company_id,))
+    return False
 
 
 def _mark_company_checked(
@@ -832,11 +965,13 @@ def _log_run_source(
     jobs_new: int = 0,
     http_status: int | None = None,
     error: str | None = None,
+    note: str | None = None,
 ) -> None:
     conn.execute(
         "INSERT INTO run_sources (run_id, company_id, source, started_at, duration_ms, ok, jobs_found, jobs_new, "
-        "http_status, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (run_id, company_id, source, started_at, duration_ms, int(ok), jobs_found, jobs_new, http_status, error),
+        "http_status, error, complete, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (run_id, company_id, source, started_at, duration_ms, int(ok), jobs_found, jobs_new, http_status, error,
+         int(ok and note is None), note),
     )
 
 
@@ -852,6 +987,8 @@ def record_board_result(
     http_status: int | None = None,
     error: str | None = None,
     keep_jobs_on_error: bool = False,
+    note: str | None = None,
+    blocked: bool = False,
 ) -> int:
     """Store one source's outcome in ONE transaction: its jobs (if it succeeded), its run_sources
     row and the company's last-checked stamp. Either all of it lands or none of it does. Returns how
@@ -859,7 +996,11 @@ def record_board_result(
 
     A board (company_id set) is all or nothing: on error its jobs are not stored. Indeed
     (company_id None) passes `keep_jobs_on_error`: if some of its searches failed, the jobs from the
-    others are still stored, but its run_sources row is not ok, so nothing counts as missed."""
+    others are still stored, but its run_sources row is not ok, so nothing counts as missed. So does
+    a Workday company that stopped partway.
+
+    `note` says why a board that answered wasn't read to the end: its jobs are stored, and the ones it
+    didn't show aren't counted as missed. `blocked`: the site refused us (_count_block)."""
     ok = error is None
     new = 0
     with conn:
@@ -877,8 +1018,11 @@ def record_board_result(
             jobs_new=new,
             http_status=http_status,
             error=error,
+            note=note,
         )
         if company_id is not None:
+            if _count_block(conn, company_id, blocked=blocked, ok=ok, now=started_at):
+                log.warning("company %d blocked %d runs in a row: paused until Settings turns it back on", company_id, BLOCKED_RUNS_TO_PAUSE)
             _mark_company_checked(
                 conn, company_id, job_count=len(jobs or []) if ok else None, error=error, now=started_at
             )
@@ -976,6 +1120,9 @@ def _upsert_jobs(
         else:
             # role_family is owned by the filter phase once set, so a refresh never clears it.
             keep = ("source", "external_id", "role_family")
+            if job.listing_only:
+                # Only the list entry was read this time: don't blank what its own page said before.
+                keep += ("locations", "remote", "employment_type", "posted_at", "description")
             sets = ", ".join(f"{k} = ?" for k in fields if k not in keep)
             values = [v for k, v in fields.items() if k not in keep]
             conn.execute(
@@ -1076,9 +1223,9 @@ def reapply_rules(conn: sqlite3.Connection) -> None:
 
 def update_staleness(conn: sqlite3.Connection, run_id: int, *, now: str) -> int:
     """Board jobs only. Count a miss for every open board job that wasn't seen this run although
-    its company's board was checked in full (an ok run_sources row); close it at
-    MISSED_RUNS_TO_CLOSE. A board that errored, or wasn't checked (inactive, --sources), costs its
-    jobs nothing. Jobs seen again are reset by the upsert. Returns how many jobs were closed now."""
+    its company's board was checked in full (an ok, complete run_sources row); close it at
+    MISSED_RUNS_TO_CLOSE. A board that errored, was read only in part (a cap, a page that came
+    back short), or wasn't checked (inactive, paused, its source off, --sources), costs its jobs nothing. Jobs seen again are reset by the upsert. Returns how many jobs were closed now."""
     conn.execute(
         """
         UPDATE jobs SET missed_runs = missed_runs + 1
@@ -1087,7 +1234,7 @@ def update_staleness(conn: sqlite3.Connection, run_id: int, *, now: str) -> int:
           AND (last_seen_run_id IS NULL OR last_seen_run_id != :run)
           AND company_id IN (
             SELECT s.company_id FROM run_sources s
-            WHERE s.run_id = :run AND s.ok = 1 AND s.company_id IS NOT NULL)
+            WHERE s.run_id = :run AND s.ok = 1 AND s.complete = 1 AND s.company_id IS NOT NULL)
         """,
         {"run": run_id},
     )

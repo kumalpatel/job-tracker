@@ -40,8 +40,8 @@ from datetime import UTC, datetime, timedelta
 
 from rapidfuzz import fuzz
 
-from .discovery import parse_board_url
-from .filters import outside_us
+from .discovery import board_key, parse_board_url
+from .filters import az_cities, outside_us
 from .models import UNKNOWN_COMPANY
 
 TITLE_SIMILARITY = 90
@@ -245,14 +245,17 @@ def _prepare(r: Record) -> _Prepared:
     companies = {f"name:{name}"} if name else set()
     ref = None
     if r.ats and r.company_slug:
-        companies.add(f"board:{r.ats}:{r.company_slug.lower()}")
+        companies.add(board_key(r.ats, r.company_slug))
     if r.source == "indeed":
         board = parse_board_url(r.apply_url)
         if board:
-            companies.add(f"board:{board.ats}:{board.slug.lower()}")
+            companies.add(board_key(board.ats, board.slug))
             if board.job_id:
                 ref = (board.ats, board.job_id)
     places = location_keys(r.locations, r.remote)
+    if r.ats == "workday":
+        # Some places keep the site's own wording ("Phoenix Campus (Main)"): add the city it names.
+        places |= {f"place:{city}|az" for loc in r.locations if "remote" not in loc.lower() for city in az_cities(loc)}
     # Titles sometimes carry their own place ("Software Engineer - Phoenix"); drop those words.
     place_words = {w for k in places if k.startswith("place:") for w in k.removeprefix("place:").partition("|")[0].split()}
     title = " ".join(w for w in title_key(r.title).split() if w not in place_words) or title_key(r.title)

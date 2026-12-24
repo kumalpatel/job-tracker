@@ -1,0 +1,267 @@
+{
+ "first": {
+  "total": 891,
+  "jobPostings": [
+   {
+    "title": "Manufacturing Engineering Manager - Harness - Millennium Space Systems",
+    "externalPath": "/job/USA---El-Segundo-CA/Manufacturing-Engineering-Manager---Harness---Millennium-Space-Systems_JR2026521990-2",
+    "locationsText": "USA - El Segundo, CA",
+    "postedOn": "Posted Today",
+    "remoteType": "Onsite Job",
+    "bulletFields": [
+     "JR2026521990"
+    ]
+   },
+   {
+    "title": "Integrated Product Team (IPT) Lead - Battery Design - Millennium Space Systems",
+    "externalPath": "/job/USA---El-Segundo-CA/Integrated-Product-Team--IPT--Lead---Battery-Design---Millennium-Space-Systems_JR2026530646-2",
+    "locationsText": "USA - El Segundo, CA",
+    "postedOn": "Posted Today",
+    "remoteType": "Onsite Job",
+    "bulletFields": [
+     "JR2026530646"
+    ]
+   },
+   {
+    "title": "Senior Systems Engineering, Integration and Test (SEIT) Manager",
+    "externalPath": "/job/USA---Huntsville-AL/Senior-Systems-Engineering--Integration-and-Test--SEIT--Manager_JR2026529309-1",
+    "locationsText": "USA - Huntsville, AL",
+    "postedOn": "Posted Today",
+    "remoteType": "Onsite Job",
+    "bulletFields": [
+     "JR2026529309"
+    ]
+   }
+  ],
+  "facets": [
+   {
+    "facetParameter": "remoteType",
+    "descriptor": "Remote Type",
+    "values": [
+     {
+      "descriptor": "Onsite Job",
+      "id": "9200f914b6a51001fba5e79ddd250000",
+      "count": 725
+     },
+     {
+      "descriptor": "Hybrid Job",
+      "id": "9200f914b6a51001fba5e703d4f40000",
+      "count": 54
+     },
+     {
+      "descriptor": "Fully Virtual Job",
+      "id": "9200f914b6a51001fba5e79ddd250001",
+      "count": 1
+     }
+    ]
+   },
+   {
+    "facetParameter": "jobFamilyGroup",
+    "descriptor": "Job Category",
+    "values": [
+     {
+      "descriptor": "Systems Engineering (6K)",
+      "id": "8b618a30e00f01585ff870e8143f8725",
+      "count": 119
+     },
+     {
+      "descriptor": "Electronic & Electrical Engineering (6B)",
+      "id": "8b618a30e00f0162e6d16be8143f7925",
+      "count": 113
+     }
+    ]
+   },
+   {
+    "facetParameter": "workerSubType",
+    "descriptor": "Job Type",
+    "values": [
+     {
+      "descriptor": "Regular",
+      "id": "8b618a30e00f0133c395e8650c3fc307",
+      "count": 882
+     },
+     {
+      "descriptor": "Fixed Term (Fixed Term)",
+      "id": "8b618a30e00f0125b655e8650c3fc207",
+      "count": 8
+     }
+    ]
+   },
+   {
+    "facetParameter": "timeType",
+    "descriptor": "Time Type",
+    "values": [
+     {
+      "descriptor": "Full time",
+      "id": "1f85ded24a55018fcc1a55314e3b7f00",
+      "count": 891
+     }
+    ]
+   },
+   {
+    "facetParameter": "locationMainGroup",
+    "values": [
+     {
+      "facetParameter": "locationCountry",
+      "descriptor": "Location Country",
+      "values": [
+       {
+        "descriptor": "Australia",
+        "id": "d903bb3fedad45039383f6de334ad4db",
+        "count": 1
+       },
+       {
+        "descriptor": "Belgium",
+        "id": "a04ea128f43a42e59b1e6a19e8f0b374",
+        "count": 1
+       }
+      ]
+     },
+     {
+      "facetParameter": "locations",
+      "descriptor": "Locations",
+      "values": [
+       {
+        "descriptor": "AUS - Brisbane, Australia",
+        "id": "8b618a30e00f011e3a562f2e1a3fd780",
+        "count": 1
+       },
+       {
+        "descriptor": "AUS - Melbourne, Australia",
+        "id": "8b618a30e00f01456a1b2a2e1a3fc380",
+        "count": 1
+       },
+       {
+        "descriptor": "United States - Remote",
+        "id": "89c17a590aec10245717f13510890000",
+        "count": 1
+       },
+       {
+        "descriptor": "USA - Chandler, AZ",
+        "id": "8b618a30e00f01594c410e4c1b3f9786",
+        "count": 2
+       },
+       {
+        "descriptor": "USA - Mesa, AZ",
+        "id": "8b618a30e00f018dd047f04b1b3f1f86",
+        "count": 25
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "facetParameter": "distance",
+    "descriptor": "Distance",
+    "values": [
+     {
+      "descriptor": "10 miles",
+      "id": "a538cdb60a631000078a2c60ed1700f3",
+      "count": 1
+     },
+     {
+      "descriptor": "25 miles",
+      "id": "a538cdb60a631000078a2c6a410300f4",
+      "count": 1
+     }
+    ]
+   }
+  ]
+ },
+ "matches": [
+  {
+   "title": "Comms & Sensor Systems Engineer/Scientist",
+   "externalPath": "/job/USA---Mesa-AZ/Comms---Sensor-Systems-Engineer-Scientist_JR2026504495",
+   "locationsText": "USA - Mesa, AZ",
+   "postedOn": "Posted 13 Days Ago",
+   "remoteType": "Onsite Job",
+   "bulletFields": [
+    "JR2026504495"
+   ]
+  },
+  {
+   "title": "Software Engineer (Associate or Experienced)",
+   "externalPath": "/job/USA---Seal-Beach-CA/Software-Engineer--Associate-or-Experienced-_JR2026530927-1",
+   "locationsText": "3 Locations",
+   "postedOn": "Posted 22 Days Ago",
+   "remoteType": "Onsite Job",
+   "bulletFields": [
+    "JR2026530927"
+   ]
+  }
+ ],
+ "details": {
+  "/job/USA---Mesa-AZ/Comms---Sensor-Systems-Engineer-Scientist_JR2026504495": {
+   "jobPostingInfo": {
+    "id": "ee8c74a6d8561000d0f6dfcf27020000",
+    "title": "Comms & Sensor Systems Engineer/Scientist",
+    "jobDescription": "Comms &amp; Sensor Systems Engineer/Scientist<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Company:</b></p>The Boeing Company<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p><b>Boeing Defense, Space and Security (BDS), Phantom Works </b>is seeking a <b>Comms &amp; Sensor Systems Engineer/Scientist </b>to join the Phantom Works Special Technology Integration team in <b>Mesa, AZ</b>.</p><p></p><p>The successful candidate should have a working knowledge of electromagnetic systems, components, and applied physics; have significant knowledge and experience with implementing real-time embedded hardware, firmware, and software; have strong analytical skills, knowledge, and proficiency with physical modeling and simulation tools; and knowledge of advanced math and system modeling principles as applied to aerospace and elec",
+    "location": "USA - Mesa, AZ",
+    "postedOn": "Posted 13 Days Ago",
+    "startDate": "2026-12-10",
+    "timeType": "Full time",
+    "jobReqId": "JR2026504495",
+    "jobPostingId": "Comms---Sensor-Systems-Engineer-Scientist_JR2026504495",
+    "jobPostingSiteId": "EXTERNAL_CAREERS",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "USA - Mesa, AZ",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "remoteType": "Onsite Job",
+    "externalUrl": "https://boeing.wd1.myworkdayjobs.com/EXTERNAL_CAREERS/job/USA---Mesa-AZ/Comms---Sensor-Systems-Engineer-Scientist_JR2026504495",
+    "timeLeftToApply": "7 days left to apply",
+    "endDate": "2026-12-31",
+    "jobPostingEndDateAsText": "End Date: December 31, 2026"
+   }
+  },
+  "/job/USA---Seal-Beach-CA/Software-Engineer--Associate-or-Experienced-_JR2026530927-1": {
+   "jobPostingInfo": {
+    "id": "abf5c6e9ae981001195c69dc9e2a0001",
+    "title": "Software Engineer (Associate or Experienced)",
+    "jobDescription": "Software Engineer (Associate or Experienced)<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p style=\"text-align:left\"><b>Company:</b></p>The Boeing Company<p style=\"text-align:inherit\"></p><p style=\"text-align:inherit\"></p><p><b>The Boeing Company</b> has an exciting opportunity for a <b>Software Engineer (Developer) </b>to join the Experimental Systems Group Telemetry &amp; Command Database teams in <b>Seal Beach, CA , Mesa, AZ or Aurora, CO.</b></p><br /><p>Our teams are currently hiring for a broad range of experience levels including; Associate and Experienced Software Engineers.</p><br /><p>This role is ideal for a software engineer who enjoys working close to hardware and mission operations, cares about data correctness and performance, and wants to grow into a domain expert in spacecraft/flight test telemetry and command systems. </p><br /><p>This team develop",
+    "location": "USA - Seal Beach, CA",
+    "additionalLocations": [
+     "USA - Aurora, CO",
+     "USA - Mesa, AZ"
+    ],
+    "postedOn": "Posted 22 Days Ago",
+    "startDate": "2026-12-01",
+    "timeType": "Full time",
+    "jobReqId": "JR2026530927",
+    "jobPostingId": "Software-Engineer--Associate-or-Experienced-_JR2026530927-1",
+    "jobPostingSiteId": "EXTERNAL_CAREERS",
+    "country": {
+     "descriptor": "United States of America",
+     "id": "bc33aa3152ec42d4995f4791a106ed09"
+    },
+    "canApply": true,
+    "posted": true,
+    "includeResumeParsing": true,
+    "jobRequisitionLocation": {
+     "descriptor": "USA - Seal Beach, CA",
+     "country": {
+      "descriptor": "United States of America",
+      "id": "bc33aa3152ec42d4995f4791a106ed09",
+      "alpha2Code": "US"
+     }
+    },
+    "remoteType": "Onsite Job",
+    "externalUrl": "https://boeing.wd1.myworkdayjobs.com/EXTERNAL_CAREERS/job/USA---Seal-Beach-CA/Software-Engineer--Associate-or-Experienced-_JR2026530927-1",
+    "timeLeftToApply": "28 days left to apply",
+    "endDate": "2027-01-21",
+    "jobPostingEndDateAsText": "End Date: January 21, 2027"
+   }
+  }
+ }
+}

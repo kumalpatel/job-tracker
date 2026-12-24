@@ -1,9 +1,29 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import replace
 from urllib.parse import quote
 
 from ..models import CollectorError, NormalizedJob, unique_locations
+
+
+class BoardJobs(list[NormalizedJob]):
+    """A board's jobs, when it may not have been read to the end: `note` then says why, and jobs that
+    aren't in it aren't counted as missed. A plain list means the whole board."""
+
+    def __init__(self, jobs: Iterable[NormalizedJob] = (), *, note: str | None = None):
+        super().__init__(jobs)
+        self.note = note
+
+
+class BoardStopped(Exception):
+    """A board failed partway. `jobs` were read before that and are worth keeping; `cause` is what
+    went wrong."""
+
+    def __init__(self, cause: Exception, jobs: list[NormalizedJob]):
+        super().__init__(str(cause))
+        self.cause = cause
+        self.jobs = jobs
 
 
 def slug_path(slug: str) -> str:
