@@ -6,7 +6,7 @@ Put this file in the root of the new repo. Every Claude Code prompt refers back 
 I need a large, fresh, relevant daily feed of jobs to apply to, without fighting LinkedIn/Indeed-style blocking and without paid job APIs. Previous attempts were built differently and I wasn't happy with the results — this is a clean start. Do not reuse code or approaches from older job-hunt / jobpilot projects.
 
 ## Success criteria
-- One click (or one scheduled run) pulls new jobs from all sources in under ~10 minutes.
+- One click (or one scheduled run) pulls new jobs from all sources in under ~15 minutes (Kumal, Dec 2026; it was ~10).
 - The feed shows only jobs that pass my filters, ranked by fit to my resume, with the newest matches clearly marked.
 - No duplicates: the same job found on Indeed and on a company's Greenhouse board appears once, and a job I've already applied to or dismissed never comes back as new (reposts included).
 - The company list grows over time without me hand-adding every company.
@@ -63,13 +63,14 @@ I need a large, fresh, relevant daily feed of jobs to apply to, without fighting
      - **Blocks:** a "Security Check" page, a 403 or a 429 stops that company for the rest of the run, with no retry. Nothing ever tries to get past one. Blocked 3 runs in a row, a company is paused: no run checks it until you turn it back on in Settings. An answer sets the count back to zero; another kind of error leaves it as it was.
      - **Closing jobs:** a job counts as missed only after a complete, successful read of its company's Arizona and remote list. Blocked, errored, stopped partway, over a limit, paused or switched off: its jobs are left alone. So are they when the answer looks incomplete: fewer postings than the site's own total, an empty list its filters contradict, no Arizona or remote filter at all, a posting that couldn't be read, or a Banner IT category that isn't there. The cost: a company that really has none left keeps its old jobs open until the "too old" rule or its filters come back.
      - **Duplicates:** an Indeed copy is matched by the posting id in its Workday apply link, else by company, title and city like any other.
-     - **Never added automatically:** Indeed links to over a hundred Workday sites, and each takes a while to read, so Workday companies are added by hand in `data/companies.yaml` (tenant, wd number, site).
+     - **Never added automatically:** Indeed links to over a hundred Workday sites, and each takes a while to read, so Workday companies are added by hand in `data/companies.yaml` (tenant, wd number, site). Agreed but not built (Kumal, Dec 2026): a later phase of the master list may add them itself, after a robots.txt check, at most 5 a day.
 2. **Indeed via JobSpy (secondary).** Use the open-source `python-jobspy` library, Indeed only, to catch local Phoenix employers that never post on an ATS board. Do NOT use LinkedIn, ZipRecruiter or Glassdoor in v1 (they block hard and need proxies).
 3. **Company discovery (how the board list grows):**
    - Seed list of known companies per ATS (start with a hand-curated list in `data/companies.yaml`).
    - Harvest: whenever an Indeed result's apply URL points at a Greenhouse/Lever/Ashby/Workable board, add that company to the list automatically (not Workday ones, see above). Greenhouse short links (`grnh.se`) are looked up once each (where they redirect) and read the same way.
-   - Search discovery: a script that runs web searches (e.g. via the `duckduckgo_search` library) for queries like `site:boards.greenhouse.io "software engineer" remote` and extracts board slugs.
-   - By hand: a line in `data/companies.yaml` (see README). The dashboard has no way to add one. (The search-discovery script above isn't built yet.)
+   - **The master list (Dec 2026):** the plan for finding companies automatically (big ones, startups and new ones), its phases, Kumal's decisions and every company checked so far, readable or not and why, are in [docs/MASTER_LIST_PLAN.md](docs/MASTER_LIST_PLAN.md). Phase 1 is built: the big employers the app can already read are in `data/companies.yaml`.
+   - Search discovery by web search (e.g. the `duckduckgo_search` library) was dropped (Kumal, Dec 2026): the library imitates a browser. The master list uses open lists instead.
+   - By hand: a line in `data/companies.yaml` (see README). The dashboard has no way to add one.
    - **The link checker (Dec 2026):** `python -m job_tracker.add_company --url=<link>` works out the board behind a careers or job link on a supported board and takes one small live look (name, how many open jobs, a few titles). It prints what it found and saves nothing. No run uses it yet.
      - It reads the link the way harvest does and asks only that board's own API, with the feed's own collectors and fetcher, so it can't disagree with a run. The linked page is never opened; a `grnh.se` link is asked only where it points. One try, no retries, and it stops at a block. Workday: the first page of each search a run would make, no postings opened.
      - Any other link is refused: a company's own website, another job board, EU-hosted Greenhouse and Lever boards, LinkedIn and Indeed (never fetched).
@@ -77,6 +78,8 @@ I need a large, fresh, relevant daily feed of jobs to apply to, without fighting
    - A board is one company whatever the case of its slug, so harvest and the YAML sync never double it, and the sync never turns a company on or off.
 
 Be polite: rate-limit requests, set a real User-Agent, respect robots.txt, cache responses during a run.
+
+**Reading robots.txt (Dec 2026):** the standard way (RFC 9309), in `job_tracker/robots.py`, for every address the app reads itself, the tailor's too. The most specific (longest) matching rule wins wherever it is in the file, allow wins a tie, and `*` and `$` work. Rules for the app's own name replace the ones for everyone. The feed follows a Crawl-delay; one longer than a minute means the site is skipped, not waited for. What a missing, blocked or broken robots.txt means hasn't changed: a 4xx means no rules; a 429, a server error or no answer means the site is left alone for that run; and Workday sites are stricter (see above).
 
 **Only the job boards' own addresses (Dec 2026):** the feed's fetcher (runs and the link checker) asks only https addresses on greenhouse.io, lever.co, ashbyhq.com, workable.com, myworkdayjobs.com and grnh.se (the last also over http), and checks every redirect, robots.txt's included, before following it. Anything else, a local or private address too, is refused and counts as a failed read, so it never closes jobs. Indeed (JobSpy) and the tailor's own page reading don't go through this list.
 
