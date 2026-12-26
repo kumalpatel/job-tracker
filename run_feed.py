@@ -37,7 +37,7 @@ from job_tracker import db, resume, resume_sync, runlock, schedule, score, targe
 from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
-from job_tracker.fetch import PoliteFetcher
+from job_tracker.fetch import PoliteFetcher, feed_fetcher
 from inbox import schedule as email_schedule
 from tailor.batch import load_settings as tailor_settings
 
@@ -128,7 +128,7 @@ def format_stages(summary: RunSummary) -> list[str]:
 def main(
     argv: Sequence[str] | None = None,
     *,
-    fetcher_factory: Callable[[], PoliteFetcher] = PoliteFetcher,
+    fetcher_factory: Callable[[], PoliteFetcher] = feed_fetcher,
     indeed_fn: IndeedFn | None = indeed.collect_all,
     embedder_factory: Callable[[], score.Embedder] | None = None,
     confirm: Callable[[str], bool] | None = None,

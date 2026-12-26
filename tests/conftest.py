@@ -55,6 +55,16 @@ def _no_real_indeed(monkeypatch):
     monkeypatch.setattr("job_tracker.collectors.indeed._real_scrape", refuse)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_network(monkeypatch):
+    """Safety net: no test may ask a real site. Tests give httpx a MockTransport instead."""
+
+    def refuse(self, request):
+        raise AssertionError(f"a test tried to reach {request.url}")
+
+    monkeypatch.setattr("httpx.HTTPTransport.handle_request", refuse)
+
+
 class FakeEmbedder:
     """Bag-of-words vectors hashed into 64 slots: texts sharing words come out similar. No model."""
 

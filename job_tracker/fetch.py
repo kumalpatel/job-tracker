@@ -12,6 +12,11 @@ Rule matching uses `RobotFileParser.can_fetch`: first matching rule wins, plain 
 Redirects are followed by hand (at most 5), so every hop gets its own host's robots check and
 rate limit.
 
+The feed's fetcher (`feed_fetcher`) only talks to the job boards' own addresses (`is_board_address`),
+redirects and robots.txt included: anything else raises AddressRefused before a request is made, and
+counts as a failed read, never as an empty board. A plain PoliteFetcher (the tailor's, which reads a
+job page you name) has no such list.
+
 Strict hosts (Workday's career sites, `strict=True`): these sites sometimes answer with a bot check,
 and we never try to get past one. So, for them:
 - A "Security Check" page, a 403 or a 429 raises Blocked at once, with no retry, and the host isn't
@@ -60,6 +65,14 @@ class BoardNotFound(FetchError):
 
 class RobotsDisallowed(FetchError):
     """robots.txt says we may not fetch this URL."""
+
+
+class RobotsUnavailable(RobotsDisallowed):
+    """robots.txt gave no usable answer (a 5xx, a 429, no connection), so the host is off limits this run."""
+
+
+class AddressRefused(FetchError):
+    """Not one of the job boards' own addresses (a redirect somewhere else, say): never asked."""
 
 
 class RobotsUnreadable(FetchError):
@@ -111,6 +124,28 @@ BLOCK_STATUSES = frozenset({403, 429})
 _SECURITY_CHECK = re.compile(r"security check|enable javascript and cookies", re.IGNORECASE)
 
 
+_BOARD_DOMAINS = ("greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "myworkdayjobs.com", "grnh.se")
+"""The job boards' own domains. Whole domains, not single hosts, so a board that moves its API to
+another of its own hosts keeps working."""
+
+
+def is_board_address(url: str) -> bool:
+    """https on the usual port, on a job board's own domain. grnh.se (Greenhouse's short links) may be
+    plain http, as some of its links are."""
+    try:
+        parts = urlsplit(url)
+        host, port = (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    if not any(host == d or host.endswith(f".{d}") for d in _BOARD_DOMAINS):
+        return False
+    if parts.scheme == "http":
+        return port in (None, 80) and host in ("grnh.se", "www.grnh.se")
+    return parts.scheme == "https" and port in (None, 443)
+
+
 def _is_html(response: httpx.Response) -> bool:
     return "html" in response.headers.get("Content-Type", "").lower() or response.text.lstrip()[:1] == "<"
 
@@ -143,6 +178,7 @@ class PoliteFetcher:
     - After `down_after` failed requests in a row, a host is skipped for the rest of the run, so a
       dead API costs a couple of minutes, not one timeout cycle per board.
     - Successful responses are cached by URL for the life of this fetcher.
+    - With `may_ask`, an address it says no to is never asked, not even for robots.txt.
     """
 
     def __init__(
@@ -156,6 +192,7 @@ class PoliteFetcher:
         retry_after_cap: float = 60.0,
         down_after: int = 2,
         timeout: float = 30.0,
+        may_ask: Callable[[str], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         jitter: Callable[[], float] = lambda: random.uniform(0, 0.5),
@@ -173,6 +210,7 @@ class PoliteFetcher:
         self.backoff_cap = backoff_cap
         self.retry_after_cap = retry_after_cap
         self.down_after = down_after
+        self._may_ask = may_ask
         self._clock = clock
         self._sleep = sleep
         self._jitter = jitter
@@ -225,16 +263,12 @@ class PoliteFetcher:
         key = f"redirect:{url}"
         if key in self._cache:
             return self._cache[key]
-        state = self._host(url)
-        if state.down:
-            raise HostDown(f"{self._origin(url)} kept failing; skipped for the rest of this run", url=url)
-        if not self.allowed(url):
-            raise RobotsDisallowed(f"robots.txt disallows {url}", url=url)
+        state = self._ready(url)
         response = self._request(url, state=state)
         if response.status_code in RETRY_STATUSES:
             raise FetchError(f"HTTP {response.status_code}", url=url, status=response.status_code)
         location = response.headers.get("Location")
-        target = urljoin(url, location) if response.status_code in REDIRECT_STATUSES and location else None
+        target = _redirected(url, location, response.status_code) if response.status_code in REDIRECT_STATUSES and location else None
         result = (response.status_code, target)
         self._cache[key] = result
         return result
@@ -272,22 +306,37 @@ class PoliteFetcher:
             last = state.last_request if state else None
             state = _HostState(min_interval=self.min_interval, strict=strict, last_request=last)
             self._hosts[origin] = state
-            if strict:
-                self._load_strict_robots(origin, state)
-            else:
-                self._load_robots(origin, state)
+            try:
+                if strict:
+                    self._load_strict_robots(origin, state)
+                else:
+                    self._load_robots(origin, state)
+            except Exception:
+                state.disallow_all = True  # rules never read: the host is off limits, not open to all
+                raise
         return state
 
     def _ready(self, url: str, strict: bool = False) -> _HostState:
         """The host's state, if this URL may be asked for now. Raises why not otherwise."""
+        self._check_address(url)
         state = self._host(url, strict)
         if state.refused is not None:
             raise state.refused
         if state.down:
             raise HostDown(f"{self._origin(url)} kept failing; skipped for the rest of this run", url=url)
+        if state.disallow_all:
+            raise RobotsUnavailable(f"robots.txt for {self._origin(url)} couldn't be read", url=url)
         if not self.allowed(url):
             raise RobotsDisallowed(f"robots.txt disallows {url}", url=url)
         return state
+
+    def _check_address(self, url: str) -> None:
+        if self._may_ask is not None and not self._may_ask(url):
+            try:
+                host = urlsplit(url).hostname
+            except ValueError:
+                host = None
+            raise AddressRefused(f"sent to {host or 'an odd address'}, which isn't one of the job boards' own addresses", url=url)
 
     def _get(self, url: str, *, strict: bool = False) -> httpx.Response:
         """GET with retries, following redirects by hand so each hop is checked and rate-limited."""
@@ -296,7 +345,7 @@ class PoliteFetcher:
             response = self._request(url, state=state)
             location = response.headers.get("Location")
             if response.status_code in REDIRECT_STATUSES and location:
-                url = urljoin(url, location)
+                url = _redirected(url, location, response.status_code)
                 continue
             return response
         raise FetchError(f"more than {MAX_REDIRECTS} redirects", url=url)
@@ -352,7 +401,7 @@ class PoliteFetcher:
             response = self._request(url, state=state, accept="text/plain, */*;q=0.5" if state.strict else None)
             location = response.headers.get("Location")
             if response.status_code in REDIRECT_STATUSES and location:
-                url = urljoin(url, location)
+                url = _redirected(url, location, response.status_code)
                 continue
             return response
         raise FetchError(f"more than {MAX_REDIRECTS} redirects", url=url)
@@ -385,6 +434,7 @@ class PoliteFetcher:
     def _request(
         self, url: str, *, state: _HostState, body: dict | None = None, accept: str | None = None
     ) -> httpx.Response:
+        self._check_address(url)  # here too: robots.txt redirects come straight here
         attempt = 0
         while True:
             self._wait_turn(state)
@@ -443,3 +493,20 @@ class PoliteFetcher:
                 parsed = parsed.replace(tzinfo=UTC)
             seconds = (parsed - datetime.now(UTC)).total_seconds()
         return max(0.0, seconds)
+
+
+def _redirected(url: str, location: str, status: int) -> str:
+    """The address a redirect points at. Raises FetchError when it isn't one ("https://[bad")."""
+    try:
+        target = urljoin(url, location)
+        httpx.URL(target)
+        _ = urlsplit(target).port
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise FetchError(f"redirected to something that isn't an address: {exc}", url=url, status=status) from exc
+    return target
+
+
+def feed_fetcher(**options: Any) -> PoliteFetcher:
+    """The fetcher for reading job boards: the daily run's and the link checker's (add_company.py),
+    so the two follow the same rules."""
+    return PoliteFetcher(may_ask=is_board_address, **options)
