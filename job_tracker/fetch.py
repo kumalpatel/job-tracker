@@ -2,12 +2,11 @@
 
 One `PoliteFetcher` lives for one run, so its cache, robots rules and host health are per run.
 
-robots.txt status handling follows RFC 9309 (not Python's `urllib.robotparser.read()`):
+robots.txt status handling follows RFC 9309 (not Python's `urllib.robotparser`):
 - 2xx: the rules apply.
 - 4xx (including 401/403): no rules, everything allowed. Ashby's API host answers 401 here.
 - 429, 5xx or unreachable: assume everything is disallowed for this run.
-Rule matching uses `RobotFileParser.can_fetch`: first matching rule wins, plain path prefixes only
-(no `*` / `$` wildcards). Fine for the four ATS hosts today; revisit when discovery adds new hosts.
+The rules themselves are read by robots.py: the most specific matching rule wins, `*` and `$` count.
 
 Redirects are followed by hand (at most 5), so every hop gets its own host's robots check and
 rate limit.
@@ -39,9 +38,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
-from urllib.robotparser import RobotFileParser
 
 import httpx
+
+from .robots import RobotsRules
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +50,11 @@ ROBOTS_AGENT = "job-tracker"
 """The token matched against robots.txt `User-agent:` lines."""
 
 MAX_REDIRECTS = 5
+
+
+MAX_CRAWL_DELAY = 60.0
+"""Seconds. A site that asks for longer between requests is skipped: waiting would hold up the run,
+and going faster would ignore what it asked."""
 
 
 class FetchError(Exception):
@@ -105,7 +110,7 @@ class RedirectResolver(Protocol):
 
 @dataclass
 class _HostState:
-    robots: RobotFileParser | None = None
+    robots: RobotsRules | None = None
     allow_all: bool = False
     disallow_all: bool = False
     min_interval: float = 1.0
@@ -279,7 +284,7 @@ class PoliteFetcher:
             return False
         if state.allow_all or state.robots is None:
             return True
-        return state.robots.can_fetch(ROBOTS_AGENT, url)
+        return state.robots.allows(ROBOTS_AGENT, url)
 
     def close(self) -> None:
         if self._owns_client:
@@ -361,7 +366,7 @@ class PoliteFetcher:
             return
         code = response.status_code
         if 200 <= code < 300:
-            self._read_rules(robots_url, response, state)
+            self._read_rules(response, state)
         elif 400 <= code < 500 and code != 429:
             state.allow_all = True
         else:
@@ -393,7 +398,7 @@ class PoliteFetcher:
         elif not _looks_like_robots(response.text):
             state.refused = unreadable("it isn't a robots.txt", code)
         else:
-            self._read_rules(url, response, state)
+            self._read_rules(response, state)
 
     def _get_robots(self, url: str, state: _HostState) -> httpx.Response:
         for _ in range(MAX_REDIRECTS + 1):
@@ -407,19 +412,15 @@ class PoliteFetcher:
         raise FetchError(f"more than {MAX_REDIRECTS} redirects", url=url)
 
     @staticmethod
-    def _read_rules(robots_url: str, response: httpx.Response, state: _HostState) -> None:
-        parser = RobotFileParser(robots_url)
-        text = response.text
-        parser.parse((text.removeprefix("\ufeff") if state.strict else text).splitlines())
-        state.robots = parser
-        delay = parser.crawl_delay(ROBOTS_AGENT)
+    def _read_rules(response: httpx.Response, state: _HostState) -> None:
+        state.robots = RobotsRules(response.text)
+        delay = state.robots.crawl_delay(ROBOTS_AGENT)
         if delay is not None:
-            try:
-                state.min_interval = max(state.min_interval, float(delay))
-            except (TypeError, ValueError):
-                pass
+            state.min_interval = max(state.min_interval, delay)
 
-    def _wait_turn(self, state: _HostState) -> None:
+    def _wait_turn(self, state: _HostState, url: str) -> None:
+        if state.min_interval > MAX_CRAWL_DELAY:
+            raise FetchError(f"robots.txt asks for {state.min_interval:.0f} seconds between requests, so it was skipped", url=url)
         if state.last_request is not None:
             wait = state.min_interval - (self._clock() - state.last_request)
             if wait > 0:
@@ -437,7 +438,7 @@ class PoliteFetcher:
         self._check_address(url)  # here too: robots.txt redirects come straight here
         attempt = 0
         while True:
-            self._wait_turn(state)
+            self._wait_turn(state, url)
             self.requests_made += 1
             try:
                 headers = {"Accept": accept} if accept else None
