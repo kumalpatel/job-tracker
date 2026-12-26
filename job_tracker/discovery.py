@@ -30,8 +30,9 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .models import Ats, NormalizedJob
 
-_SLUG = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_. -]{0,98}[A-Za-z0-9_.-])?$")
-"""Letters, digits, _ . - and inner spaces (Ashby slugs like "PAR Technology", written %20 in links)."""
+_SLUG = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_. -]{0,98}[A-Za-z0-9_.-])?\Z")
+"""Letters, digits, _ . - and inner spaces (Ashby slugs like "PAR Technology", written %20 in links).
+\\Z, not $, which also allows a newline at the end."""
 _RESERVED = frozenset({"embed", "j", "api", "jobs", "v1", "careers", "search"})
 
 

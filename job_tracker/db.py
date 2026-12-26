@@ -836,19 +836,18 @@ class SeedCompany(TypedDict):
 def sync_seed_companies(conn: sqlite3.Connection, seeds: Iterable[SeedCompany], *, now: str | None = None) -> int:
     """Add seed companies missing from the DB, and keep name/tags/category of rows that came from the seed
     list in step with it. Rows added another way (harvest, search, manual) are never touched, and
-    nothing is deactivated or deleted. Returns rows added."""
+    nothing is turned on or off or deleted. Returns rows added."""
     now = now or utc_now()
     added = 0
     with conn:
         for s in seeds:
             tags = json.dumps(list(s.get("tags", ())))
-            exists = conn.execute(
-                "SELECT 1 FROM companies WHERE ats = ? AND slug = ?", (s["ats"], s["slug"])
-            ).fetchone()
+            # Without case, like find_company: "Acme" found through Indeed and "acme" here are one board.
+            exists = find_company(conn, s["ats"], s["slug"])
             if exists:
                 conn.execute(
-                    "UPDATE companies SET name = ?, tags = ?, category = ? WHERE ats = ? AND slug = ? AND added_via = 'seed'",
-                    (s["name"], tags, s.get("category"), s["ats"], s["slug"]),
+                    "UPDATE companies SET name = ?, slug = ?, tags = ?, category = ? WHERE id = ? AND added_via = 'seed'",
+                    (s["name"], s["slug"], tags, s.get("category"), exists["id"]),
                 )
             else:
                 conn.execute(
@@ -869,9 +868,12 @@ def seed_rows_not_in(conn: sqlite3.Connection, seeds: Iterable[SeedCompany]) -> 
 
 
 def find_company(conn: sqlite3.Connection, ats: str, slug: str) -> sqlite3.Row | None:
-    """The company row for this board, matching the slug case-insensitively."""
+    """The company row for this board, matching the slug case-insensitively. The schema allows two rows
+    that differ only by case; then it's the one spelled exactly so, else one that's on."""
     return conn.execute(
-        "SELECT id, name, ats, slug, active FROM companies WHERE ats = ? AND lower(slug) = lower(?)", (ats, slug)
+        "SELECT id, name, ats, slug, active FROM companies WHERE ats = ? AND lower(slug) = lower(?) "
+        "ORDER BY slug = ? DESC, active DESC, id",
+        (ats, slug, slug),
     ).fetchone()
 
 
@@ -1225,7 +1227,8 @@ def update_staleness(conn: sqlite3.Connection, run_id: int, *, now: str) -> int:
     """Board jobs only. Count a miss for every open board job that wasn't seen this run although
     its company's board was checked in full (an ok, complete run_sources row); close it at
     MISSED_RUNS_TO_CLOSE. A board that errored, was read only in part (a cap, a page that came
-    back short), or wasn't checked (inactive, paused, its source off, --sources), costs its jobs nothing. Jobs seen again are reset by the upsert. Returns how many jobs were closed now."""
+    back short), or wasn't checked (inactive, paused, its source off, --sources), costs its jobs nothing.
+    Jobs seen again are reset by the upsert. Returns how many jobs were closed now."""
     conn.execute(
         """
         UPDATE jobs SET missed_runs = missed_runs + 1
@@ -1233,8 +1236,7 @@ def update_staleness(conn: sqlite3.Connection, run_id: int, *, now: str) -> int:
           AND source != 'indeed'
           AND (last_seen_run_id IS NULL OR last_seen_run_id != :run)
           AND company_id IN (
-            SELECT s.company_id FROM run_sources s
-            WHERE s.run_id = :run AND s.ok = 1 AND s.complete = 1 AND s.company_id IS NOT NULL)
+            SELECT company_id FROM run_sources WHERE run_id = :run AND ok = 1 AND complete = 1)
         """,
         {"run": run_id},
     )

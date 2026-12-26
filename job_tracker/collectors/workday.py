@@ -44,7 +44,7 @@ from ..models import (
     to_utc_iso,
     unique_locations,
 )
-from ._common import BoardJobs, BoardStopped, as_str, merge_duplicates, require_list
+from ._common import BoardJobs, BoardPreview, BoardStopped, as_str, merge_duplicates, require_list
 
 log = logging.getLogger(__name__)
 
@@ -96,12 +96,7 @@ def job_key(tenant: str, path: str) -> str | None:
 def collect(
     slug: str, fetcher: StrictFetcher, company_name: str | None = None, *, category: str | None = None
 ) -> BoardJobs:
-    site = parse_slug(slug)
-    # The JSON address isn't under the page's own path, so ask robots.txt about the page: a site that
-    # keeps crawlers off its careers page (Arizona State University) keeps us off its data too.
-    fetcher.require_allowed(site.public_url, strict=True)
-    fetcher.require_allowed(f"{site.public_url}job/", strict=True)
-    first = _search(site, fetcher, {}, 0)
+    site, first = _open(slug, fetcher)
     queries, note = _queries(first, category)
 
     entries: dict[str, tuple[dict, bool]] = {}
@@ -176,6 +171,42 @@ def collect(
     except (FetchError, CollectorError) as exc:
         raise BoardStopped(exc, merge_duplicates(jobs)) from exc
     return BoardJobs(merge_duplicates(jobs), note=note)
+
+
+def _open(slug: str, fetcher: StrictFetcher) -> tuple[Site, dict]:
+    """The site and its first, unfiltered search, if its robots.txt allows reading it."""
+    site = parse_slug(slug)
+    # The JSON address isn't under the page's own path, so ask robots.txt about the page: a site that
+    # keeps crawlers off its careers page (Arizona State University) keeps us off its data too.
+    fetcher.require_allowed(site.public_url, strict=True)
+    fetcher.require_allowed(f"{site.public_url}job/", strict=True)
+    return site, _search(site, fetcher, {}, 0)
+
+
+def preview(slug: str, fetcher: StrictFetcher, *, titles: int = 5, category: str | None = None) -> BoardPreview:
+    """How many Arizona and remote jobs `collect` would list, from the first page of each of its
+    searches: no later pages, and no posting is opened."""
+    site, first = _open(slug, fetcher)
+    queries, _ = _queries(first, category)
+    found: dict[str, str] = {}
+    totals: list[int] = []
+    for facets, _, _ in queries:
+        page = _search(site, fetcher, facets, 0)
+        totals.append(_total(page))
+        for row in require_list(page, "jobPostings", "workday"):
+            path = _path(row) if isinstance(row, dict) else None
+            if path is not None:
+                found.setdefault(path, clean_title(row.get("title")) or "")
+    # A remote Arizona job is in two searches. When every search fits on its first page we saw them
+    # all, so count each once; otherwise the sum is the most there can be.
+    several = len(totals) > 1
+    seen_all = several and all(t <= PAGE_SIZE for t in totals)
+    return BoardPreview(
+        jobs=len(found) if seen_all else sum(totals),
+        titles=tuple(dict.fromkeys(t for t in found.values() if t))[:titles],
+        total=_total(first),
+        at_most=several and not seen_all,
+    )
 
 
 def _worth_opening(title: str) -> bool:

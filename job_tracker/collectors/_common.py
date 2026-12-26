@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from urllib.parse import quote
 
 from ..models import CollectorError, NormalizedJob, unique_locations
@@ -14,6 +14,20 @@ class BoardJobs(list[NormalizedJob]):
     def __init__(self, jobs: Iterable[NormalizedJob] = (), *, note: str | None = None):
         super().__init__(jobs)
         self.note = note
+
+
+@dataclass(frozen=True)
+class BoardPreview:
+    """A quick look at a board, for the link checker (add_company.py): how many jobs a run would read there."""
+
+    jobs: int
+    titles: tuple[str, ...]
+    name: str | None = None
+    """The company's name as the board gives it, if it does."""
+    total: int | None = None
+    """Workday: every open job on the site; `jobs` counts only the Arizona and remote ones."""
+    at_most: bool = False
+    """`jobs` may count a posting twice (it's in more than one of the searches)."""
 
 
 class BoardStopped(Exception):
