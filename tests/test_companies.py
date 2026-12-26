@@ -1,14 +1,23 @@
+from collections import Counter
+
 import pytest
 
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
+from job_tracker.dedupe import company_key
 
 
 def test_seed_list_is_valid():
     companies = load_companies(DEFAULT_COMPANIES_PATH)
-    assert 45 <= len(companies) <= 75
+    assert 130 <= len(companies) <= 250
     assert {c["ats"] for c in companies} == {"greenhouse", "lever", "ashby", "workable", "workday"}
     assert any("arizona" in c["tags"] for c in companies)
     assert any("remote-friendly" in c["tags"] for c in companies)
+
+
+def test_no_company_is_listed_twice_not_even_on_another_job_system():
+    companies = load_companies(DEFAULT_COMPANIES_PATH)
+    assert [k for k, n in Counter(company_key(c["name"]) for c in companies).items() if n > 1] == []
+    assert [k for k, n in Counter((c["ats"], c["slug"].lower()) for c in companies).items() if n > 1] == []
 
 
 @pytest.mark.parametrize(

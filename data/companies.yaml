@@ -2,7 +2,7 @@
 # rows already in the database are not changed by edits here (the database becomes the source
 # of truth once discovery and manual adds start).
 #
-# Every slug was checked against its live public endpoint on 2026-12-19.
+# Every slug was checked against its live public endpoint on 2026-12-19, or on the date its section gives.
 # Tags: arizona = has Phoenix-metro / Arizona openings; remote-friendly = posts US-remote roles.
 # Fields: name, ats (greenhouse | lever | ashby | workable), slug, tags.
 #
@@ -90,3 +90,90 @@ companies:
   - { name: Microchip, ats: workday, tenant: microchiphr, wd: wd5, site: External, tags: [arizona] }
   # Banner has over a thousand Arizona jobs, nearly all clinical: only its IT category and remote jobs.
   - { name: Banner Health, ats: workday, tenant: bannerhealth, wd: wd108, site: Careers, category: Information Technology, tags: [arizona, remote-friendly] }
+
+  # ---- Big companies. Added 2026-12-26: each board was read once that day, and its company name, job
+  # links and job texts confirmed whose it is (docs/MASTER_LIST_PLAN.md) ----
+  - { name: Airbnb, ats: greenhouse, slug: airbnb, tags: [remote-friendly] }
+  - { name: Lyft, ats: greenhouse, slug: lyft, tags: [] }
+  - { name: Robinhood, ats: greenhouse, slug: robinhood, tags: [] }
+  - { name: SoFi, ats: greenhouse, slug: sofi, tags: [] }
+  - { name: Chime, ats: greenhouse, slug: chime, tags: [remote-friendly] }
+  - { name: Cloudflare, ats: greenhouse, slug: cloudflare, tags: [] }
+  - { name: MongoDB, ats: greenhouse, slug: mongodb, tags: [arizona] }
+  - { name: Elastic, ats: greenhouse, slug: elastic, tags: [arizona] }
+  - { name: Roblox, ats: greenhouse, slug: roblox, tags: [] }
+  - { name: Figma, ats: greenhouse, slug: figma, tags: [] }
+  - { name: Asana, ats: greenhouse, slug: asana, tags: [remote-friendly] }
+  - { name: Anthropic, ats: greenhouse, slug: anthropic, tags: [remote-friendly] }
+  - { name: SpaceX, ats: greenhouse, slug: spacex, tags: [arizona, remote-friendly] }
+  - { name: Anduril, ats: greenhouse, slug: andurilindustries, tags: [remote-friendly] }
+  - { name: Scale AI, ats: greenhouse, slug: scaleai, tags: [] }
+  - { name: HubSpot, ats: greenhouse, slug: hubspotjobs, tags: [remote-friendly] }
+  - { name: Duolingo, ats: greenhouse, slug: duolingo, tags: [] }
+  - { name: Squarespace, ats: greenhouse, slug: squarespace, tags: [remote-friendly] }
+  - { name: Block, ats: greenhouse, slug: block, tags: [arizona] }
+  - { name: Brex, ats: greenhouse, slug: brex, tags: [] }
+  - { name: Epic Games, ats: greenhouse, slug: epicgames, tags: [] }
+  - { name: Riot Games, ats: greenhouse, slug: riotgames, tags: [] }
+  - { name: Esri, ats: greenhouse, slug: esri, tags: [remote-friendly] }
+  - { name: Rubrik, ats: greenhouse, slug: rubrik, tags: [arizona, remote-friendly] }
+  - { name: Klaviyo, ats: greenhouse, slug: klaviyo, tags: [] }
+  - { name: OfferUp, ats: greenhouse, slug: offerup, tags: [] }
+  - { name: Carta, ats: greenhouse, slug: carta, tags: [remote-friendly] }
+  - { name: Oscar Health, ats: greenhouse, slug: oscar, tags: [arizona] }
+  - { name: Upstart, ats: greenhouse, slug: upstart, tags: [remote-friendly] }
+  - { name: The Trade Desk, ats: greenhouse, slug: thetradedesk, tags: [] }
+  - { name: Checkr, ats: greenhouse, slug: checkr, tags: [remote-friendly] }
+  - { name: Lattice, ats: greenhouse, slug: lattice, tags: [remote-friendly] }
+  - { name: Betterment, ats: greenhouse, slug: betterment, tags: [] }
+  - { name: Braze, ats: greenhouse, slug: braze, tags: [remote-friendly] }
+  - { name: Twitch, ats: greenhouse, slug: twitch, tags: [] }
+  - { name: Peloton, ats: greenhouse, slug: peloton, tags: [arizona] }
+  - { name: Gemini, ats: greenhouse, slug: gemini, tags: [arizona, remote-friendly] }
+  - { name: FanDuel, ats: greenhouse, slug: fanduel, tags: [remote-friendly] }
+  - { name: Calm, ats: greenhouse, slug: calm, tags: [remote-friendly] }
+  - { name: C3 AI, ats: greenhouse, slug: c3iot, tags: [] }
+  - { name: Intercom, ats: greenhouse, slug: intercom, tags: [remote-friendly] }
+  - { name: Tripadvisor, ats: greenhouse, slug: tripadvisor, tags: [] }
+  - { name: CoreWeave, ats: greenhouse, slug: coreweave, tags: [arizona, remote-friendly] }
+  - { name: Neuralink, ats: greenhouse, slug: neuralink, tags: [] }
+  - { name: Vast, ats: greenhouse, slug: vast, tags: [] }
+  - { name: StockX, ats: greenhouse, slug: stockx, tags: [arizona, remote-friendly] }
+  - { name: Oura, ats: greenhouse, slug: oura, tags: [remote-friendly] }
+  - { name: Faire, ats: greenhouse, slug: faire, tags: [] }
+  - { name: Palantir, ats: lever, slug: palantir, tags: [] }
+  - { name: Veeva, ats: lever, slug: veeva, tags: [remote-friendly] }
+  - { name: Outreach, ats: lever, slug: outreach, tags: [remote-friendly] }
+  - { name: Snowflake, ats: ashby, slug: snowflake, tags: [remote-friendly] }
+  - { name: Cohere, ats: ashby, slug: cohere, tags: [arizona, remote-friendly] }
+  - { name: ElevenLabs, ats: ashby, slug: elevenlabs, tags: [remote-friendly] }
+  - { name: Decagon, ats: ashby, slug: decagon, tags: [] }
+  - { name: Sierra, ats: ashby, slug: sierra, tags: [remote-friendly] }
+  - { name: Lovable, ats: ashby, slug: lovable, tags: [] }
+  - { name: Zapier, ats: ashby, slug: zapier, tags: [] }
+  - { name: 1Password, ats: ashby, slug: 1password, tags: [remote-friendly] }
+  - { name: Benchling, ats: ashby, slug: benchling, tags: [] }
+  - { name: Quora, ats: ashby, slug: quora, tags: [remote-friendly] }
+  - { name: Crusoe, ats: ashby, slug: crusoe, tags: [remote-friendly] }
+  - { name: Astronomer, ats: ashby, slug: astronomer, tags: [] }
+  - { name: Docker, ats: ashby, slug: docker, tags: [remote-friendly] }
+  - { name: Lambda, ats: ashby, slug: lambda, tags: [remote-friendly] }
+  - { name: Modal, ats: ashby, slug: modal, tags: [] }
+  - { name: Airwallex, ats: ashby, slug: airwallex, tags: [arizona, remote-friendly] }
+
+  # ---- Big companies (Workday; added 2026-12-26, robots.txt checked that day) ----
+  - { name: NVIDIA, ats: workday, tenant: nvidia, wd: wd5, site: NVIDIAExternalCareerSite, tags: [remote-friendly] }
+  - { name: Accenture, ats: workday, tenant: accenture, wd: wd103, site: AccentureCareers, tags: [arizona] }
+  - { name: RTX, ats: workday, tenant: globalhr, wd: wd5, site: REC_RTX_Ext_Gateway, tags: [arizona] }
+  - { name: Leidos, ats: workday, tenant: leidos, wd: wd5, site: External, tags: [arizona, remote-friendly] }
+  - { name: Salesforce, ats: workday, tenant: salesforce, wd: wd12, site: External_Career_Site, tags: [remote-friendly] }
+  - { name: CrowdStrike, ats: workday, tenant: crowdstrike, wd: wd5, site: crowdstrikecareers, tags: [remote-friendly] }
+  - { name: Cisco, ats: workday, tenant: cisco, wd: wd5, site: Cisco_Careers, tags: [remote-friendly] }
+  - { name: Zillow, ats: workday, tenant: zillow, wd: wd5, site: Zillow_Group_External, tags: [remote-friendly] }
+  - { name: General Dynamics Information Technology, ats: workday, tenant: gdit, wd: wd5, site: External_Career_Site, tags: [arizona, remote-friendly] }
+  - { name: Western Alliance Bank, ats: workday, tenant: westernalliancebank, wd: wd5, site: WAB, tags: [arizona] }
+  - { name: PayPal, ats: workday, tenant: paypal, wd: wd1, site: jobs, tags: [arizona, remote-friendly] }
+  - { name: Early Warning Services, ats: workday, tenant: earlywarning, wd: wd5, site: earlywarningcareers, tags: [arizona, remote-friendly] }
+  - { name: Capital One, ats: workday, tenant: capitalone, wd: wd12, site: Capital_One, tags: [arizona, remote-friendly] }
+  - { name: Avnet, ats: workday, tenant: avnet, wd: wd1, site: External, tags: [arizona, remote-friendly] }
+  - { name: Choice Hotels, ats: workday, tenant: choicehotels, wd: wd5, site: External, tags: [arizona, remote-friendly] }
