@@ -132,7 +132,9 @@ Exit codes: 0 done (however each job went, nothing to tailor, or another worker 
 
 To add a Workday company, copy its line in `data/companies.yaml` from the careers page's address, `https://{tenant}.{wd}.myworkdayjobs.com/{site}`: `{ name: Intel, ats: workday, tenant: intel, wd: wd1, site: External, tags: [arizona] }`. Only its Arizona and remote jobs are read; an optional `category: Information Technology` narrows the Arizona ones to that job category. A site whose robots.txt keeps crawlers out is skipped.
 
-Not built yet: adding a company from the dashboard, and the web-search discovery script described in SPEC.md.
+To see what board a link leads to, and roughly what a run would find there: `uv run python -m job_tracker.add_company --url=<link>`. It takes a board or job link on Greenhouse, Lever, Ashby, Workable or Workday, takes one small look (a few requests for Workday), and saves nothing.
+
+Not built yet: the web-search discovery script described in SPEC.md.
 
 ## Logs
 
