@@ -26,6 +26,7 @@ The job tracker described in `SPEC.md` (read it before every phase). This is a f
 - Always ask instead of guessing; state assumptions.
 - Flag scope creep immediately instead of quietly expanding.
 - Never delete data or files without Kumal's explicit confirmation.
+- At the end of every feature, before suggesting commits, update STATUS.md: change the date, describe what shipped under Built and working, and bring Next up in line. Keep it short and factual, and include it in the feature's docs commit. Small fixes only need an update if they make a line in STATUS.md wrong. Never put the companies I'm applying to or skipping, or other personal job search details, in STATUS.md. Naming companies as job sources is fine.
 - Git: never run git init, add, commit, push, branch, reset or any command that changes Git history or the remote. Kumal does all Git himself. At the end of every step, list the files changed and suggest one or more conventional commit messages (feat:, fix:, chore:, docs:, test:, refactor:) with which files belong in each.
 
 ## Speed
