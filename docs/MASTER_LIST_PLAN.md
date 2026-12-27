@@ -9,7 +9,7 @@ Agreed with Kumal on Dec 26, 2026. The daily run finds companies itself (big one
 | Phase | What | Companies after it | Status |
 |---|---|---|---|
 | 1 | robots.txt reader, and the big companies the app can already read | 373 | **Done** (Dec 26, 2026) |
-| 2 | Faster runs, daily or weekly checks, and the rest of the Workday sites | about 442 | Not started |
+| 2 | Faster runs, daily or less frequent checks, and the rest of the Workday sites | about 442 | Started (Dec 27, 2026) |
 | 3 | The Companies page, and ways in for companies the app can't read | the same | Not started |
 | 4 | Growing by itself | about 1,500 after 4–6 weeks (estimated) | Not started |
 | 5 | Oracle Recruiting reader | +10 (estimated) | Not started |
@@ -38,14 +38,117 @@ Rules that hold in every phase: follow robots.txt and each site's terms, stop at
 
 ## Phase 2: faster runs
 
-- Read the job systems side by side. Each system still gets one request at a time, a second apart, and Workday stays in a single line.
-- Check likely companies daily and the rest weekly. "Likely" means a nearby, remote or Worth moving for match so far. A board that wasn't checked never closes a job.
-- A 15-minute limit: what's left over is checked the next day, and the log says so.
-- Store new jobs that aren't tech roles by title only. Nothing already stored is deleted.
-- Add the other 69 Workday sites below, each rechecked with the robots.txt reader first.
-- Database: new columns for how often a company is checked and when it's next due.
-- Test: one request at a time per system, skipped boards close nothing, timing on a copy.
-- Risk: it changes the core of the run.
+Planned and agreed on Dec 27, 2026. Nine steps. Steps 1 to 4 come first; 5 to 9 wait for Kumal's go.
+
+### Why
+
+- **Workday decides the run time.** Its single line would take 22 to 49 minutes if all 93 sites were read daily (estimated). Even the likely ones may not all fit every day.
+- **Workday pushes back.** On Dec 25, 2026, 4 of 9 sites showed a security check and a fifth redirected (checked). The one-second gap is per site address, so there's no gap between one Workday company and the next.
+- **Sorting locked the database**, so the dashboard's saves failed meanwhile (it waits 1 second). It took about 80 seconds in the 7:00 run of Dec 26 (from the log). Fixed in step 2.
+- **A database change went live as soon as its code was saved**, because any program that opened the database upgraded it, the hourly email check included. Fixed in step 4.
+
+### Decisions (Kumal, Dec 27, 2026)
+
+1. **Companies that aren't likely** are checked every 3 days on Greenhouse, Lever, Ashby and Workable, and weekly on Workday.
+2. **Workday gets three protections:** one second between any two Workday requests, across companies; Workday stops for the day after 3 companies block us; a posting already stored isn't opened again unless its title changed (so later edits to a posting are missed).
+3. **Refresh** reads the likely companies, anything due or left over, and Indeed.
+4. **Indeed jobs keep their full descriptions**, whatever the title. Its search covers only the last 7 days, so a lost one may never come back.
+5. **The run stays at 15 minutes.** If the likely Workday companies don't all fit in a day, they take turns, so some are read every 2 to 4 days (estimated).
+
+### Side by side
+
+- One line each for Greenhouse, Lever, Ashby, Workable, Workday and Indeed. Boards found through Indeed join their own system's line. Each system still gets one request at a time, spaced as now.
+- The lines only read. They hand results to the main program, the only part of the run that writes, one company at a time.
+- Email, tailoring and the dashboard still write as they do now. SQLite lets one writer in at a time, so the run's writes are short and it waits up to 2 minutes for its turn.
+
+### What makes a company likely (checked daily)
+
+Any one of these:
+
+- It has an open job that passes the filters: nearby, remote or Worth moving for.
+- It had one first seen in the last 60 days.
+- Kumal saved, applied to or went further with one of its jobs.
+
+It's worked out again on every run, so it follows the filters. On Dec 26, 2026 it gave 192 likely and 99 others (checked, before the phase 1 companies). Of the 192, only 2 became likely after their first read, over about a week.
+
+### The rest
+
+- Each company gets a fixed day, which spreads them evenly. (Checked for a 7-day spread only: 21 to 27 Greenhouse boards a day if it applied to all of them. The 3-day spread isn't measured yet.)
+- **Longest wait for a company with no match yet:** 3 days on Greenhouse, Lever, Ashby and Workable, or 4 if it's left over once; 7 days on Workday, or 8 if it's left over once. Days the Mac is off, or the site doesn't answer, add to that.
+- A failed read is tried again the next day.
+
+### The time limit
+
+- Reading stops at 12 minutes, which leaves about 3 for sorting and scoring. The run finishes cleanly.
+- A Workday company cut off midway keeps what was read and goes first the next day. Leftovers go in order of longest wait.
+- The log and Settings name what was left.
+
+### Closing jobs
+
+- Only a complete read of a company counts towards closing its jobs. Not due, skipped, cut off or failed never counts.
+- The rule stays at 3 missed reads, so a weekly company's dead jobs take up to 3 weeks to close. None of those are in Kumal's lists.
+
+### Title only
+
+- New jobs whose title fits none of the role families are stored without their description. They were 76% of the new text in runs 9 to 16 (checked).
+- Nothing already stored is deleted or blanked.
+- **The filters in Settings never affect these jobs.** Only a change to the role rules in the code does. After one, companies with matching jobs that lack a description are read on the next run, which fills them in. Jobs that have closed don't get theirs back.
+
+### Steps, one commit each
+
+Each is built and tested in a separate copy and moved in between email checks, with no run going. The 7:00 run keeps working after every step.
+
+| # | Step | Run time after it | Status |
+|---|---|---|---|
+| 1 | Fix the tailor test: keep the stand-in's name stable, and replace fixed sleeps with a signal | same | **Done** (Dec 27, 2026) |
+| 2 | Work out sorting first, then save it in one short write | same or a little shorter (sorting took 23 s instead of 92 s on a copy) | **Done** (Dec 27, 2026) |
+| 3 | Title-only storage | slightly less (estimated) | **Done** (Dec 27, 2026) |
+| 4 | Safe database updates: only a deliberate command can upgrade | same | **Done** (Dec 27, 2026) |
+| 5 | The database change | same | Waiting |
+| 6 | Read side by side | about 12 min (estimated) | Waiting |
+| 7 | Daily or less often, the 12-minute stop, leftovers, Settings text | 9 to 10 min (estimated) | Waiting |
+| 8 | Workday care (decision 2) | 7 to 9 min (estimated) | Waiting |
+| 9 | Recheck robots.txt for the 69, add those that pass, list the rest with reasons | 13 to 15 min, held by the limit (estimated) | Waiting |
+
+First reads of the 69 are spread at 12 a day, over about 6 days. Before phase 1's companies joined, a run took 15 min 23 s (checked, Dec 26, 2026). The first one with them took 25 min 16 s: 373 companies, 3 blocked, all Workday (checked, Dec 27, 2026).
+
+### The database change (step 5)
+
+Three empty columns. No table is rebuilt and nothing is removed.
+
+- **Companies:** when it was last read successfully (filled in from the run history), and when it was left over.
+- **Runs:** how many companies were left for tomorrow.
+
+How it's applied:
+
+1. Rehearse on a copy.
+2. On the real one, refuse to start if a run, email check, tailoring or drafting is going. Then hold their locks and the database's write lock.
+3. Make the backup with SQLite's own backup.
+4. Add the columns, then compare every row of every table with before.
+5. Save only if everything matches. Otherwise it cancels itself.
+
+An email check sees either the old version or the finished one, never half. For a few seconds the dashboard may say the database is busy.
+
+**Undo:** one command removes the three columns, with the same comparison. Run it before going back to the old code, which refuses a newer database. The backup is the last resort, since restoring it loses anything saved afterwards.
+
+### Risks and their tests
+
+| Risk | Test |
+|---|---|
+| Two requests at once to one system | A fake server records overlaps and gaps per system |
+| Writers clash | Save, skip and check email repeatedly during a run on a copy; no failures, no lock over 1 second |
+| Jobs closed wrongly | One case each for not due, skipped, cut off, failed and partly read |
+| A company never gets its turn | Simulate 30 days with too much work, missed days and failures; check the longest wait |
+| The run hangs or is stopped | Stop it mid-read, and with one site not answering; it must finish cleanly |
+| Workday blocks us | Fake blocks on several sites; the rest are left over and not counted as blocked |
+| A description is lost | Re-read stored jobs, and change a role rule both ways |
+| The database change fails halfway | Force a failure at each stage on a copy; it must be identical afterwards |
+| The tailor test still fails at times | 20 repeats alone and 5 full-suite runs |
+
+### Documents that change with it
+
+- **DESIGN.md:** Settings says "all 49 boards answered" and "Each check reads these job boards". Neither will be true once some companies aren't due (step 7), so the wording changes and the designer reviews it.
+- **SPEC.md:** the closing rule, the sorting lock and the Workday reading rules.
 
 ## Phase 3: the Companies page, and the ones the app can't read
 

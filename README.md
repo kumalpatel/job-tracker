@@ -29,6 +29,14 @@ The dashboard listens on 127.0.0.1 only, because it can start runs and change th
 
 Everything is stored in one SQLite file, `data/job_tracker.db`. The Python side collects and scores; the dashboard reads the same file and saves what you do.
 
+Nothing upgrades that file by itself. When new code needs a newer version, every program says so and changes nothing until you run this once:
+
+```bash
+uv run python -m job_tracker.update_db
+```
+
+It makes a backup next to the database, compares every row before and after, and leaves the database as it was if anything differs. If a check, an email check or tailoring is going, it asks you to try again later.
+
 ## Refresh and the 7:00 AM daily check
 
 **Refresh** (the circular-arrows button in the top bar) starts a check in the background. While it runs, the icon spins and the text beside it (or its tooltip on smaller screens) shows the stage: "Checking boards · 23 of 79". When it ends, the lists reload where you are and a toast says how it went, for example "Refreshed · 12 new matches". A check takes a few minutes. Only one check runs at a time: a second Refresh tells you one is already going.
