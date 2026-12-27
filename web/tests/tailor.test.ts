@@ -27,8 +27,9 @@ let progress: string
 
 /**
  * Stands in for `uv run … python -m tailor --job <id> --db <db>`: FAKE_TAILOR_EXIT=5 exits at once
- * like a run that found the lock taken; otherwise it writes running (step 3, rewrite 1), waits
- * FAKE_SLEEP seconds, and writes finished with FAKE_TAILOR_EXIT (default 0).
+ * like a run that found the lock taken; otherwise it writes running (step 3, rewrite 1), waits until
+ * the test makes the file "let-it-finish" next to the database (or 20 seconds or so, if the test died),
+ * and writes finished with FAKE_TAILOR_EXIT (default 0).
  */
 const FAKE_UV = `#!/bin/sh
 prev=""
@@ -44,7 +45,8 @@ dir=$(dirname "$db")
 now=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
 printf '{"state":"running","pid":%d,"job":"%s","job_id":%s,"company":"Acme","title":"Engineer","started_at":"%s","step":3,"rewrite":1}' $$ "$job" "$job" "$now" > "$dir/tailor-progress.json"
 echo "tailoring for Engineer at Acme" >&2
-sleep "\${FAKE_SLEEP:-1}"
+i=0
+while [ ! -e "$dir/let-it-finish" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
 printf '{"state":"finished","pid":%d,"job":"%s","job_id":%s,"company":"Acme","title":"Engineer","started_at":"%s","finished_at":"%s","step":6,"exit_code":%s}' $$ "$job" "$job" "$now" "$now" "$code" > "$dir/tailor-progress.json"
 exit "$code"
 `
@@ -69,6 +71,17 @@ afterAll(() => dbm?.closeDb())
 const write = (v: unknown) => writeFileSync(progress, JSON.stringify(v))
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString().replace(/\.\d{3}Z$/, "+00:00")
 const DEAD_PID = 2 ** 22 - 1
+
+/**
+ * A live process whose command line says `-m tailor`, like the real one, until it's killed. The shell
+ * waits in its own `read`. With a command to run (`sleep 30`) it turns into that command a few
+ * milliseconds later, and then `ps` no longer says `-m tailor`.
+ */
+async function liveTailor() {
+  const child = spawn("/bin/sh", ["-c", "read _", "-m tailor"], { stdio: ["pipe", "ignore", "ignore"] })
+  await new Promise((resolve, reject) => child.once("spawn", () => resolve(null)).once("error", reject))
+  return child
+}
 
 describe("the words", () => {
   it("names the step, and the rewrite only while writing or checking", () => {
@@ -118,9 +131,7 @@ describe("reading the progress file", () => {
   })
 
   it("is running while a tailor process has that pid, with its job and step", async () => {
-    // A stand-in whose command line says `-m tailor`, like the real one.
-    const child = spawn("/bin/sh", ["-c", "sleep 30", "-m tailor"], { stdio: "ignore" })
-    await new Promise((r) => child.once("spawn", r))
+    const child = await liveTailor()
     try {
       write({ state: "running", pid: child.pid, job: "7", job_id: 7, company: "Globex", title: "Engineer", started_at: "2026-12-18T21:14:00+00:00", step: 3, rewrite: 1 })
       expect(tailor.readTailorState()).toEqual({
@@ -139,8 +150,7 @@ describe("reading the progress file", () => {
   })
 
   it("a live tailor process is running however long it has taken", async () => {
-    const child = spawn("/bin/sh", ["-c", "sleep 30", "-m tailor"], { stdio: "ignore" })
-    await new Promise((r) => child.once("spawn", r))
+    const child = await liveTailor()
     try {
       write({ state: "running", pid: child.pid, job_id: 7, started_at: ago(5 * 60 * 60 * 1000), step: 5 })
       expect(tailor.readTailorState()).toMatchObject({ running: true, step: 5 })
@@ -188,13 +198,15 @@ describe("starting a run", () => {
 
   it("starts one in the background, refuses a second, and reads its end", async () => {
     writeFileSync(progress, "")
-    process.env.FAKE_SLEEP = "2"
+    const letItFinish = path.join(path.dirname(progress), "let-it-finish")
+    rmSync(letItFinish, { force: true })
     delete process.env.FAKE_TAILOR_EXIT
     const [first, second] = await Promise.all([tailor.startTailor(jobId()), tailor.startTailor(jobId())])
     expect(first).toMatchObject({ ok: true, state: { running: true, jobId: jobId() } })
     expect(second).toMatchObject({ ok: false, busy: true })
     await vi.waitFor(() => expect(tailor.readTailorState()).toMatchObject({ running: true, step: 3, rewrite: 1 }), { timeout: 3000 })
     expect(await tailor.startTailor(jobId())).toMatchObject({ ok: false, busy: true })
+    writeFileSync(letItFinish, "")
     await vi.waitFor(() => expect(tailor.readTailorState()).toMatchObject({ running: false, last: { exitCode: 0 } }), { timeout: 6000 })
     expect(readFileSync(tailor.tailorLog(), "utf8")).toContain("tailoring for Engineer at Acme")
   }, 15_000)
