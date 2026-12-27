@@ -53,7 +53,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 DB_WAIT_MS = 120_000
-"""How long the run waits for the database when a collect run is writing (default is 5 s): a
+"""How long the run waits for the database when another program is writing (default is 5 s): a
 tailor run may go alongside Refresh, and losing 2 minutes of work at the last write would be worse."""
 
 
@@ -196,6 +196,9 @@ def _run(args, resume_dir: Path, db_path: Path, prog: progress.Progress) -> tupl
         _say(f"tailor: error: {exc}")
         if isinstance(exc, ClaudeUnavailable) and exc.is_limit:
             _pause(lambda: pause.begin(conn, str(exc), datetime.now(UTC)))
+        return 1, None, {"kind": "error", "message": str(exc)}
+    except db.SchemaMismatch as exc:
+        _say(f"tailor: error: {exc}")
         return 1, None, {"kind": "error", "message": str(exc)}
     _pause(lambda: pause.lift(conn, datetime.now(UTC)))
     print(report(result))

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import run_feed as cli
-from job_tracker import db, filters, resume, score
+from job_tracker import db, filters, resume, score, update_db
 from job_tracker.models import NormalizedJob
 
 from .conftest import FIXTURES, FakeEmbedder, job_state, loosen_one_job
@@ -595,6 +595,7 @@ def test_v3_database_migrates_to_latest_keeping_rows(tmp_path):
         """
     )
     raw.close()
+    update_db.update(path)
     c = db.connect(path)
     assert c.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     assert c.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1

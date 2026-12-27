@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from job_tracker import db, score
+from job_tracker import db, score, update_db
 from job_tracker.filters import evaluate, in_us
 from job_tracker.targeting import Targeting, parse_filters
 
@@ -313,6 +313,7 @@ def test_upgrading_to_v7_leaves_a_re_score_due(tmp_path):
     raw.execute("INSERT INTO app_settings (key, value, updated_at) VALUES ('filters_applied', '\"\"', 'x')")
     raw.commit()
     raw.close()
+    update_db.update(path)
     c = db.connect(path)
     applied = c.execute("SELECT value FROM app_settings WHERE key = 'filters_applied'").fetchone()[0]
     assert json.loads(applied) != ""  # differs from the saved filters (none): a re-score is due

@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from job_tracker import db
+from job_tracker import db, update_db
 from job_tracker.models import NormalizedJob
 
 
@@ -224,7 +224,7 @@ def test_failed_migration_leaves_version_unchanged(tmp_path, monkeypatch):
     db.connect(path).close()
     monkeypatch.setattr(db, "MIGRATIONS", (*db.MIGRATIONS, db.Migration("CREATE TABLE extra (id INTEGER); SELECT * FROM nope;")))
     with pytest.raises(sqlite3.OperationalError):
-        db.connect(path)
+        update_db.update(path)
     raw = sqlite3.connect(path)
     assert raw.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) - 1
     assert raw.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'extra'").fetchone()[0] == 0
@@ -259,6 +259,7 @@ def _v2_db(path):
 def test_v3_keeps_every_job_and_its_history(tmp_path):
     path = tmp_path / "v2.db"
     _v2_db(path)
+    update_db.update(path)
     conn = db.connect(path)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     rows = {r["id"]: r for r in conn.execute("SELECT * FROM jobs")}
@@ -280,6 +281,7 @@ def test_v3_keeps_every_job_and_its_history(tmp_path):
 def test_v3_reopens_indeed_closures_and_labels_board_ones(tmp_path):
     path = tmp_path / "v2.db"
     _v2_db(path)
+    update_db.update(path)
     conn = db.connect(path)
     board, indeed = (conn.execute("SELECT * FROM jobs WHERE id = ?", (i,)).fetchone() for i in (1, 2))
     assert (board["listing_closed_at"], board["closed_reason"]) == ("c", "missed_runs")
@@ -307,8 +309,8 @@ def test_a_broken_reference_stops_the_rebuild(tmp_path):
     raw.execute("INSERT INTO status_history (job_id, status, changed_at) VALUES (999, 'new', 't')")  # orphan
     raw.commit()
     raw.close()
-    with pytest.raises(sqlite3.IntegrityError, match="broken references"):
-        db.connect(path)
+    with pytest.raises(update_db.UpdateError, match="broken references"):
+        update_db.update(path)
     raw = sqlite3.connect(path)
     assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
     assert raw.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 3
@@ -363,6 +365,7 @@ def test_v1_wal_database_goes_straight_to_v3(tmp_path):
         """
     )
     raw.close()
+    update_db.update(path)
     conn = db.connect(path)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"

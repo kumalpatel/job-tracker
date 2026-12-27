@@ -25,7 +25,7 @@ from . import drafts
 
 LOCK_NAME = "outreach.lock"
 BUSY_TIMEOUT_MS = 120_000
-"""Wait up to 2 minutes for a collect run's long write, so the last step doesn't lose the work."""
+"""Wait up to 2 minutes for another program's write, so the last step doesn't lose the work."""
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -93,7 +93,11 @@ def run(job_arg: str, db_path: Path, resume_dir: Path, runner: Runner) -> int:
         handle.close()
         return 5
     try:
-        conn = db.connect(db_path)
+        try:
+            conn = db.connect(db_path)
+        except db.SchemaMismatch as exc:
+            print(f"outreach: {exc}", file=sys.stderr)
+            return 1
         conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         job_id = int(job_arg)
         if not conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone():

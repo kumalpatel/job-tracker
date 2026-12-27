@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from job_tracker import db
+from job_tracker import db, update_db
 from tailor import build, checks, keywords, library, output, pipeline, schemas
 from tailor.claude import TailorError, ask, claude_runner, schema_errors
 from tailor.jobinput import Job
@@ -713,6 +713,7 @@ def test_v8_adds_applications_without_touching_jobs(tmp_path):
     )
     raw.commit()
     raw.close()
+    update_db.update(path)
     conn = db.connect(path)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     assert conn.execute("SELECT title FROM jobs WHERE id = 5").fetchone()[0] == "SWE"

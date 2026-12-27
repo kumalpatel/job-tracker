@@ -8,7 +8,7 @@ import sqlite3
 import httpx
 import pytest
 
-from job_tracker import db, targeting
+from job_tracker import db, targeting, update_db
 from job_tracker.collectors import collect as collect_any
 from job_tracker.collectors import workday
 from job_tracker.collectors._common import BoardStopped
@@ -733,6 +733,7 @@ def test_v14_keeps_every_row_and_status(tmp_path):
         raw.execute("INSERT INTO companies (name, ats, slug, added_via, created_at) VALUES ('I', 'workday', 'i', 'seed', 't')")
     raw.close()
 
+    update_db.update(path)
     conn = db.connect(path)
     for table, rows in old.items():
         now = [dict(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY 1")]

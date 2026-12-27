@@ -22,7 +22,7 @@ from . import check, gmail, notify, schedule
 from .lock import EmailBusy, hold
 
 DB_WAIT_MS = 120_000
-"""A collect run holds its write for the whole sorting step; wait for it rather than fail."""
+"""A run writes in short bursts all through; wait for a turn rather than fail."""
 CLAUDE_TIMEOUT = 300.0
 BUSY = 5
 
@@ -50,7 +50,11 @@ def main(argv: list[str] | None = None) -> int:
         _say("inbox: error: --trigger goes with --check")
         return 2
     if args.connect:
-        return _connect(db_path, data_dir)
+        try:
+            return _connect(db_path, data_dir)
+        except db.SchemaMismatch as exc:
+            _say(f"inbox: error: signed in, but {exc}")
+            return 1
     if args.schedule:
         return _schedule(args.schedule, db_path)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
@@ -61,6 +65,9 @@ def main(argv: list[str] | None = None) -> int:
     except EmailBusy as exc:
         _say(f"inbox: {exc}")
         return BUSY
+    except db.SchemaMismatch as exc:  # never upgraded here: only job_tracker.update_db does that
+        _say(f"inbox: error: {exc}")
+        return 1
 
 
 def _connect(db_path: Path, data_dir: Path) -> int:
@@ -101,9 +108,8 @@ def _check(db_path: Path, data_dir: Path, trigger: str) -> int:
     if not db_path.is_file():
         _say(f"inbox: error: no database at {db_path} (check --db)")
         return 1
-    conn = db.connect(db_path)
+    conn = db.connect(db_path, wait_ms=DB_WAIT_MS)
     try:
-        conn.execute(f"PRAGMA busy_timeout = {DB_WAIT_MS}")
         r = check.run(
             conn,
             trigger,

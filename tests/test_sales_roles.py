@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from job_tracker import db
+from job_tracker import db, update_db
 from job_tracker.filters import SALES_REASON, evaluate, is_sales_role
 from job_tracker.targeting import Targeting
 
@@ -145,6 +145,7 @@ def test_upgrading_hides_stored_new_ones_and_keeps_the_ones_you_acted_on(tmp_pat
     raw.commit()
     raw.close()
 
+    update_db.update(path)
     conn = db.connect(path)
     applied = "SELECT value FROM app_settings WHERE key = 'filters_applied'"
     assert json.loads(conn.execute(applied).fetchone()[0]) != ""  # a re-score is due

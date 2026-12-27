@@ -27,14 +27,14 @@ export function db(): DatabaseSync {
   // Opening a missing file would silently create an empty database.
   // The database lives outside the app and is never bundled.
   if (!existsSync(/*turbopackIgnore: true*/ file)) throw new Error(`No database at ${file}. Run \`uv run run_feed.py\` from the project folder first.`)
-  // Waits briefly for the Python run's write lock. node:sqlite is synchronous, so a long wait would
+  // Waits briefly for another program's write lock. node:sqlite is synchronous, so a long wait would
   // hold up every request; past this the write fails and the toast says the database is busy.
   const conn = new DatabaseSync(file, { timeout: 1000, enableForeignKeyConstraints: true })
   const { user_version: version } = conn.prepare("PRAGMA user_version").get() as { user_version: number }
   if (version < SCHEMA_VERSION) {
     conn.close()
     throw new Error(
-      `The database is schema v${version}; the app needs v${SCHEMA_VERSION}. Run \`uv run python -c "from job_tracker import db; db.connect()"\` from the project folder to update it.`,
+      `The database is schema v${version}; the app needs v${SCHEMA_VERSION}. Run \`uv run python -m job_tracker.update_db\` from the project folder to update it.`,
     )
   }
   holder.__jobTrackerDb = { file, db: conn }

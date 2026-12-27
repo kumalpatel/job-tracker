@@ -9,7 +9,9 @@ After collection, `process_run` recomputes dedupe links, filter results and stal
 stored job, and stores per-source stage counts. None of that deletes or hides data for good:
 `duplicate_of`, `repost_of`, `excluded_reason` and `listing_closed_at` are just columns, and the
 next run recomputes them.
-Schema version lives in `PRAGMA user_version`; add a new entry to MIGRATIONS for each change.
+Schema version lives in `PRAGMA user_version`; add a new entry to MIGRATIONS for each change. Opening
+a database never upgrades it: only `python -m job_tracker.update_db` does (with a backup and a
+comparison), so new code can't change the real one just because the hourly email check opened it.
 """
 
 from __future__ import annotations
@@ -17,7 +19,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -692,22 +695,25 @@ class Migration:
     script: str
     foreign_keys_off: bool = False
     """For a table rebuild: DROP TABLE would otherwise cascade (ON DELETE CASCADE) into other tables."""
+    changes: frozenset[str] = frozenset()
+    """Tables whose existing rows this migration means to change. update_db compares the rows of every
+    other table before and after, and stops if any differ; these only may not lose rows."""
 
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V1),
     Migration(_SCHEMA_V2),
-    Migration(_SCHEMA_V3, foreign_keys_off=True),
+    Migration(_SCHEMA_V3, foreign_keys_off=True, changes=frozenset({"jobs"})),
     Migration(_SCHEMA_V4),
     Migration(_SCHEMA_V5),
     Migration(_SCHEMA_V6),
-    Migration(_SCHEMA_V7),
+    Migration(_SCHEMA_V7, changes=frozenset({"app_settings"})),
     Migration(_SCHEMA_V8),
     Migration(_SCHEMA_V9),
     Migration(_SCHEMA_V10),
     Migration(_SCHEMA_V11),
     Migration(_SCHEMA_V12, foreign_keys_off=True),
-    Migration(_SCHEMA_V13),
+    Migration(_SCHEMA_V13, changes=frozenset({"app_settings"})),
     Migration(_SCHEMA_V14, foreign_keys_off=True),
 )
 
@@ -716,45 +722,96 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def connect(path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    """Open (creating if needed) and migrate the database."""
+class SchemaMismatch(RuntimeError):
+    """This code can't use the database as it is. Nothing was changed."""
+
+
+class SchemaOutdated(SchemaMismatch):
+    """The database is older than this code."""
+
+    def __init__(self, version: int):
+        super().__init__(
+            f"the database is schema v{version} and this code needs v{len(MIGRATIONS)}; nothing was changed. "
+            "Update it with: uv run python -m job_tracker.update_db"
+        )
+
+
+DEFAULT_WAIT_MS = 5000
+RUN_WAIT_MS = 120_000
+"""How long a run waits for its turn to write. The dashboard, the email check and tailoring write
+too, and giving up would lose a board's jobs for the day."""
+
+
+def connect(path: str | Path = DEFAULT_DB_PATH, *, wait_ms: int = DEFAULT_WAIT_MS) -> sqlite3.Connection:
+    """Open the database, building it if it's new. One from an older version is refused, never upgraded
+    (SchemaOutdated); one from a newer version is refused too."""
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    if str(path) != ":memory:":
-        conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA busy_timeout = 5000")
-    migrate(conn)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {wait_ms}")
+        conn.execute("PRAGMA foreign_keys = ON")
+        check_version(conn)
+        if str(path) != ":memory:":
+            conn.execute("PRAGMA journal_mode = WAL")
+        migrate(conn)  # builds a new one; for a current one, only keeps the labels in step
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
+def check_version(conn: sqlite3.Connection) -> None:
+    """Refuse a database this code can't use as it is. A new, empty one is fine."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > len(MIGRATIONS):
+        raise SchemaMismatch(f"database schema v{version} is newer than this code (v{len(MIGRATIONS)})")
+    if version < len(MIGRATIONS) and not (version == 0 and _is_empty(conn)):
+        raise SchemaOutdated(version)
+
+
+def _is_empty(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None
+
+
 def migrate(conn: sqlite3.Connection) -> None:
+    """Bring a database to this code's version, one migration at a time. connect() calls it for a new
+    one only; an existing one is updated by update_db, which also backs up and compares."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version > len(MIGRATIONS):
         raise RuntimeError(f"database schema v{version} is newer than this code (v{len(MIGRATIONS)})")
     for target, migration in enumerate(MIGRATIONS[version:], start=version + 1):
         _apply(conn, migration, target)
+    sync_labels(conn)
+
+
+def sync_labels(conn: sqlite3.Connection) -> None:
+    """Keep the names and order of statuses and role families in step with the code. Writes only when
+    they differ, so opening the database doesn't need the write lock."""
+    families = [(code, label, i) for i, (code, label) in enumerate(ROLE_FAMILIES, start=1)]
+    stored_statuses = {tuple(r) for r in conn.execute("SELECT code, label, sort_order FROM statuses")}
+    stored_families = {tuple(r) for r in conn.execute("SELECT code, label, sort_order FROM role_families")}
+    if stored_statuses >= set(STATUSES) and stored_families >= set(families):
+        return
     with conn:
         conn.executemany(
             "INSERT INTO statuses (code, label, sort_order) VALUES (?, ?, ?) "
             "ON CONFLICT(code) DO UPDATE SET label = excluded.label, sort_order = excluded.sort_order",
             STATUSES,
         )
-        if _has_table(conn, "role_families"):
-            # Labels and order follow models.ROLE_FAMILIES; a family is never removed (jobs may use it).
-            # Park every row out of the way first (sort_order is UNIQUE), then number the current
-            # families 1..n; a family no longer listed goes after them, in a fixed place.
-            conn.execute("UPDATE role_families SET sort_order = -1000000 - rowid")
-            conn.executemany(
-                "INSERT INTO role_families (code, label, sort_order) VALUES (?, ?, ?) "
-                "ON CONFLICT(code) DO UPDATE SET label = excluded.label, sort_order = excluded.sort_order",
-                [(code, label, i) for i, (code, label) in enumerate(ROLE_FAMILIES, start=1)],
-            )
-            conn.execute(
-                "UPDATE role_families SET sort_order = ? + rowid WHERE sort_order < 0", (len(ROLE_FAMILIES) + 1000,)
-            )
+        # Labels and order follow models.ROLE_FAMILIES; a family is never removed (jobs may use it).
+        # Park every row out of the way first (sort_order is UNIQUE), then number the current
+        # families 1..n; a family no longer listed goes after them, in a fixed place.
+        conn.execute("UPDATE role_families SET sort_order = -1000000 - rowid")
+        conn.executemany(
+            "INSERT INTO role_families (code, label, sort_order) VALUES (?, ?, ?) "
+            "ON CONFLICT(code) DO UPDATE SET label = excluded.label, sort_order = excluded.sort_order",
+            families,
+        )
+        conn.execute(
+            "UPDATE role_families SET sort_order = ? + rowid WHERE sort_order < 0", (len(ROLE_FAMILIES) + 1000,)
+        )
 
 
 def _row_counts(conn: sqlite3.Connection) -> dict[str, int]:
@@ -1005,9 +1062,10 @@ def record_board_result(
     didn't show aren't counted as missed. `blocked`: the site refused us (_count_block)."""
     ok = error is None
     new = 0
+    storing = _title_only(jobs) if jobs and (ok or keep_jobs_on_error) else []
     with conn:
-        if (ok or keep_jobs_on_error) and jobs:
-            _, new = _upsert_jobs(conn, jobs, run_id=run_id, company_id=company_id, now=started_at)
+        if storing:
+            _, new = _upsert_jobs(conn, storing, run_id=run_id, company_id=company_id, now=started_at)
         _log_run_source(
             conn,
             run_id,
@@ -1092,8 +1150,21 @@ def upsert_jobs(
     A known job keeps its status and history; only its posting fields and last-seen stamps change.
     Returns (seen, new). All writes for one call happen in one transaction.
     """
+    storing = _title_only(jobs)
     with conn:
-        return _upsert_jobs(conn, jobs, run_id=run_id, company_id=company_id, now=now or utc_now())
+        return _upsert_jobs(conn, storing, run_id=run_id, company_id=company_id, now=now or utc_now())
+
+
+def _title_only(jobs: Iterable[NormalizedJob]) -> list[NormalizedJob]:
+    """The jobs as they're stored: one whose title fits no role family goes without its description
+    (most of the text a run brings in, and nothing reads it). Its board gives the text again on every
+    read, so if a later rule wants the title, the next read of that board fills it in (_upsert_jobs).
+    Indeed's jobs keep theirs: its search covers a few days, so a posting may never come back.
+    A description already stored is never removed."""
+    return [
+        replace(j, description="") if j.description and j.source != "indeed" and filters.role_family(j.title) is None else j
+        for j in jobs
+    ]
 
 
 def _upsert_jobs(
@@ -1125,6 +1196,8 @@ def _upsert_jobs(
             if job.listing_only:
                 # Only the list entry was read this time: don't blank what its own page said before.
                 keep += ("locations", "remote", "employment_type", "posted_at", "description")
+            if not job.description.strip():
+                keep += ("description",)  # a stored description is never blanked
             sets = ", ".join(f"{k} = ?" for k in fields if k not in keep)
             values = [v for k, v in fields.items() if k not in keep]
             conn.execute(
@@ -1184,71 +1257,214 @@ class StageCounts:
 def process_run(
     conn: sqlite3.Connection, run_id: int, *, now: str | None = None, staleness: bool = True
 ) -> list[StageCounts]:
-    """Everything after collection, in one transaction: board staleness, filters, dedupe links
-    (filters first, so dedupe can prefer a copy that passes), Indeed closures (they need the links),
-    then the per-source counts for this run. If an Indeed job's state changed, links are worked out
-    once more, since dedupe prefers open listings.
+    """Everything after collection: board staleness, filters, dedupe links (filters first, so dedupe
+    can prefer a copy that passes), Indeed closures (they need the links), then the per-source counts
+    for this run. If an Indeed job's state changed, links are worked out once more, since dedupe
+    prefers open listings. All of it is worked out first and saved in one short write (_sort_jobs).
     An interrupted run passes `staleness=False`: what it stored still gets filtered and linked, but
     nothing counts as missed from a half-finished run. Returns the counts."""
-    now = now or utc_now()
+    _sort_jobs(conn, now=now or utc_now(), run_id=run_id, staleness=staleness)
+    counts = _stage_counts(conn, run_id)
     with conn:
-        if staleness:
-            update_staleness(conn, run_id, now=now)
-        apply_filters(conn)
-        links = apply_dedupe(conn)
-        if close_indeed(conn, links, now=now):
-            apply_dedupe(conn)
-        return _store_stage_counts(conn, run_id)
+        _store_stage_counts(conn, run_id, counts)
+    return counts
 
 
 def reapply_rules(conn: sqlite3.Connection) -> None:
     """The filters and dedupe links again for every stored job, so a changed rule takes effect
     without collecting (`run_feed.py --score-only`). Staleness and Indeed closures belong to a run and
-    aren't touched. Nothing is deleted.
+    aren't touched. Nothing is deleted. Saved in one short write, like process_run."""
+    _sort_jobs(conn, now=utc_now())
 
-    Everything is worked out first, reading only, and then written in one short transaction (all or
-    nothing), so the dashboard's saves aren't blocked for the ~10s the reading takes. A status changed
-    in the dashboard meanwhile can leave a repost link a run behind; the next run fixes it. Don't call
-    it inside another `with conn:`: sqlite3 transactions don't nest."""
-    changes, used = _filter_changes(conn)
-    results = {job_id: (reason, move) for _, reason, _, move, job_id in changes}
-    records = [
-        replace(r, passes_filters=results[r.id][0] is None, needs_move=results[r.id][1] is not None) if r.id in results else r
-        for r in _records(conn)
-    ]
-    links = dedupe.link_records(records)
-    link_changes = _link_changes(conn, links)
+
+_SORTED_COLUMNS = (
+    "role_family", "excluded_reason", "flags", "move_for", "missed_runs", "listing_closed_at", "closed_reason",
+    "duplicate_of", "repost_of",
+)  # fmt: skip
+"""What sorting decides about a job. The run is the only one that writes these; your status, its
+history and your settings are never written here."""
+
+SORT_TRIES = 5
+"""How often sorting tries to save before, because you keep changing something, it works the last change
+out while holding the write lock. So it always ends."""
+
+
+@contextmanager
+def _transaction(conn: sqlite3.Connection, kind: str) -> Iterator[None]:
+    """BEGIN DEFERRED for reads that must agree with each other, IMMEDIATE to hold the write lock."""
     with conn:
-        _write_filters(conn, changes, used)
-        conn.executemany("UPDATE jobs SET duplicate_of = ?, repost_of = ? WHERE id = ?", link_changes)
+        # Inside the block: a SIGTERM that came while this waited is raised as it returns, and the
+        # transaction it just opened must still be ended.
+        conn.execute(f"BEGIN {kind}")
+        yield
 
 
-def update_staleness(conn: sqlite3.Connection, run_id: int, *, now: str) -> int:
+def _sort_jobs(conn: sqlite3.Connection, *, now: str, run_id: int | None = None, staleness: bool = False) -> None:
+    """Work out every stored job's place (_SORTED_COLUMNS), reading only, then save what changed in one
+    short transaction, all or nothing. With a `run_id`, Indeed closures are included, and staleness if asked.
+
+    The working out takes a while (about half a minute for 48,000 jobs), and the dashboard and the email
+    check write meanwhile. Their change wins: before saving, with the write lock held, what you've
+    acted on and the filters in Settings are read again. If either moved, nothing is saved, and what the
+    change touches is worked out again first. Don't call it inside another transaction."""
+    with _transaction(conn, "DEFERRED"):
+        yours = _your_changes(conn)
+        sorting = _Sorting(conn, now=now, run_id=run_id, staleness=staleness)
+    sorting.work_out(yours)
+    for _ in range(SORT_TRIES):
+        with _transaction(conn, "IMMEDIATE"):
+            latest = _your_changes(conn)
+            if latest == yours:
+                sorting.write()
+                return
+        log.info("something was changed while sorting; working that part out again")
+        sorting.work_out(yours := latest)
+    with _transaction(conn, "IMMEDIATE"):
+        sorting.work_out(_your_changes(conn))
+        sorting.write()
+
+
+@dataclass(frozen=True)
+class _YourChanges:
+    """What sorting reads that something other than the run can change while it works."""
+
+    acted: tuple[tuple, ...]
+    """(job id, status, since when, first acted on) for every job that isn't New."""
+    filters: str | None
+    """The stored `filters` text."""
+
+
+def _your_changes(conn: sqlite3.Connection) -> _YourChanges:
+    # Named statuses, not "!= 'new'": that uses the index on status, so it takes milliseconds.
+    acted = [code for code, _, _ in STATUSES if code != "new"]
+    rows = conn.execute(
+        "SELECT j.id, j.status, j.status_changed_at, "
+        "(SELECT MIN(h.changed_at) FROM status_history h WHERE h.job_id = j.id AND h.status != 'new') "
+        f"FROM jobs j WHERE j.status IN ({', '.join('?' for _ in acted)}) ORDER BY j.id",
+        acted,
+    )
+    return _YourChanges(tuple(tuple(r) for r in rows), targeting.raw(conn, targeting.FILTERS_KEY))
+
+
+@dataclass
+class _Sorted:
+    """One job's _SORTED_COLUMNS, plus what staleness and Indeed closures need to work them out."""
+
+    source: str
+    posted_at: str | None
+    first_seen_at: str
+    missable: bool
+    """Its board was read to the end this run, and it wasn't there."""
+    role_family: str | None
+    excluded_reason: str | None
+    flags: str
+    move_for: str | None
+    missed_runs: int
+    listing_closed_at: str | None
+    closed_reason: str | None
+    duplicate_of: int | None
+    repost_of: int | None
+
+    def values(self) -> tuple:
+        return tuple(getattr(self, c) for c in _SORTED_COLUMNS)
+
+
+def _sorted_now(conn: sqlite3.Connection, run_id: int | None = None) -> dict[int, _Sorted]:
+    """What's stored now, by job id."""
+    rows = conn.execute(
+        f"SELECT id, source, posted_at, first_seen_at, {', '.join(_SORTED_COLUMNS)}, "
+        "(:run IS NOT NULL AND source != 'indeed' AND last_seen_run_id IS NOT :run AND company_id IN "
+        "(SELECT company_id FROM run_sources WHERE run_id = :run AND ok = 1 AND complete = 1)) AS missable FROM jobs",
+        {"run": run_id},
+    )
+    return {
+        r["id"]: _Sorted(r["source"], r["posted_at"], r["first_seen_at"], bool(r["missable"]), *(r[c] for c in _SORTED_COLUMNS))
+        for r in rows
+    }
+
+
+class _Sorting:
+    """Every job's new place. Only the run changes what this reads, except for _YourChanges, so the
+    jobs are read once and work_out can be called again with a newer _YourChanges."""
+
+    def __init__(self, conn: sqlite3.Connection, *, now: str, run_id: int | None, staleness: bool) -> None:
+        self._conn, self._now, self._run_id = conn, now, run_id
+        self._before = _sorted_now(conn, run_id)
+        self._unlinked = {job_id: replace(j) for job_id, j in self._before.items()}
+        """Each job's place before links and Indeed closures, which are worked out from it."""
+        if staleness:
+            _count_misses(self._unlinked, now=now)
+        self._records = {r.id: r for r in _records(conn)}
+        self._linker = dedupe.Linker(self._records.values())
+        self._after: dict[int, _Sorted] = {}
+        self._yours: _YourChanges | None = None
+
+    def work_out(self, yours: _YourChanges) -> None:
+        """Everything the first time or when the filters changed; else only the jobs you acted on since,
+        with the others at their companies (their links can move). Writes nothing."""
+        last, self._yours = self._yours, yours
+        acted = {job_id: rest for job_id, *rest in yours.acted}
+        moved: set[int] | None = None
+        if last is None or last.filters != yours.filters:
+            for job_id, result in _evaluate(_filter_inputs(self._conn), yours.filters).items():
+                j = self._unlinked[job_id]
+                j.role_family, j.excluded_reason, j.flags, j.move_for = result
+        else:
+            moved = {row[0] for row in set(last.acted) ^ set(yours.acted)}
+        for job_id in self._records if moved is None else moved:
+            r = self._records[job_id]
+            r.status, r.status_changed_at, r.acted_at = acted.get(job_id, ("new", r.status_changed_at, None))
+        self._link(moved)
+
+    def _link(self, moved: set[int] | None) -> None:
+        ids = self._unlinked.keys() if moved is None else self._linker.with_neighbours(moved)
+        jobs = {job_id: replace(self._unlinked[job_id]) for job_id in ids}
+        self._show_linker(jobs)
+        self._linker.link(moved)
+        if self._run_id is not None and (closed := _close_indeed(jobs, self._linker.links, now=self._now)):
+            self._show_linker({job_id: jobs[job_id] for job_id in closed})
+            self._linker.link(closed)
+        links = self._linker.links
+        for job_id, j in jobs.items():
+            j.duplicate_of, j.repost_of = links.duplicate_of.get(job_id), links.repost_of.get(job_id)
+        self._after.update(jobs)
+
+    def _show_linker(self, jobs: dict[int, _Sorted]) -> None:
+        for job_id, j in jobs.items():
+            r = self._records[job_id]
+            r.listing_open, r.listing_closed_at = j.listing_closed_at is None, j.listing_closed_at
+            r.passes_filters, r.needs_move = j.excluded_reason is None, j.move_for is not None
+
+    def write(self) -> None:
+        """Save the jobs whose place changed. The caller holds the write lock."""
+        assert self._yours is not None
+        changed = [(*new.values(), job_id) for job_id, new in self._after.items() if new.values() != self._before[job_id].values()]
+        self._conn.executemany(f"UPDATE jobs SET {', '.join(f'{c} = ?' for c in _SORTED_COLUMNS)} WHERE id = ?", changed)
+        # Which filters the stored results follow: the dashboard re-scores while this differs from
+        # `filters` (a change it saved whose re-score never ran, e.g. the tab closed while it waited).
+        self._conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (targeting.APPLIED_KEY, json.dumps(self._yours.filters or ""), utc_now()),
+        )
+
+
+def _count_misses(jobs: dict[int, _Sorted], *, now: str) -> None:
     """Board jobs only. Count a miss for every open board job that wasn't seen this run although
     its company's board was checked in full (an ok, complete run_sources row); close it at
     MISSED_RUNS_TO_CLOSE. A board that errored, was read only in part (a cap, a page that came
     back short), or wasn't checked (inactive, paused, its source off, --sources), costs its jobs nothing.
-    Jobs seen again are reset by the upsert. Returns how many jobs were closed now."""
-    conn.execute(
-        """
-        UPDATE jobs SET missed_runs = missed_runs + 1
-        WHERE listing_closed_at IS NULL
-          AND source != 'indeed'
-          AND (last_seen_run_id IS NULL OR last_seen_run_id != :run)
-          AND company_id IN (
-            SELECT company_id FROM run_sources WHERE run_id = :run AND ok = 1 AND complete = 1)
-        """,
-        {"run": run_id},
-    )
-    cur = conn.execute(
-        "UPDATE jobs SET listing_closed_at = ?, closed_reason = 'missed_runs' "
-        "WHERE listing_closed_at IS NULL AND source != 'indeed' AND missed_runs >= ?",
-        (now, MISSED_RUNS_TO_CLOSE),
-    )
-    return cur.rowcount
+    Jobs seen again are reset by the upsert."""
+    for j in jobs.values():
+        if j.source == "indeed" or j.listing_closed_at is not None:
+            continue
+        if j.missable:
+            j.missed_runs += 1
+        if j.missed_runs >= MISSED_RUNS_TO_CLOSE:
+            j.listing_closed_at, j.closed_reason = now, "missed_runs"
 
 
-def close_indeed(conn: sqlite3.Connection, links: dedupe.Links, *, now: str) -> int:
+def _close_indeed(jobs: dict[int, _Sorted], links: dedupe.Links, *, now: str) -> list[int]:
     """Work out every Indeed job's listing state from scratch. Closed when:
     - too_old:    posted (else first seen) INDEED_MAX_AGE ago or longer; or
     - ats_closed: it is linked (dedupe cluster) to ATS copies, all of them are closed, and one closed
@@ -1257,32 +1473,30 @@ def close_indeed(conn: sqlite3.Connection, links: dedupe.Links, *, now: str) -> 
     "Linked" means the same dedupe cluster (duplicates and reposts of one canonical record), so in a
     rare cluster with several ATS reposts, any of them counts. An ats_closed job reopens if an ATS
     copy in its cluster is open again. If dedupe stops linking
-    it (e.g. a repost window ran out), it stays closed rather than turning up as new. Returns how
-    many Indeed jobs changed."""
+    it (e.g. a repost window ran out), it stays closed rather than turning up as new. `jobs` may be
+    some of them, as long as linked ones come together. Returns the ids of the Indeed jobs that changed."""
     now_dt = dedupe.parse_timestamp(now) or datetime.now(UTC)
     cutoff = now_dt - INDEED_MAX_AGE
-    rows = {
-        r["id"]: r
-        for r in conn.execute("SELECT id, source, posted_at, first_seen_at, listing_closed_at, closed_reason FROM jobs")
+    canon_of = {
+        job_id: canon for job_id in jobs if (canon := links.duplicate_of.get(job_id) or links.repost_of.get(job_id)) is not None
     }
-    canon_of = {**links.duplicate_of, **links.repost_of}
     clusters: dict[int, list[int]] = {}
     for member, canon in canon_of.items():
         clusters.setdefault(canon, [canon]).append(member)
 
-    changes: list[tuple[str | None, str | None, int]] = []
-    for job_id, r in rows.items():
-        if r["source"] != "indeed":
+    changed: list[int] = []
+    for job_id, j in jobs.items():
+        if j.source != "indeed":
             continue
         canon = canon_of.get(job_id, job_id)
-        ats_copies = [rows[i] for i in clusters.get(canon, ()) if i != job_id and rows[i]["source"] != "indeed"]
-        open_copy = any(c["listing_closed_at"] is None for c in ats_copies)
-        first_seen = dedupe.parse_timestamp(r["first_seen_at"])
+        ats_copies = [jobs[i] for i in clusters.get(canon, ()) if i != job_id and jobs[i].source != "indeed"]
+        open_copy = any(c.listing_closed_at is None for c in ats_copies)
+        first_seen = dedupe.parse_timestamp(j.first_seen_at)
         closed_since_seen = any(
-            (closed := dedupe.parse_timestamp(c["listing_closed_at"])) is not None and first_seen is not None and closed >= first_seen
+            (closed := dedupe.parse_timestamp(c.listing_closed_at)) is not None and first_seen is not None and closed >= first_seen
             for c in ats_copies
         )
-        posted = dedupe.parse_timestamp(r["posted_at"])
+        posted = dedupe.parse_timestamp(j.posted_at)
         # A posted date can't be later than when we first saw the job (a bad or future date would
         # otherwise keep it open for good).
         born = min(posted, first_seen) if posted and first_seen else posted or first_seen
@@ -1293,16 +1507,17 @@ def close_indeed(conn: sqlite3.Connection, links: dedupe.Links, *, now: str) -> 
             closes_at = (born + INDEED_MAX_AGE).isoformat(timespec="seconds")
         elif ats_copies and not open_copy and closed_since_seen:
             reason = "ats_closed"
-        elif r["closed_reason"] == "ats_closed" and not open_copy:
+        elif j.closed_reason == "ats_closed" and not open_copy:
             reason = "ats_closed"  # sticky: no open copy to say otherwise
         else:
             reason = None
-        if reason is None and r["listing_closed_at"] is not None:
-            changes.append((None, None, job_id))
-        elif reason is not None and (r["listing_closed_at"] is None or r["closed_reason"] != reason):
-            changes.append((r["listing_closed_at"] or closes_at or now, reason, job_id))
-    conn.executemany("UPDATE jobs SET listing_closed_at = ?, closed_reason = ? WHERE id = ?", changes)
-    return len(changes)
+        if reason is None and j.listing_closed_at is not None:
+            j.listing_closed_at = j.closed_reason = None
+            changed.append(job_id)
+        elif reason is not None and (j.listing_closed_at is None or j.closed_reason != reason):
+            j.listing_closed_at, j.closed_reason = j.listing_closed_at or closes_at or now, reason
+            changed.append(job_id)
+    return changed
 
 
 def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
@@ -1344,27 +1559,18 @@ def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
     ]
 
 
-def apply_dedupe(conn: sqlite3.Connection) -> dedupe.Links:
-    """Recompute duplicate_of / repost_of for every job. Writes only rows whose links changed."""
-    links = dedupe.link_records(_records(conn))
-    conn.executemany("UPDATE jobs SET duplicate_of = ?, repost_of = ? WHERE id = ?", _link_changes(conn, links))
-    return links
+FilterOutcome = tuple[str | None, str | None, str, str | None]
+"""(role_family, excluded_reason, flags JSON, move_for)."""
 
 
-FilterChange = tuple[str | None, str | None, str, str | None, int]
-"""(role_family, excluded_reason, flags JSON, move_for, job id) for a job whose filter result changed."""
+def _filter_inputs(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT id, title, employment_type, locations, remote, description FROM jobs").fetchall()
 
 
-def _filter_changes(conn: sqlite3.Connection) -> tuple[list[FilterChange], str]:
-    """Reads only: the filter results that differ from what's stored, with what Settings says to look
-    for (targeting.load: the defaults until it's changed), and the stored `filters` text they used."""
-    used = targeting.raw(conn, targeting.FILTERS_KEY)
+def _evaluate(rows: list[sqlite3.Row], used: str | None) -> dict[int, FilterOutcome]:
+    """The filters for every job, with what Settings says to look for (the defaults until it's changed)."""
     wanted = targeting.parse_filters(targeting.decode(used, targeting.FILTERS_KEY))
-    rows = conn.execute(
-        "SELECT id, title, employment_type, locations, remote, description, role_family, excluded_reason, flags, "
-        "move_for FROM jobs"
-    ).fetchall()
-    changes: list[FilterChange] = []
+    results: dict[int, FilterOutcome] = {}
     for r in rows:
         result = filters.evaluate(
             title=r["title"],
@@ -1374,43 +1580,11 @@ def _filter_changes(conn: sqlite3.Connection) -> tuple[list[FilterChange], str]:
             description=r["description"] or "",
             targeting=wanted,
         )
-        flags = json.dumps(list(result.flags))
-        new = (result.role_family, result.excluded_reason, flags, result.move_for)
-        if (r["role_family"], r["excluded_reason"], r["flags"], r["move_for"]) != new:
-            changes.append((*new, r["id"]))
-    return changes, used or ""
+        results[r["id"]] = (result.role_family, result.excluded_reason, json.dumps(list(result.flags)), result.move_for)
+    return results
 
 
-def _write_filters(conn: sqlite3.Connection, changes: list[FilterChange], used: str) -> None:
-    conn.executemany("UPDATE jobs SET role_family = ?, excluded_reason = ?, flags = ?, move_for = ? WHERE id = ?", changes)
-    # Which filters the stored results follow: the dashboard re-scores while this differs from
-    # `filters` (a change it saved whose re-score never ran, e.g. the tab closed while it waited).
-    conn.execute(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        (targeting.APPLIED_KEY, json.dumps(used), utc_now()),
-    )
-
-
-def apply_filters(conn: sqlite3.Connection) -> None:
-    """Recompute role_family, excluded_reason, flags and move_for for every job, with what Settings says to
-    look for. Writes only changed rows, and records which filters it used (targeting.APPLIED_KEY)."""
-    _write_filters(conn, *_filter_changes(conn))
-
-
-def _link_changes(conn: sqlite3.Connection, links: dedupe.Links) -> list[tuple[int | None, int | None, int]]:
-    current = {
-        r["id"]: (r["duplicate_of"], r["repost_of"])
-        for r in conn.execute("SELECT id, duplicate_of, repost_of FROM jobs")
-    }
-    return [
-        (links.duplicate_of.get(job_id), links.repost_of.get(job_id), job_id)
-        for job_id, now_links in current.items()
-        if now_links != (links.duplicate_of.get(job_id), links.repost_of.get(job_id))
-    ]
-
-
-def _store_stage_counts(conn: sqlite3.Connection, run_id: int) -> list[StageCounts]:
+def _stage_counts(conn: sqlite3.Connection, run_id: int) -> list[StageCounts]:
     """Per source, over the jobs seen this run:
     found         every posting collected,
     after_dedupe  minus duplicates of another record (reposts stay: they are shown, with a label),
@@ -1430,13 +1604,15 @@ def _store_stage_counts(conn: sqlite3.Connection, run_id: int) -> list[StageCoun
         {"run": run_id},
     ).fetchall()
     order = {name: i for i, name in enumerate((*ATS_NAMES, "indeed"))}
-    counts = sorted(
+    return sorted(
         (StageCounts(r["source"], r["found"], r["after_dedupe"] or 0, r["after_filters"] or 0, r["new"] or 0) for r in rows),
         key=lambda c: (order.get(c.source, len(order)), c.source),
     )
+
+
+def _store_stage_counts(conn: sqlite3.Connection, run_id: int, counts: list[StageCounts]) -> None:
     conn.execute("DELETE FROM run_stage_counts WHERE run_id = ?", (run_id,))
     conn.executemany(
         "INSERT INTO run_stage_counts (run_id, source, found, after_dedupe, after_filters, new) VALUES (?, ?, ?, ?, ?, ?)",
         [(run_id, c.source, c.found, c.after_dedupe, c.after_filters, c.new) for c in counts],
     )
-    return counts

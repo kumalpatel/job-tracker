@@ -278,7 +278,7 @@ def _run(
 
     if args.score_only:
         try:
-            conn = db.connect(args.db)
+            conn = db.connect(args.db, wait_ms=db.RUN_WAIT_MS)
         except (OSError, sqlite3.Error, RuntimeError) as exc:
             log.error("can't open the database %s: %s", args.db, exc)
             return 2
@@ -299,7 +299,7 @@ def _run(
     conn = None
     if not args.dry_run:
         try:
-            conn = db.connect(args.db)
+            conn = db.connect(args.db, wait_ms=db.RUN_WAIT_MS)
         except (OSError, sqlite3.Error, RuntimeError) as exc:
             log.error("can't open the database %s: %s", args.db, exc)
             return 2
@@ -532,7 +532,7 @@ def _write_and_rescore(
         return 1
     log.info("resume sync: wrote %s%s", target, f" (old copy in {backup})" if backup else "")
     try:
-        conn = db.connect(args.db)
+        conn = db.connect(args.db, wait_ms=db.RUN_WAIT_MS)
     except (OSError, sqlite3.Error, RuntimeError) as exc:
         log.error("can't open the database %s to re-score: %s; %s was updated, so run --score-only", args.db, exc, target)
         return 1
