@@ -109,9 +109,9 @@ def titles_match(a: str, b: str) -> bool:
         return False
     if wa == wb:
         return True
-    if any(x != y and (x.isdigit() or y.isdigit() or any(c.isdigit() for c in x + y)) for x, y in zip(wa, wb)):
-        return False
     if any(fuzz.ratio(x, y) < WORD_SIMILARITY for x, y in zip(wa, wb)):
+        return False
+    if any(x != y and (x.isdigit() or y.isdigit() or any(c.isdigit() for c in x + y)) for x, y in zip(wa, wb)):
         return False
     return fuzz.token_sort_ratio(a, b) >= TITLE_SIMILARITY
 
@@ -238,6 +238,8 @@ class _Prepared:
     places: frozenset[str]
     ref: tuple[str, str] | None
     """(ats, posting id) this record's apply link names, for Indeed records."""
+    rank: tuple
+    """_rank(rec), worked out once per linking: a big company's jobs are compared with each other a lot."""
 
 
 def _prepare(r: Record) -> _Prepared:
@@ -259,7 +261,7 @@ def _prepare(r: Record) -> _Prepared:
     # Titles sometimes carry their own place ("Software Engineer - Phoenix"); drop those words.
     place_words = {w for k in places if k.startswith("place:") for w in k.removeprefix("place:").partition("|")[0].split()}
     title = " ".join(w for w in title_key(r.title).split() if w not in place_words) or title_key(r.title)
-    return _Prepared(r, frozenset(companies), title, places, ref)
+    return _Prepared(r, frozenset(companies), title, places, ref, _rank(r))
 
 
 def _exact(a: _Prepared, b: _Prepared) -> bool:
@@ -272,7 +274,8 @@ def _exact(a: _Prepared, b: _Prepared) -> bool:
 def _same_job(canon: _Prepared, other: _Prepared) -> bool:
     if _exact(canon, other):
         return True
-    return locations_overlap(canon.places, other.places) and titles_match(canon.title, other.title)
+    # Titles first: they're cheaper to compare, and most pairs already differ there.
+    return titles_match(canon.title, other.title) and locations_overlap(canon.places, other.places)
 
 
 def parse_timestamp(ts: str | None) -> datetime | None:
@@ -308,8 +311,7 @@ def _seen_while_open(canon: Record, other: Record) -> bool:
     return closed_at is not None and bool(times) and min(times) <= closed_at
 
 
-def _rank(p: _Prepared) -> tuple:
-    r = p.rec
+def _rank(r: Record) -> tuple:
     acted_at = _acted_at(r) if r.acted else None
     return (
         0 if r.acted else 1,
@@ -322,16 +324,98 @@ def _rank(p: _Prepared) -> tuple:
     )
 
 
+def _title_group(title: str) -> tuple[int, frozenset[str]]:
+    """Two titles can match (titles_match) only if this is the same for both."""
+    return len(title.split()), _level_words(title)
+
+
+class _Clusters:
+    """The canonical records so far, found by what could make another record the same job: a shared
+    company plus a title of the same shape, or an apply link naming the posting. Comparing a job with
+    every other one at its company takes minutes once a company has thousands."""
+
+    def __init__(self) -> None:
+        self._by_title: dict[tuple, list[_Prepared]] = {}
+        self._by_posting: dict[tuple[str | None, str], list[_Prepared]] = {}
+        self._by_ref: dict[tuple[str, str], list[_Prepared]] = {}
+
+    def add(self, p: _Prepared) -> None:
+        group = _title_group(p.title)
+        for key in p.companies:
+            self._by_title.setdefault((key, group), []).append(p)
+        self._by_posting.setdefault((p.rec.ats, p.rec.external_id), []).append(p)
+        if p.ref:
+            self._by_ref.setdefault(p.ref, []).append(p)
+
+    def candidates(self, p: _Prepared) -> list[_Prepared]:
+        """In rank order, without repeats."""
+        group = _title_group(p.title)
+        linked = [*(self._by_posting.get(p.ref, ()) if p.ref else ()), *self._by_ref.get((p.rec.ats, p.rec.external_id), ())]  # type: ignore[arg-type]
+        found = {c.rec.id: c for key in p.companies for c in self._by_title.get((key, group), ())}
+        found.update((c.rec.id, c) for c in linked if c.companies & p.companies)
+        return sorted(found.values(), key=lambda c: c.rank)
+
+
 def link_records(records: Iterable[Record]) -> Links:
-    prepared = sorted((_prepare(r) for r in records), key=_rank)
-    by_company: dict[str, list[_Prepared]] = {}
-    duplicate_of: dict[int, int] = {}
-    repost_of: dict[int, int] = {}
+    linker = Linker(records)
+    linker.link()
+    return linker.links
+
+
+class Linker:
+    """The links for a set of records, and a quick way to work some out again after a few changed.
+
+    Two records can only be the same job if they share a company, so records fall into groups with no
+    company in common, and a change in one group never moves a link in another."""
+
+    def __init__(self, records: Iterable[Record]) -> None:
+        self.links = Links(duplicate_of={}, repost_of={})
+        self._groups: dict[int, list[_Prepared]] = {}
+        self._group_of: dict[int, int] = {}
+        prepared = [_prepare(r) for r in records]
+        parent: dict[str, str] = {}
+
+        def top(key: str) -> str:
+            while (up := parent.setdefault(key, key)) != key:
+                parent[key] = parent[up]
+                key = up
+            return key
+
+        for p in prepared:
+            first, *rest = p.companies or ("",)
+            for key in rest:
+                parent[top(key)] = top(first)
+        numbers: dict[str, int] = {}
+        for p in prepared:
+            # A record with no known company matches nothing: a group of its own.
+            group = numbers.setdefault(top(next(iter(p.companies))) if p.companies else f"id:{p.rec.id}", len(numbers))
+            self._groups.setdefault(group, []).append(p)
+            self._group_of[p.rec.id] = group
+
+    def with_neighbours(self, ids: Iterable[int]) -> set[int]:
+        """These records and every other one in their groups: all that a change to them can move."""
+        return {p.rec.id for group in {self._group_of[i] for i in ids} for p in self._groups[group]}
+
+    def link(self, ids: Iterable[int] | None = None) -> None:
+        """Work out the links from the records as they are now: all of them, or only the groups of
+        `ids` (the records that changed since)."""
+        groups = self._groups if ids is None else {self._group_of[i] for i in ids}
+        for group in groups:
+            members = self._groups[group]
+            for p in members:
+                p.rank = _rank(p.rec)
+                self.links.duplicate_of.pop(p.rec.id, None)
+                self.links.repost_of.pop(p.rec.id, None)
+            _link_group(sorted(members, key=lambda p: p.rank), self.links)
+
+
+def _link_group(prepared: Iterable[_Prepared], links: Links) -> None:
+    """Link one group's records, given in rank order."""
+    clusters = _Clusters()
     for p in prepared:
-        canon = _find_cluster(p, by_company)
+        canon = _find_cluster(p, clusters)
         if canon is None:
-            for key in p.companies:
-                by_company.setdefault(key, []).append(p)
+            clusters.add(p)
             continue
         c, r = canon.rec, p.rec
         # A repost is a new posting of a job you acted on: same source, or found from another source
@@ -341,22 +425,13 @@ def link_records(records: Iterable[Record]) -> Links:
         # the close, even an exact apply-link match, is shown as a repost with its label (Kumal's
         # confirmed rule, SPEC.md Pipeline).
         if c.acted and (r.acted or r.source == c.source or not _seen_while_open(c, r)):
-            repost_of[r.id] = c.id
+            links.repost_of[r.id] = c.id
         elif not r.acted:  # an acted record is never hidden as a duplicate
-            duplicate_of[r.id] = c.id
-    return Links(duplicate_of=duplicate_of, repost_of=repost_of)
+            links.duplicate_of[r.id] = c.id
 
 
-def _find_cluster(p: _Prepared, by_company: dict[str, list[_Prepared]]) -> _Prepared | None:
-    candidates: list[_Prepared] = []
-    seen: set[int] = set()
-    for key in p.companies:
-        for c in by_company.get(key, ()):
-            if c.rec.id not in seen:
-                seen.add(c.rec.id)
-                candidates.append(c)
-    candidates.sort(key=_rank)
-    for c in candidates:
+def _find_cluster(p: _Prepared, clusters: _Clusters) -> _Prepared | None:
+    for c in clusters.candidates(p):
         if not _same_job(c, p):
             continue
         # The 90-day window limits reposts (a new posting) only. The same posting seen again
