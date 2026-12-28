@@ -925,7 +925,8 @@ export const FAKE_JOBS: Job[] = [
       "1–3 years asked",
       "Remote, salary listed"
     ],
-    "flags": [],
+    "flags": ["Requires a master's degree"],
+    "degree": { "label": "Requires a master's degree", "sentence": "Master’s degree in Computer Science or a related field" },
     "about": "Palo Verde Labs builds lab-scheduling tools for university research groups.",
     "does": [
       "Ship full-stack features.",

@@ -4,7 +4,7 @@
  * A job's full page: step bar, title, status, progress, an action card for the current status,
  * Why it matched, Check this first, Tailored resume, Reach out (To apply and further), Emails, About the job.
  */
-import { AlertTriangle, ArrowRight, Bookmark, CalendarClock, Check, ChevronDown, History, Undo2, X } from "lucide-react"
+import { AlertTriangle, ArrowRight, Bookmark, CalendarClock, Check, ChevronDown, GraduationCap, History, Undo2, X } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef } from "react"
@@ -19,7 +19,7 @@ import { LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/st
 import { AppliedFromEmail, EmailSuggestion, JobEmails } from "@/components/app/email-parts"
 import { NeedsAnswersChip, TailoredSection } from "@/components/app/tailored-section"
 import { MarkInterviewed, ReachOut } from "@/components/app/outreach-parts"
-import { kicker, press, shell, typeScale } from "@/components/app/styles"
+import { chip, focusRing, kicker, press, shell, typeScale } from "@/components/app/styles"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
@@ -74,6 +74,7 @@ export function JobPage({ id, about, tailored, emails = [], outreach }: { id: st
             <TierChip score={job.score} />
             {job.status === "new" && <RepostChip job={job} />}
             <MoveChip job={job} />
+            <DegreeChip job={job} />
             <NeedsAnswersChip tailored={tailored} />
           </div>
           <JobTitle id={job.id} title={job.title} />
@@ -117,15 +118,18 @@ export function JobPage({ id, about, tailored, emails = [], outreach }: { id: st
           </section>
 
           {job.flags.length > 0 && (
-            <section aria-labelledby="check" className="flex items-start gap-3 rounded-3xl bg-warning/10 p-5">
+            <section id="check" aria-labelledby="check-title" className="flex scroll-mt-20 items-start gap-3 rounded-3xl bg-warning/10 p-5">
               <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" aria-hidden />
               <div>
-                <h2 id="check" className="font-bold text-warning">
+                <h2 id="check-title" className="font-bold text-warning">
                   Check this first
                 </h2>
                 <ul className="mt-1 flex flex-col gap-1 text-sm">
                   {job.flags.map((f) => (
-                    <li key={f}>{f}</li>
+                    <li key={f}>
+                      {f}
+                      {f === job.degree?.label && <span className="block text-muted-foreground wrap-anywhere">The posting says: &ldquo;{job.degree.sentence}&rdquo;</span>}
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -173,6 +177,17 @@ export function JobPage({ id, about, tailored, emails = [], outreach }: { id: st
         </div>
       </div>
     </main>
+  )
+}
+
+/** At the top of the page when the posting requires a degree above a bachelor's; it goes to the posting's own words. */
+function DegreeChip({ job }: { job: Job }) {
+  if (!job.degree) return null
+  return (
+    <a href="#check" className={cn(chip, "gap-1 bg-warning/10 text-warning transition-colors hover:bg-warning/12", focusRing)}>
+      <GraduationCap className="size-3.5" aria-hidden />
+      {job.degree.label}
+    </a>
   )
 }
 

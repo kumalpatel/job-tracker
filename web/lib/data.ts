@@ -339,7 +339,7 @@ function toJob(r: JobRow, events: HistoryRow[], repost: { kind: RepostKind; on: 
     foundOn: localDay(r.first_seen_at),
     salary: salaryOf(r),
     reasons: parseList(r.reasons),
-    flags: parseList(r.red_flags),
+    ...splitDegree(parseList(r.red_flags)),
     repostOf: repost && r.repost_of !== null ? { jobId: String(r.repost_of), ...repost } : undefined,
     about: r.description ?? "",
     does: [],
@@ -350,6 +350,18 @@ function toJob(r: JobRow, events: HistoryRow[], repost: { kind: RepostKind; on: 
     url: safeUrl(r.url) ?? safeUrl(r.apply_url),
     moveFor: r.move_for?.trim() || undefined,
   }
+}
+
+/**
+ * The degree flag carries the posting's sentence ('Requires a PhD: “PhD in Statistics”',
+ * job_tracker/degrees.py). Lists show the first part, before any other flag; the job page shows both.
+ */
+function splitDegree(flags: string[]): Pick<Job, "flags" | "degree"> {
+  for (const flag of flags) {
+    const m = /^(Requires a [^:“]+): “([^]*)”$/.exec(flag)
+    if (m) return { flags: [m[1], ...flags.filter((f) => f !== flag)], degree: { label: m[1], sentence: m[2] } }
+  }
+  return { flags }
 }
 
 /** A JSON array of strings from the database; anything else becomes an empty list. */

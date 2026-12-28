@@ -84,6 +84,21 @@ describe("reading", () => {
     expect((await data.getJob(job.id))?.about).toBe(fake.about)
   })
 
+  it("splits the degree flag into a short label, first in the list, and the posting's sentence", async () => {
+    const id = fx.idOf(FAKE_JOBS.find((j) => j.status === "new")!.id)
+    const c = new DatabaseSync(fx.file)
+    const before = c.prepare("SELECT red_flags FROM job_scores WHERE job_id = ?").get(id) as { red_flags: string }
+    c.prepare("UPDATE job_scores SET red_flags = ? WHERE job_id = ?").run(JSON.stringify(["Asks for 10+ years", "Requires a PhD: “PhD in “hard” sciences: physics”"]), id)
+    try {
+      const job = (await data.getJobs()).find((j) => j.id === id)!
+      expect(job.flags).toEqual(["Requires a PhD", "Asks for 10+ years"])
+      expect(job.degree).toEqual({ label: "Requires a PhD", sentence: "PhD in “hard” sciences: physics" })
+    } finally {
+      c.prepare("UPDATE job_scores SET red_flags = ? WHERE job_id = ?").run(before.red_flags, id)
+      c.close()
+    }
+  })
+
   it("keeps a closed job's reason, and labels reposts with what you did and when", async () => {
     const jobs = await data.getJobs()
     const closed = FAKE_JOBS.find((j) => j.status === "closed" && j.closedReason)!

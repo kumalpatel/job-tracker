@@ -16,6 +16,7 @@ import { jobHref } from "@/lib/routes"
 import type { Job, Status } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
+import { DegreeNote } from "./job-parts"
 import { useLifecycle } from "./lifecycle-provider"
 import { JustMoved } from "./status"
 import { focusRing, STATUS_STYLE } from "./styles"
@@ -164,7 +165,7 @@ export function TimelineRow({ job, from, filter }: { job: Job; from: From; filte
     <li>
       <Link
         href={jobHref(job.id, from, filter)}
-        aria-label={`${job.title} at ${job.company}. ${exited ? (job.closedReason ?? "Closed") : STATUS_LABEL[job.status]}. ${summary}. ${job.next ?? ""}`}
+        aria-label={`${job.title} at ${job.company}. ${exited ? (job.closedReason ?? "Closed") : STATUS_LABEL[job.status]}. ${summary}. ${job.next ?? ""}${job.degree ? ` ${job.degree.label}.` : ""}`}
         className={cn(
           "group flex w-full flex-col gap-2 px-5 py-3 transition-colors hover:bg-muted/40 md:flex-row md:items-center md:gap-4 md:px-6",
           focusRing,
@@ -186,6 +187,7 @@ export function TimelineRow({ job, from, filter }: { job: Job; from: From; filte
             <Stands job={job} />
             {just && <JustMoved label={just} className="h-5 shrink-0" />}
           </span>
+          <DegreeNote job={job} />
         </span>
 
         <span className="relative block h-7 w-full md:flex-1" aria-hidden>

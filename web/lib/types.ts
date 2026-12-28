@@ -48,6 +48,8 @@ export type Job = {
   reasons: string[]
   /** Red flags, in their actual words ("Asks for 5+ years of professional experience"). */
   flags: string[]
+  /** The posting requires a degree above a bachelor's: the flag ("Requires a PhD", first in `flags`) and the posting's own words. */
+  degree?: { label: string; sentence: string }
   /**
    * A repost of a job you already acted on, with the date you did. Applied or saved: it can be
    * skipped but not saved or applied to again. Dismissed (you skipped it): shown with that label,

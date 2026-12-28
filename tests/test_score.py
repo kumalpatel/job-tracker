@@ -316,6 +316,15 @@ def test_percentiles():
     assert score.percentiles([0.2, 0.2, 0.8]) == [0.25, 0.25, 1.0]
 
 
+def test_a_required_higher_degree_costs_15_and_is_flagged_with_the_postings_words():
+    required, preferred = "Requirements:\n- Master's degree in Statistics", "Preferred:\n- Master's degree in Statistics"
+    assert flags(row(description=required)) == ["Requires a master's degree: “Master's degree in Statistics”"]
+    assert flags(row(description=preferred)) == []
+    kw = dict(raw_similarity=0.4, match=NO_MATCH, fit=0.4, percentile=0.4, now=NOW)
+    with_it, without = (score.combine(row(description=d), **kw) for d in (required, preferred))
+    assert without.score - with_it.score == 15 == -score.DEGREE_POINTS
+
+
 def test_score_is_clamped():
     big = row(posted_at=NOW.isoformat(), salary_min=1, title="Junior Engineer")
     s = score.combine(big, raw_similarity=1.0, match=score.SkillMatch(1.0, ("Python",), ()), fit=1.0, percentile=1.0, now=NOW)

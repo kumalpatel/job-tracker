@@ -9,6 +9,7 @@ import { MOVING_PLACE, STATUS_LABEL } from "@/lib/lifecycle"
 import { jobHref } from "@/lib/routes"
 import type { Job } from "@/lib/types"
 
+import { DegreeNote } from "./job-parts"
 import { isTypingTarget } from "./keys"
 import { useLifecycle } from "./lifecycle-provider"
 
@@ -99,6 +100,7 @@ function ResultItem({ job, onSelect }: { job: Job; onSelect: () => void }) {
       <span className="w-full truncate text-xs text-muted-foreground">
         {job.company} · {where}
       </span>
+      <DegreeNote job={job} />
     </CommandItem>
   )
 }

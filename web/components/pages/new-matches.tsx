@@ -14,7 +14,7 @@ import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useEffect, useId, useState, useSyncExternalStore } from "react"
 
-import { MatchRow, Meta, MoveBackMenu, MoveChip, TitleLink } from "@/components/app/job-parts"
+import { DegreeNote, MatchRow, Meta, MoveBackMenu, MoveChip, TitleLink } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { useNextCheck } from "@/components/app/run-provider"
 import { Block, Empty, keepFocusAfter, PageHeader } from "@/components/app/page-parts"
@@ -332,6 +332,7 @@ function CompactRow({ job, from, family }: { job: Job; from: From; family: Famil
         <p className="text-xs text-muted-foreground">
           Score {job.score} · {ageNote(job)}
         </p>
+        <DegreeNote job={job} className="mt-1" />
         <MoveChip job={job} className="mt-1.5" />
       </div>
       <div className="flex gap-2">
@@ -368,6 +369,7 @@ function Skipped({ jobs, from, family }: { jobs: Job[]; from: From; family: Fami
                 <TitleLink job={j} from={from} filter={family} stretched />
               </p>
               <p className="truncate text-xs text-muted-foreground">{j.company}</p>
+              <DegreeNote job={j} className="mt-1" />
             </div>
             <MoveBackMenu job={j} className="-mr-2" />
           </li>

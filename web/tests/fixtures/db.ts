@@ -24,6 +24,10 @@ const REPO = findRepo(process.cwd())
 /** 7:00 AM in Phoenix (UTC-7) on an ISO day. */
 const at7am = (day: string) => `${day}T14:00:00+00:00`
 
+/** The flags as the scorer stores them: the degree one carries the posting's sentence. */
+const storedFlags = (j: (typeof FAKE_JOBS)[number]) =>
+  j.flags.filter((f) => f !== "No salary listed").map((f) => (f === j.degree?.label ? `${f}: “${j.degree.sentence}”` : f))
+
 export type FixtureDb = { file: string; dir: string; idOf: (fakeId: string) => string; extra: { excluded: string; duplicate: string; closedUntouched: string; closedApplied: string } }
 
 export function buildFixtureDb(): FixtureDb {
@@ -90,7 +94,7 @@ export function buildFixtureDb(): FixtureDb {
     )
     for (const [n, e] of j.history.entries())
       insertHistory.run(id, e.status, `${e.date}T15:00:${String(n).padStart(2, "0")}+00:00`, e.status === "closed" ? (j.closedReason ?? null) : null)
-    insertScore.run(id, j.score, JSON.stringify(j.reasons), JSON.stringify(j.flags.filter((f) => f !== "No salary listed")), at7am("2026-12-18"))
+    insertScore.run(id, j.score, JSON.stringify(j.reasons), JSON.stringify(storedFlags(j)), at7am("2026-12-18"))
   }
   for (const j of FAKE_JOBS) if (j.repostOf) conn.prepare("UPDATE jobs SET repost_of = ? WHERE id = ?").run(ids.get(j.repostOf.jobId)!, ids.get(j.id)!)
 

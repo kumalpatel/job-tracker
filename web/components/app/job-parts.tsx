@@ -106,6 +106,11 @@ export function FlagNote({ job, className }: { job: Pick<Job, "flags">; classNam
   )
 }
 
+/** "Requires a master's degree": in every list that doesn't already show a job's flags (FlagNote puts it first). */
+export function DegreeNote({ job, className }: { job: Pick<Job, "degree">; className?: string }) {
+  return job.degree ? <FlagNote job={{ flags: [job.degree.label] }} className={className} /> : null
+}
+
 /** One untouched new job: score, title, company, age in plain words, Save / Skip. */
 export function MatchRow({ job, from, family }: { job: Job; from: From; family?: Family | null }) {
   const { save, skip, ageNote, recent } = useLifecycle()
@@ -265,6 +270,7 @@ export function ToApplyRow({ job, from, resume, known = false }: { job: Job; fro
           <WaitingWhy status={status} />
         </div>
       )}
+      <DegreeNote job={job} />
       <OpenedReminder job={job} className={aboveRowLink} />
       <div className="flex flex-wrap items-center gap-2">
         <MarkAppliedButton job={job} className={aboveRowLink} />

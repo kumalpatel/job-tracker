@@ -34,7 +34,7 @@ from typing import Protocol
 
 import numpy as np
 
-from . import filters, skills, targeting
+from . import degrees, filters, skills, targeting
 from .filters import said
 from .models import ROLE_FAMILIES
 from .resume import Resume
@@ -67,6 +67,8 @@ YEARS_POINTS = ((10, -35, -18), (8, -25, -13), (5, -15, -8), (3, -5, -5))
 """(at least this many years, points if required, points if only preferred), biggest first. The
 penalty scales with the years; preferred is about half (Kumal, Dec 2026). Under 3 years: nothing."""
 CLEARANCE_POINTS = -10
+DEGREE_POINTS = -15
+"""The posting requires a degree above a bachelor's (degrees.py). Never hides the job (Kumal, Dec 28, 2026)."""
 MISSING_SKILLS_MIN = 3
 """"Missing skills" is flagged when the job names at least this many skills the resume lacks and
 the resume covers under half of what it names."""
@@ -326,6 +328,8 @@ def adjustments(job: JobRow, match: SkillMatch, now: datetime, wanted: Targeting
     if _ENTRY_TITLE.search(job.title) or said(_ENTRY_TEXT, job.description):
         out.append(Adjustment(ENTRY_LEVEL_POINTS, reason="Entry-level friendly"))
 
+    if (degree := degrees.required_degree(job.description)) is not None:
+        out.append(Adjustment(DEGREE_POINTS, flag=degree.flag))
     out += _years(filters.years_asks(job.description))
 
     if said(_CLEARANCE, job.description):
