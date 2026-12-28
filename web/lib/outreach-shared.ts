@@ -4,7 +4,7 @@
  * pages you open yourself, and drafts are text you copy.
  */
 import { dayNumber, isoFromDay } from "./format"
-import type { Status } from "./types"
+import type { Family, Status } from "./types"
 
 export type ContactStatus = "to_message" | "asked" | "replied" | "referred" | "no_reply"
 export const CONTACT_STATUSES: ContactStatus[] = ["to_message", "asked", "replied", "referred", "no_reply"]
@@ -132,9 +132,29 @@ export function fill(text: string, { name, jobUrl }: { name: string | null; jobU
 
 /** LinkedIn people searches, opened in a new tab by you. Keyword searches only: the exact school
  * and company filters need LinkedIn's own ids, which the app never looks up. */
-export type SearchKind = "alumni" | "engineers" | "recruiters"
-export function peopleSearch(kind: SearchKind, company: string, school: string | null): string {
-  const q = kind === "alumni" ? `${company} "${school ?? ""}"` : kind === "engineers" ? `${company} software engineer` : `${company} recruiter`
+export type SearchKind = "alumni" | "team" | "recruiters"
+
+/** Who does the job's kind of work: `words` go in the LinkedIn search, `label` on its button. */
+export const TEAM_SEARCH: Record<Family, { words: string; label: string }> = {
+  software: { words: "software engineer", label: "Software engineers" },
+  web: { words: "web developer", label: "Web developers" },
+  mobile: { words: "mobile developer", label: "Mobile developers" },
+  ai_ml: { words: "machine learning engineer", label: "Machine learning engineers" },
+  data: { words: "data analyst", label: "Data analysts" },
+  devops_cloud: { words: "cloud engineer", label: "Cloud engineers" },
+  qa: { words: "QA engineer", label: "QA engineers" },
+  security: { words: "security analyst", label: "Security analysts" },
+  it_systems: { words: "IT support", label: "IT support staff" },
+  networks: { words: "network engineer", label: "Network engineers" },
+  hardware: { words: "hardware engineer", label: "Hardware engineers" },
+  solutions_support: { words: "support engineer", label: "Support engineers" },
+  analysis_projects: { words: "business analyst", label: "Business analysts" },
+  ux_writing: { words: "UX designer", label: "UX designers" },
+  product_platform: { words: "platform engineer", label: "Platform engineers" },
+}
+
+export function peopleSearch(kind: SearchKind, company: string, school: string | null, family: Family): string {
+  const q = kind === "alumni" ? `${company} "${school ?? ""}"` : kind === "team" ? `${company} ${TEAM_SEARCH[family].words}` : `${company} recruiter`
   return `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(q.trim())}`
 }
 

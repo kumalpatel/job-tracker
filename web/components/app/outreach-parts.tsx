@@ -13,7 +13,6 @@ import {
   CalendarCheck,
   Check,
   ChevronDown,
-  Code,
   Copy,
   EllipsisVertical,
   ExternalLink,
@@ -25,6 +24,7 @@ import {
   UserPlus,
   UserRound,
   UserSearch,
+  UsersRound,
 } from "lucide-react"
 import Link from "next/link"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
@@ -70,6 +70,7 @@ import {
   reachesOut,
   recipientFor,
   schoolShort,
+  TEAM_SEARCH,
   type Contact,
   type ContactStatus,
   type Draft,
@@ -81,7 +82,7 @@ import {
   type Outreach,
 } from "@/lib/outreach-shared"
 import { jobHref } from "@/lib/routes"
-import type { Job } from "@/lib/types"
+import type { Family, Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 import { useLifecycle } from "./lifecycle-provider"
@@ -240,7 +241,7 @@ export function ReachOut({ job, outreach, resumePdf }: { job: Job; outreach: Out
 
       {named && <BestPerson job={job} named={named} added={namedAdded} />}
 
-      <FindPeople company={job.company} school={outreach.school} />
+      <FindPeople company={job.company} school={outreach.school} family={job.family} />
 
       <People job={job} contacts={contacts} drafts={outreach.drafts} />
 
@@ -311,10 +312,10 @@ function BestPerson({ job, named, added }: { job: Job; named: NamedPerson; added
   )
 }
 
-function FindPeople({ company, school }: { company: string; school: string | null }) {
+function FindPeople({ company, school, family }: { company: string; school: string | null; family: Family }) {
   const links = [
     ...(school ? [{ kind: "alumni" as const, icon: GraduationCap, label: `${schoolShort(school)} alumni` }] : []),
-    { kind: "engineers" as const, icon: Code, label: "Engineers" },
+    { kind: "team" as const, icon: UsersRound, label: TEAM_SEARCH[family].label },
     { kind: "recruiters" as const, icon: UserSearch, label: "Recruiters" },
   ]
   return (
@@ -322,7 +323,7 @@ function FindPeople({ company, school }: { company: string; school: string | nul
       <h3 className={cn(kicker, "wrap-anywhere")}>Find people at {company} on LinkedIn</h3>
       <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
         {links.map(({ kind, icon: Icon, label }) => (
-          <a key={kind} href={peopleSearch(kind, company, school)} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: "outline", size: "lg" }), "w-full sm:w-auto", press)}>
+          <a key={kind} href={peopleSearch(kind, company, school, family)} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: "outline", size: "lg" }), "w-full sm:w-auto", press)}>
             <Icon aria-hidden />
             {label}
             <span className="sr-only"> at {company} on LinkedIn (opens in a new tab)</span>

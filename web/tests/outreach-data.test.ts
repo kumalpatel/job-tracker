@@ -10,6 +10,9 @@ import { DatabaseSync } from "node:sqlite"
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { FAMILIES } from "@/lib/lifecycle"
+import type { Family } from "@/lib/types"
+
 import { buildFixtureDb, type FixtureDb } from "./fixtures/db"
 
 vi.mock("next/cache", () => ({ cacheTag: () => {}, cacheLife: () => {}, updateTag: vi.fn() }))
@@ -78,12 +81,33 @@ describe("rules", () => {
   })
 
   it("builds keyword people searches on LinkedIn", () => {
-    const u = new URL(shared.peopleSearch("alumni", "Acme", "Arizona State University"))
+    const u = new URL(shared.peopleSearch("alumni", "Acme", "Arizona State University", "data"))
     expect(u.origin + u.pathname).toBe("https://www.linkedin.com/search/results/people/")
     expect(u.searchParams.get("keywords")).toBe('Acme "Arizona State University"')
-    expect(new URL(shared.peopleSearch("recruiters", "Acme & Co", null)).searchParams.get("keywords")).toBe("Acme & Co recruiter")
+    expect(new URL(shared.peopleSearch("recruiters", "Acme & Co", null, "data")).searchParams.get("keywords")).toBe("Acme & Co recruiter")
     expect(shared.schoolShort("Arizona State University")).toBe("ASU")
     expect(shared.schoolShort("Stanford")).toBe("Stanford")
+  })
+
+  it("searches for people who do the job's kind of work", () => {
+    const words = (family: Family) => new URL(shared.peopleSearch("team", "Acme", null, family)).searchParams.get("keywords")
+    expect(FAMILIES.map((f) => [f, words(f)])).toEqual([
+      ["software", "Acme software engineer"],
+      ["web", "Acme web developer"],
+      ["mobile", "Acme mobile developer"],
+      ["ai_ml", "Acme machine learning engineer"],
+      ["data", "Acme data analyst"],
+      ["devops_cloud", "Acme cloud engineer"],
+      ["qa", "Acme QA engineer"],
+      ["security", "Acme security analyst"],
+      ["it_systems", "Acme IT support"],
+      ["networks", "Acme network engineer"],
+      ["hardware", "Acme hardware engineer"],
+      ["solutions_support", "Acme support engineer"],
+      ["analysis_projects", "Acme business analyst"],
+      ["ux_writing", "Acme UX designer"],
+      ["product_platform", "Acme platform engineer"],
+    ])
   })
 })
 
