@@ -221,6 +221,40 @@ def test_a_table_a_migration_means_to_change_may_change_but_not_shrink(path, new
     assert update_db.main(["--db", str(path)]) == 1
 
 
+def test_the_database_and_every_backup_are_yours_only(path, newer_code):
+    old = path.with_name("job_tracker.backup-v1-2026-12-19.db")
+    sqlite3.connect(old).close()
+    for f in (path, old):
+        f.chmod(0o644)
+    newer_code()
+    assert update_db.main(["--db", str(path)]) == 0
+    files = [p for p in path.parent.iterdir() if ".db" in p.name]
+    assert len(files) >= 3 and {p.stat().st_mode & 0o777 for p in files} == {0o600}
+
+
+def test_v15_adds_the_answer_tables_and_changes_nothing_else(tmp_path):
+    p = tmp_path / "job_tracker.db"
+    raw = sqlite3.connect(p)
+    for target, m in enumerate(db.MIGRATIONS[:14], start=1):
+        raw.executescript(f"BEGIN;\n{m.script}\nPRAGMA user_version = {target};\nCOMMIT;")
+    raw.row_factory = sqlite3.Row
+    db.sync_labels(raw)
+    raw.execute("INSERT INTO jobs (id, source, external_id, company, title, status, first_seen_at, last_seen_at, status_changed_at) VALUES (1, 'x', '1', 'A', 'T', 'saved', 't', 't', 't')")
+    raw.commit()
+    old_tables = {n: s for n, s in raw.execute("SELECT name, sql FROM sqlite_master")}
+    raw.row_factory = None
+    kept = update_db.contents(raw)
+    raw.close()
+    assert update_db.main(["--db", str(p)]) == 0
+    now = sqlite3.connect(p)
+    new_tables = {n: s for n, s in now.execute("SELECT name, sql FROM sqlite_master")}
+    assert update_db.contents(now, kept) == kept
+    assert {n: new_tables[n] for n in old_tables} == old_tables
+    added = {n for n in new_tables if n not in old_tables and not n.startswith("sqlite_") and "_job" not in n and "company_facts_company" != n}
+    assert added == {"answer_facts", "application_questions", "answer_edits", "answer_runs", "answer_drafts", "company_facts", "company_sites"}
+    now.close()
+
+
 # ---------------- Never alongside anything else ----------------
 
 

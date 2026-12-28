@@ -15,6 +15,8 @@ What it does, in order:
 5. Saves only if everything matches. On any difference or error it's all rolled back, and the
    database is as it was. Other programs see the old version or the finished one, never half.
 
+It also limits the database and every backup next to it to your Mac account (chmod 600).
+
 Exit codes: 0 updated, or nothing to do; 1 it couldn't be (the database is as it was); 3 something is
 going, try again later.
 """
@@ -137,6 +139,7 @@ def _backup(source: Path, version: int) -> Path:
     while path.exists() or _unchecked(path).exists():
         path, n = source.with_name(f"{stem}-{n}.db"), n + 1
     path = _unchecked(path)
+    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))  # yours only, from its first byte
     reader, copy = sqlite3.connect(source), sqlite3.connect(path)
     try:
         reader.backup(copy)
@@ -158,6 +161,9 @@ def update(path: Path, *, say=print) -> int:
     if not path.is_file():
         raise UpdateError(f"no database at {path}")
     with _everything_stopped(path.parent):
+        for file in (path, *path.parent.glob(f"{path.stem}.backup-*")):
+            if not file.name.endswith(("-wal", "-shm")):  # done with their database
+                db.make_private(file)
         # autocommit=True: only the BEGIN and COMMIT below count, executescript can't commit halfway.
         conn = sqlite3.connect(path, autocommit=True)
         try:

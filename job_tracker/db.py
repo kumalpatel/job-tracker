@@ -690,6 +690,95 @@ ALTER TABLE run_sources ADD COLUMN note TEXT;
 """
 
 
+_SCHEMA_V15 = """
+-- Application answers (docs/ANSWERS_PLAN.md, step 3). Seven new tables; nothing that existed changes.
+-- What's in them is personal: it stays in this file, and is never logged or sent to Claude, except
+-- that the drafting steps will send the written questions (never answer_facts or answer_edits).
+--
+-- answer_facts: "About you" in Settings, one row per fact you've set (web/lib/answers-shared.ts FACTS
+-- has the keys and what each value means). set_at is the day shown beside it.
+CREATE TABLE answer_facts (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL CHECK (length(value) BETWEEN 1 AND 200),
+    set_at      TEXT NOT NULL
+);
+
+-- A question on a job's application. posting: read from its questions.md, stored once you answer it (or
+-- mark it), so your answer outlives tailoring again; pasted: you pasted it from the form; form: read from the
+-- job system's public form (step 9), with its choices in options (a JSON list). key is the wording without
+-- case or end punctuation. required: the form won't go without it (only then is a salary filled in). removed_at: you removed it; its answer is kept for Undo.
+CREATE TABLE application_questions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    key         TEXT NOT NULL,
+    text        TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 1000),
+    source      TEXT NOT NULL CHECK (source IN ('posting', 'pasted', 'form')),
+    required    INTEGER NOT NULL DEFAULT 0 CHECK (required IN (0, 1)),
+    options     TEXT,
+    created_at  TEXT NOT NULL,
+    removed_at  TEXT,
+    UNIQUE (job_id, key)
+);
+
+-- Your answers. Only the dashboard writes here, when you save one: the drafting code never does.
+-- version changes with every save, so a tab showing an older answer can't save over a newer one.
+CREATE TABLE answer_edits (
+    question_id INTEGER PRIMARY KEY REFERENCES application_questions(id) ON DELETE CASCADE,
+    text        TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 5000),
+    version     TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+-- One drafting run for a job (steps 7 and 8). queued: waiting its turn or for the usage limit; stopped: the
+-- job left To apply, or the limit came. error is a kind of error, never the question or answer.
+CREATE TABLE answer_runs (
+    id          INTEGER PRIMARY KEY,
+    job_id      INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    state       TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'stopped', 'failed')),
+    pid         INTEGER,
+    queued_at   TEXT NOT NULL,
+    started_at  TEXT,
+    finished_at TEXT,
+    error       TEXT
+);
+CREATE INDEX answer_runs_job ON answer_runs(job_id);
+
+-- What a run wrote for a question: a draft that passed the fact check, or none and why. sources is a
+-- JSON list (library ids, company_facts ids).
+CREATE TABLE answer_drafts (
+    question_id INTEGER PRIMARY KEY REFERENCES application_questions(id) ON DELETE CASCADE,
+    run_id      INTEGER REFERENCES answer_runs(id) ON DELETE SET NULL,
+    text        TEXT,
+    reason      TEXT,
+    sources     TEXT NOT NULL DEFAULT '[]',
+    created_at  TEXT NOT NULL,
+    CHECK (text IS NOT NULL OR reason IS NOT NULL)
+);
+
+-- Company research (step 6): the company's own site, who named it (its posting, or a link you gave), and how
+-- reading it went, so a site that blocks isn't asked again for every job.
+CREATE TABLE company_sites (
+    company     TEXT PRIMARY KEY,
+    url         TEXT NOT NULL,
+    given_by    TEXT NOT NULL CHECK (given_by IN ('posting', 'you')),
+    state       TEXT CHECK (state IS NULL OR state IN ('read', 'little', 'blocked', 'disallowed', 'failed')),
+    checked_at  TEXT
+);
+
+-- A fact from it, with the page it's on and that page's exact sentence.
+CREATE TABLE company_facts (
+    id          INTEGER PRIMARY KEY,
+    company     TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    fact        TEXT NOT NULL,
+    sentence    TEXT NOT NULL,
+    checked_at  TEXT NOT NULL
+);
+CREATE INDEX company_facts_company ON company_facts(company);
+"""
+
+
 @dataclass(frozen=True)
 class Migration:
     script: str
@@ -715,6 +804,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V12, foreign_keys_off=True),
     Migration(_SCHEMA_V13, changes=frozenset({"app_settings"})),
     Migration(_SCHEMA_V14, foreign_keys_off=True),
+    Migration(_SCHEMA_V15),
 )
 
 
@@ -756,10 +846,25 @@ def connect(path: str | Path = DEFAULT_DB_PATH, *, wait_ms: int = DEFAULT_WAIT_M
         if str(path) != ":memory:":
             conn.execute("PRAGMA journal_mode = WAL")
         migrate(conn)  # builds a new one; for a current one, only keeps the labels in step
+        if str(path) != ":memory:":
+            make_private(Path(path))
     except BaseException:
         conn.close()
         raise
     return conn
+
+
+def make_private(path: Path) -> None:
+    """Only your Mac account can read the database: it holds your answers and what's "About you". SQLite
+    gives the -wal and -shm files it makes the database's own permissions; ones already there are done too."""
+    for file in (path, path.with_name(f"{path.name}-wal"), path.with_name(f"{path.name}-shm")):
+        try:
+            if file.stat().st_mode & 0o077:
+                file.chmod(0o600)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.warning("%s could not be limited to your account: %s", file.name, type(exc).__name__)
 
 
 def check_version(conn: sqlite3.Connection) -> None:
