@@ -45,7 +45,7 @@ For each requirement in the parsed job (keep their order and kind):
 - status "met": the library clearly shows it. "partial": it shows something close or a smaller version (say what's missing in note). "gap": nothing in the library shows it.
 - evidence: library ids that show it: a job id, a project id, a skill id, or a bullet as "owner-id/bullet-id" (owner is the job or project id). Empty only for a gap.
 - note: one short plain sentence on why (for a gap: what's missing).
-For each direct question in the parsed job: answer it only from application_answers in the library (source: the key used, e.g. "work_authorization"), else answer null and source null. Never guess an answer.
+For each direct question in the parsed job: answer it only from application_answers in the library (source: the key used, e.g. "education"), else answer null and source null. Never guess an answer.
 
 {_TRUTH}
 

@@ -57,7 +57,7 @@ def lib(tmp_path) -> library.Library:
     files = {
         "library/rules.yaml": {
             "exclusions": [{"id": "no-freight", "entry": "freight-co", "when": {"role_family": ["tech"]}}],
-            "answers": {"work_authorization": {"status": "made-up status"}},
+            "answers": {"work_authorization": {"status": "fake-citizen-of-atlantis"}, "salary": {"expectation": "fake-salary-987654"}, "education": {"masters_degree": False}},
         },
         "library/experience.yaml": {"jobs": [
             job("clinic", "Clinic", "primary",
@@ -497,7 +497,7 @@ PARSED = {
         {"term": "MySQL", "kind": "preferred", "variants": []},
         {"term": "Software Engineer", "kind": "title", "variants": []},
     ],
-    "direct_questions": ["Are you authorized to work in the US?", "Can you start in January?"],
+    "direct_questions": ["Do you have a master's degree?", "Can you start in January?"],
 }
 MATCHED = {
     "requirements": [
@@ -505,7 +505,7 @@ MATCHED = {
         {"requirement": "Kubernetes", "kind": "required", "status": "gap", "evidence": [], "note": "No Kubernetes in the library."},
     ],
     "direct_questions": [
-        {"question": "Are you authorized to work in the US?", "answer": "Yes, made-up answer", "source": "work_authorization"},
+        {"question": "Do you have a master's degree?", "answer": "No", "source": "education"},
         {"question": "Can you start in January?", "answer": None, "source": None},
     ],
 }
@@ -574,6 +574,22 @@ def run_pipeline(lib, conn, root, fake, builder):
     return pipeline.tailor(job1(), conn, fake, builder, lib, root, log=lambda _m: None)
 
 
+def test_personal_facts_never_reach_claude_the_logs_or_the_folder(lib, conn, tmp_path, base_pdf, caplog, capsys):
+    """About you, your answers and the personal answers in rules.yaml, all made up: in no prompt, log or file."""
+    caplog.set_level("DEBUG")
+    conn.execute("INSERT INTO answer_facts VALUES ('location', 'Fakeville, Nowhere', 't'), ('salary', '987654-987655', 't')")
+    conn.execute("INSERT INTO application_questions (id, job_id, key, text, source, created_at) VALUES (1, 1, 'k', 'Fake pasted question?', 'pasted', 't')")
+    conn.execute("INSERT INTO answer_edits VALUES (1, 'My fake private answer', 'v', 't', 't')")
+    conn.commit()
+    fake = FakeClaude(lib, [["backed"]])
+    r = run_pipeline(lib, conn, tmp_path / "applications", fake, copying_builder(base_pdf))
+    out = capsys.readouterr()
+    everywhere = "\n".join([p for _, p in fake.calls] + [caplog.text, out.out, out.err] + [f.read_text(errors="replace") for f in r.folder.iterdir()])
+    assert len(fake.calls) == 4 and "masters_degree" in everywhere  # education is still sent
+    for private in ("atlantis", "98765", "Fakeville", "Fake pasted", "fake private", "work_authorization"):
+        assert private not in everywhere
+
+
 def test_pipeline_writes_the_folder_scores_and_questions(lib, conn, tmp_path, base_pdf):
     fake = FakeClaude(lib, [["not_backed"], ["backed"]])
     root = tmp_path / "applications"
@@ -603,7 +619,7 @@ def test_pipeline_writes_the_folder_scores_and_questions(lib, conn, tmp_path, ba
 
     q = (r.folder / "questions.md").read_text()
     assert "Can you start in January?" in q
-    assert "authorized to work" not in q  # answered from rules.yaml
+    assert "master's degree" not in q  # answered from rules.yaml
     assert "Kubernetes" in q and "Did you lead a team?" in q
     assert "MySQL" not in q  # rated none: stays missing, no question
 
@@ -746,11 +762,13 @@ def test_free_text_may_not_name_unprintable_skills_or_excluded_entries(lib, text
 def test_a_direct_answer_must_come_from_rules_yaml(lib):
     value = {"requirements": [], "direct_questions": [
         {"question": "On-site 5 days?", "answer": "Yes", "source": "relocation-ish"},
+        {"question": "Highest degree?", "answer": "B.S.", "source": "education"},
         {"question": "Authorized?", "answer": "Made-up answer", "source": "work_authorization"},
         {"question": "Start date?", "answer": None, "source": None},
     ]}
     errors = checks.match_errors(value, lib)
-    assert len(errors) == 1 and "relocation-ish" in errors[0]
+    assert len(errors) == 2 and "relocation-ish" in errors[0]
+    assert "'work_authorization'" in errors[1]  # only education is sent, so nothing else can be the source
 
 
 def test_fact_check_evidence_must_be_real_and_backed_needs_some(lib):

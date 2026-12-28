@@ -11,16 +11,16 @@ from __future__ import annotations
 import copy
 import re
 
-from .library import ROLE_FAMILY, Library
+from .library import ROLE_FAMILY, Library, sent_answers
 
 
 def match_errors(value: dict, lib: Library) -> list[str]:
     errors = []
     for n, q in enumerate(value["direct_questions"], 1):
-        if q["answer"] is not None and q["source"] not in lib.answers:
+        if q["answer"] is not None and q["source"] not in sent_answers(lib):
             errors.append(
                 f"direct_questions[{n}] is answered from {q['source']!r}, which isn't a key of application_answers "
-                f"({', '.join(lib.answers)}); answer null unless application_answers settles it"
+                f"({', '.join(sent_answers(lib))}); answer null unless application_answers settles it"
             )
     for n, r in enumerate(value["requirements"], 1):
         for ref in r["evidence"]:

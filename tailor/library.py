@@ -22,6 +22,11 @@ PRINTABLE_LEVELS = ("professional", "project", "coursework")
 """Skills that may print. familiar, none and unrated (null) never do (the plan, Dec 20 2026)."""
 
 
+SENT_ANSWERS = ("education",)
+"""The rules.yaml answers Claude sees (Kumal, Dec 28, 2026). The rest are personal facts: questions about
+them are answered on the job page, by code, from About you in Settings."""
+
+
 @dataclass
 class Library:
     folder: Path
@@ -135,6 +140,10 @@ def load(resume_dir: Path = DEFAULT_RESUME_DIR) -> Library:
     )
 
 
+def sent_answers(lib: Library) -> dict:
+    return {k: lib.answers[k] for k in SENT_ANSWERS if k in lib.answers}
+
+
 def prompt_view(lib: Library) -> dict:
     """The library as the writer and the fact check see it: everything true and pickable, with
     each skill's level and whether it may print. Each entry's `notes:` come through as `limits`:
@@ -180,7 +189,7 @@ def prompt_view(lib: Library) -> dict:
             for s in lib.skills.values()
             if not _only_excluded(lib, s)  # Excel: only Blue Heron shows it, and Blue Heron stays off
         ],
-        "application_answers": lib.answers,
+        "application_answers": sent_answers(lib),
         "education": lib.base.get("education") or [],
         "base_summary": lib.base.get("summary"),
     }
