@@ -132,7 +132,7 @@ export function StepBar({
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <Link href={back.href} onClick={markGoingBack} className={cn("inline-flex items-center gap-1.5 rounded-md text-sm font-semibold text-muted-foreground hover:text-foreground", focusRing)}>
-        <ArrowLeft className="size-4" aria-hidden />
+        <ArrowLeft className="size-4 shrink-0" aria-hidden />
         Back to {back.label}
       </Link>
       {stepper && list && stepper.index >= 0 && (
@@ -209,7 +209,7 @@ export function DoneState({ stepper }: { stepper: Stepper | null }) {
         </p>
       </div>
       <div className="flex flex-wrap justify-center gap-2">
-        <Link href={where.href} className={cn(buttonVariants({ variant: "outline", size: "lg" }), press)}>
+        <Link href={where.href} className={cn(buttonVariants({ variant: "outline", size: "lg" }), "h-auto min-h-9 max-w-full py-1.5 whitespace-normal", press)}>
           <ArrowLeft aria-hidden />
           Back to {where.label}
         </Link>

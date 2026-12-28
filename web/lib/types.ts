@@ -6,7 +6,7 @@
 /** One record per job for its whole life: New → To apply (saved) → Applied → Interviewing → Offer, or Closed / Skipped. */
 export type Status = "new" | "saved" | "applied" | "interviewing" | "offer" | "closed" | "skipped"
 
-/** The 11 role families (SPEC.md), keyed as in the database's role_families table. Every job has one. */
+/** The 15 role types (SPEC.md), keyed as in the database's role_families table. Every job has one. */
 export type Family =
   | "software"
   | "web"
@@ -17,7 +17,11 @@ export type Family =
   | "qa"
   | "security"
   | "it_systems"
+  | "networks"
+  | "hardware"
   | "solutions_support"
+  | "analysis_projects"
+  | "ux_writing"
   | "product_platform"
 export type Source = "Greenhouse" | "Lever" | "Ashby" | "Workable" | "Workday" | "Indeed"
 

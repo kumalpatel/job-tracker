@@ -79,9 +79,11 @@ describe("safeUrl", () => {
 })
 
 describe("role families", () => {
-  it("has all 11, in the Role filter's order, with their labels", () => {
+  it("has all 15, in the Role filter's order, with their labels", () => {
     expect(FAMILIES.map((f) => FAMILY_LABEL[f])).toEqual([
-      "Software", "Web", "Mobile", "AI & ML", "Data", "DevOps & cloud", "QA & testing", "Security", "IT & systems", "Solutions & support", "Product & platform",
+      "Software", "Web", "Mobile", "AI & ML", "Data", "DevOps & cloud", "QA & testing", "Security", "IT & systems",
+      "Networks, telecom & data center", "Hardware & electronics", "Solutions & support", "Business analysis & projects", "UX & technical writing",
+      "Product & platform",
     ]) // prettier-ignore
     expect(isFamily("devops_cloud")).toBe(true)
     expect(isFamily("Software")).toBe(false)

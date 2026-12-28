@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * New matches: 10 at a time, with a Role filter (one of the 11 role families) kept in the URL
+ * New matches: 10 at a time, with a Role filter (one of the 15 role families) kept in the URL
  * (?family=ai_ml), so a job page opened from here steps through the same filtered list and Back
  * returns to it. Side column: Older, Below your cutoff and Skipped (collapsed, narrowed by the same
  * filter), each a header button with a count badge.
@@ -221,7 +221,7 @@ function MatchesPage({ kind }: { kind: Kind }) {
 }
 
 /**
- * The Role filter: All roles plus the 11 families, each with its count of new matches. A family is
+ * The Role filter: All roles plus the 15 families, each with its count of new matches. A family is
  * listed only when it has something in New matches or the side column (or it's the one chosen).
  */
 function RoleSelect({ kind, value, onChange }: { kind: Kind; value: Family | null; onChange: (f: Family | null) => void }) {
@@ -237,7 +237,7 @@ function RoleSelect({ kind, value, onChange }: { kind: Kind; value: Family | nul
       </SelectTrigger>
       <SelectContent align="end" alignItemWithTrigger={false} className="w-auto min-w-56">
         {[ALL, ...families].map((f) => (
-          <SelectItem key={f} value={f}>
+          <SelectItem key={f} value={f} className="py-1.5">
             <span className="flex-1">{label(f)}</span>
             <span className="text-muted-foreground tabular-nums">{newCount(isFamily(f) ? f : null)}</span>
           </SelectItem>

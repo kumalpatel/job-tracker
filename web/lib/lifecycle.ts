@@ -51,7 +51,7 @@ export const PLACE: Record<Status, string> = {
   skipped: "Skipped",
 }
 
-/** The 11 role families, in the order the Role filter lists them (labels match the database). */
+/** The 15 role types, in the order the Role filter lists them (labels match the database). */
 export const FAMILIES = [
   "software",
   "web",
@@ -62,7 +62,11 @@ export const FAMILIES = [
   "qa",
   "security",
   "it_systems",
+  "networks",
+  "hardware",
   "solutions_support",
+  "analysis_projects",
+  "ux_writing",
   "product_platform",
 ] as const satisfies readonly Family[]
 
@@ -76,7 +80,11 @@ export const FAMILY_LABEL: Record<Family, string> = {
   qa: "QA & testing",
   security: "Security",
   it_systems: "IT & systems",
+  networks: "Networks, telecom & data center",
+  hardware: "Hardware & electronics",
   solutions_support: "Solutions & support",
+  analysis_projects: "Business analysis & projects",
+  ux_writing: "UX & technical writing",
   product_platform: "Product & platform",
 }
 

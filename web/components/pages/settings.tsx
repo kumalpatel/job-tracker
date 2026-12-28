@@ -139,7 +139,7 @@ function SalesHidden({ jobs, updating, stale }: { jobs: HiddenJob[]; updating: b
             ? "Right now: updating once the re-score is done."
             : stale
               ? "That count is from before the last change, which applies on the next check."
-              : "Sales titles, like Sales Engineer or Account Executive, on jobs that pass everything else."}
+              : "Selling jobs, like Account Executive or Account Manager, that pass everything else. Sales engineers aren't hidden."}
         </p>
       </div>
       {n > 0 && (
