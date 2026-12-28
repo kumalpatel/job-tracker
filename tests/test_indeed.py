@@ -224,6 +224,19 @@ def test_the_wider_terms_take_turns_by_the_calendar():
     assert 2 * len(indeed.TURNS) * 24 <= indeed.HOURS_OLD
 
 
+def test_the_vague_search_terms_are_narrower_but_their_jobs_still_pass():
+    """Kumal, Dec 28, 2026: only what's searched changed. The filters still take the plain titles."""
+    from job_tracker.filters import evaluate
+
+    turns = [t for turn in indeed.TURNS for t in turn]
+    assert {"technical business analyst", "data operations"} <= set(indeed.TURNS[0])
+    assert not {"business analyst", "data entry"} & {*turns, *indeed.TERMS}
+    assert [len(turn) for turn in indeed.TURNS] == [10, 10, 10]
+    for title in ("Business Analyst", "Data Entry", "Data Entry Clerk", "Data Entry Specialist"):
+        result = evaluate(title=title, employment_type="full_time", locations=["Phoenix, AZ"], remote=False, description="")
+        assert result.excluded_reason is None, title
+
+
 def test_only_the_wanted_place_is_searched_in_a_turn_too():
     day = date(2026, 12, 29)
     only = indeed.searches_for(phoenix=False, remote=True, day=day)

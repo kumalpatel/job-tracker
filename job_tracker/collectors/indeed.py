@@ -53,7 +53,7 @@ TERMS: tuple[str, ...] = tuple(t for terms in SEARCH_TERMS.values() for t in ter
 
 TURNS: tuple[tuple[str, ...], ...] = (
     (  # Day A
-        "business analyst", "data entry", "solutions consultant", "embedded software engineer", "technical writer",
+        "technical business analyst", "data operations", "solutions consultant", "embedded software engineer", "technical writer",
         "network technician", "it support specialist", "grc analyst", "test automation engineer", "data center technician",
     ),
     (  # Day B
