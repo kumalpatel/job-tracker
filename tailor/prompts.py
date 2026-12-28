@@ -25,14 +25,14 @@ def parse(description: str, known_company: str | None, known_title: str | None) 
     known = ""
     if known_company or known_title:
         known = f"The job board lists it as: {known_title or '?'} at {known_company or '?'}.\n"
-    return f"""You read job postings for a junior software engineer's job search. Read this posting and pull out what it asks for.
+    return f"""You read job postings for a job search in tech, at junior to mid level: any role type, from software to IT support, hardware, data, business analysis, UX or technical writing. Read this posting and pull out what it asks for.
 
 {known}
 - company: the hiring company's name as the posting gives it (null if it doesn't say).
 - title: the job title.
 - seniority: what level the posting is pitched at.
 - requirements: the top requirements (kind "required") and nice-to-haves (kind "preferred"), in the posting's own words, shortened. At most 10 required and 8 preferred. Leave out benefits, company boilerplate and legal text.
-- keywords: the hard-skill terms an applicant tracking system would match on (kind "required" or "preferred", following where the posting lists them): named languages, frameworks, libraries, databases, cloud platforms, tools, protocols, and named practices (e.g. "CI/CD", "Agile", "unit testing", "machine learning"). Plus the 1-3 words from the job title that matter (kind "title", e.g. "Software Engineer", "Front End"). Not keywords: general activities or phrases ("deployment", "experimentation", "code reviews", "web applications", "relational data", "performance analysis", "design docs"), soft skills ("communication", "team player"), degrees, clearances and years of experience. Use the posting's spelling for term; put other common spellings in variants (e.g. term "Node.js", variants ["Node", "NodeJS"]; term "Front End", variants ["Frontend", "Front-end"]). At most 20 keywords.
+- keywords: the hard-skill terms an applicant tracking system would match on (kind "required" or "preferred", following where the posting lists them): named languages, frameworks, libraries, databases, cloud platforms, tools, equipment, business systems, standards, protocols, and named practices (e.g. "CI/CD", "Agile", "unit testing", "machine learning"). Plus the 1-3 words from the job title that matter (kind "title", e.g. "Software Engineer", "Front End", "Business Analyst"). Not keywords: general activities or phrases ("deployment", "experimentation", "code reviews", "web applications", "relational data", "performance analysis", "design docs"), soft skills ("communication", "team player"), degrees, clearances and years of experience. Use the posting's spelling for term; put other common spellings in variants (e.g. term "Node.js", variants ["Node", "NodeJS"]; term "Front End", variants ["Frontend", "Front-end"]). At most 20 keywords.
 - direct_questions: things the posting says an applicant must answer or confirm directly (work authorization, sponsorship, relocation, clearance, on-site days, salary expectations, start date). Empty if none.
 
 {_block("Job posting", description)}"""
@@ -66,7 +66,7 @@ def resume(parsed: dict, matched: dict, library: dict, failures: list[dict] | No
     return f"""You tailor a one-page resume to one job by choosing from the candidate's library. You never add anything the library doesn't back.
 
 Fill in:
-- summary: 2-3 sentences (under 60 words), plain and specific, aimed at this job, built only from library facts. You may start from base_summary.
+- summary: 2-3 sentences (under 60 words), plain and specific, aimed at this job, built only from library facts. You may start from base_summary. The job may be a different kind of tech role than the candidate has held: say what in the library carries over, and never call the candidate by the job's title or claim its field ("network technician", "UX designer") unless the library shows it.
 - skills: groups (by group id) with skill ids, most relevant to this job first. Only skills with may_print true. 3 groups of at most 7 skills each is a good size.
 - experience: every job with category "primary", each with 2-4 of its own bullets, the best fit for this job first. A bullet is {{id, text}}: text null keeps the library wording; or reword it toward the job's language only where it stays exactly true (same facts, same scope, same result; no new tools or numbers). Prefer bullets with a result.
 - projects: 2-4 library projects by id, most relevant first. Each prints its one-sentence summary exactly as written in the library, never bullets.
@@ -90,6 +90,7 @@ For every claim (keep each claim_id):
 - verdict "not_backed" if any part goes beyond the library, or contradicts a note. Then problem: say exactly which words aren't backed.
 - evidence: the library ids you checked it against (job, project, skill, or "owner-id/bullet-id").
 - question: when not_backed and the unbacked part could be true but simply isn't recorded, one short question for the candidate that would settle it (e.g. "Did the dashboards serve more than one clinic?"). Otherwise null.
+- A claim that gives the candidate a job title, field or specialism the library doesn't show (a "business analyst", "experience in networking") is not_backed.
 - A claim that names a skill whose may_print is false is not_backed, even if the library shows some use of it.
 - Evidence is the bullets, plus the facts printed with them: job and project headings and dates, project summaries and tech, skills and education. "limits" are never evidence: a claim (or part of one) that only a limit supports is not_backed, and so is a claim that contradicts a limit.
 

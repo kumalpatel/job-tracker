@@ -900,3 +900,14 @@ def test_notes_reach_prompts_only_as_limits_never_as_evidence(lib):
     check = prompts.fact_check([], view)
     assert '"limits" are never evidence' in check and "only a limit supports is not_backed" in check
     assert '"limits" are not evidence' in prompts.resume({}, {}, view)
+
+
+def test_the_prompts_fit_any_tech_role_and_never_claim_its_field(lib):
+    """Every kind of tech job (Dec 2026): the reader isn't told it's a software search, and neither
+    the writer nor the fact check lets the job's title or field become the candidate's."""
+    from tailor import prompts
+
+    assert "junior software engineer" not in prompts.parse("Write docs.", "Acme", "Technical Writer")
+    view = library.prompt_view(lib)
+    assert "never call the candidate by the job's title or claim its field" in prompts.resume({}, {}, view)
+    assert "a job title, field or specialism the library doesn't show" in prompts.fact_check([], view)
