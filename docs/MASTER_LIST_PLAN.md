@@ -44,7 +44,7 @@ Planned and agreed on Dec 27, 2026. Nine steps. Steps 1 to 4 come first; 5 to 9 
 
 - **Workday decides the run time.** Its single line would take 22 to 49 minutes if all 93 sites were read daily (estimated). Even the likely ones may not all fit every day.
 - **Workday pushes back.** On Dec 25, 2026, 4 of 9 sites showed a security check and a fifth redirected (checked). The one-second gap is per site address, so there's no gap between one Workday company and the next.
-- **Sorting locked the database**, so the dashboard's saves failed meanwhile (it waits 1 second). It took about 80 seconds in the 7:00 run of Dec 26 (from the log). Fixed in step 2.
+- **Sorting locked the database**, so the dashboard's saves failed meanwhile (it waited 1 second then, 5 since Dec 28, 2026). It took about 80 seconds in the 7:00 run of Dec 26 (from the log). Fixed in step 2.
 - **A database change went live as soon as its code was saved**, because any program that opened the database upgraded it, the hourly email check included. Fixed in step 4.
 
 ### Decisions (Kumal, Dec 27, 2026)

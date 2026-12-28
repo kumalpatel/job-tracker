@@ -206,7 +206,7 @@ Who to message about a job, the words to send, and when to follow up. The app ne
 New → **To apply** → Applied → Interviewing → Offer, or Closed / Skipped. "To apply" is the one word for saved jobs. Section names say exactly what's in them.
 
 - **Every action says what happened and where the job went** in a toast whose icon, text and buttons are centred on one line (they wrap on phones), with Undo (button and ⌘Z), e.g. "Saved · moved to To apply [Open To apply] [Undo]". There's no link after an Undo, because the job is back where you are. After Undo, keyboard focus goes to that job's title (or the toggle of the collapsed section it went back to, or the page heading); with ⌘Z it moves only if focus was lost.
-- **Every action is saved** to the database and survives a reload. If a save fails, the job goes back where it was and the toast says so with a warning icon: "Couldn't save · the database is busy with a run · it's back in New matches". No Undo or link on it.
+- **Every action is saved** to the database and survives a reload. A save waits up to 5 seconds while a run is writing. If it still fails, the button, switch or number goes back to what it was, the job goes back where it was, the page doesn't move, and the toast says so with a warning icon: "Couldn't save · the database is busy with a run · it's back in New matches". No Undo or link on it.
 - **Mark as applied** is the filled accent button and is always visible on a saved job.
 - **"Did you apply?" check-in:** Open posting remembers the click. When you come back, a card asks "Did you apply to <role> at <company>?" with Yes, applied / Not yet / Ask later. Yes moves the job to Applications, dated today. A job you opened but never answered about keeps an "Opened Dec 18, not marked applied" chip.
 - **Aging:** an untouched new job stays in New matches ("found today or in the past 2 days"). After 3 days it moves to Older ("Found 5 days ago · moved to Older"). After 14 days it's hidden; search still finds it. Both numbers are editable in Settings, and the headings follow them.
@@ -253,7 +253,7 @@ New → **To apply** → Applied → Interviewing → Offer, or Closed / Skipped
 
 | Where | Action | Reloads | Focus | Checked by e2e |
 |---|---|---|---|---|
-| Home, lists, job page | Save, Skip, Mark as applied, Move back, Close | server action | next row / heading / next block's heading, no scroll | Mark as applied, Skip |
+| Home, lists, job page | Save, Skip, Mark as applied, Move back, Close | server action | next row / heading / next block's heading, no scroll | Mark as applied, Skip; Skip while the database is locked |
 | Anywhere | Undo (toast, ⌘Z) | server action | the job's title, no scroll | no |
 | Home, job page | Got it, Dismiss, Not tracked, Undo applied, Undo in the toast | in place | next email / heading / next block's heading, no scroll | Got it (last invite) |
 | Home, job page | Pick the job (dialog) | in place | the email (or back to the button), no scroll | no |
@@ -262,7 +262,7 @@ New → **To apply** → Applied → Interviewing → Offer, or Closed / Skipped
 | Job page, Home | Tailoring ending (one job, the batch) | in place | stays | Tailor resume |
 | Settings | What to look for (places, years, remote, Worth moving for) | server action, then a re-score | stays | Worth moving for |
 | Settings | Score cutoff, Untouched jobs days | server action | stays | no |
-| Settings | Source switches, Check every morning, Check email every hour, overnight tailoring | server action | stays (read-only while saving) | Lever, Check every morning, Check email every hour |
+| Settings | Source switches, Check every morning, Check email every hour, overnight tailoring | server action | stays (read-only while saving) | Lever, Check every morning, Check email every hour; Ashby while the database is locked |
 | Settings | Turn back on (a paused Workday company) | server action | the source's switch (its row goes away) | no |
 | Settings | Tailor my To apply list now, Copy command | — | stays | no |
 | Every page | Dismiss or Escape on a toast | — | back to where it was before the toast | Lever's toast |

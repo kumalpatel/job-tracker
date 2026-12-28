@@ -68,7 +68,7 @@ Added with the go:
 
 The 29 terms searched before stay daily. 30 new ones take turns, 10 a day, each in Phoenix Metro and Remote (US): 20 more searches a day. Every search covers the last 7 days, so a 3-day turn misses little unless it hits the 50-result cap. One search at a time, the 4-second pause between them, and stop on errors.
 
-- **Day A:** business analyst, data entry, solutions consultant, embedded software engineer, technical writer, network technician, IT support specialist, GRC analyst, test automation engineer, data center technician
+- **Day A:** technical business analyst, data operations (business analyst and data entry until Dec 28, 2026; those jobs still pass the filters), solutions consultant, embedded software engineer, technical writer, network technician, IT support specialist, GRC analyst, test automation engineer, data center technician
 - **Day B:** sales engineer, UX designer, firmware engineer, database administrator, application support analyst, scrum master, telecommunications technician, information security analyst, Salesforce administrator, cloud administrator
 - **Day C:** implementation specialist, business systems analyst, hardware engineer, electronics technician, IT project coordinator, desktop support technician, NOC technician, ERP analyst, software tester, information system security officer
 
@@ -182,4 +182,5 @@ On a copy of the database, before and after:
 - No job that passed before was lost, and no score that was already there moved: vague-title jobs are ranked against the others without joining them.
 - When in doubt, a job stays out. Some borderline ones do: a bank's compliance technology analyst, a trainer for security cameras, support for a ticketing app, and two consumer support teams that mostly answer tickets.
 - A job with a vague title and no description stays hidden until a read brings one. On the copy that's about 20 jobs, nearly all on Workday.
+- Tightened on Dec 28, 2026: data collection testers, and sales engineers and solutions consultants for factory machines, lab diagnostics or animal health, stay out. On a copy of the database, three jobs stopped passing.
 - Workday opens about 18 more postings a run, an estimated half a minute (not timed on a real run).
