@@ -27,7 +27,7 @@ Counts in this file are from the plan's draft rules, run on a copy of the databa
 ## Left out, and why
 
 - **Not computing work:** mechanical, civil, manufacturing, propulsion, chip factory process, HVAC and building power.
-- **Too vague by title:** plain "Test Engineer", "Field Engineer" or "Project Engineer". Kumal decides later from a list with counts and examples.
+- **Too vague by title:** plain "Test Engineer", "Field Engineer" or "Project Engineer". Kumal decides later from a list with counts and examples (decided the same day: see Vague titles, at the end).
 - **Pure selling:** account executive, account manager, sales development.
 - **"AI … Flexible Hours" jobs:** 104 stored from one company. The descriptions that were read say part-time and project-based.
 - **Plain Electrical Engineer:** most of the ones seen are power or aerospace work. Electronics, RF and circuit board titles come in.
@@ -59,7 +59,7 @@ Added with the go:
 
 - Also cover titles the draft missed, such as "Security Control Assessor" and "Network Installation Specialist".
 - "Engineering Operations Technician" and similar titles come in if the stored descriptions show data center or IT work.
-- Vague titles stay out for now and are listed for Kumal with counts and examples.
+- Vague titles stay out for now and are listed for Kumal with counts and examples (since decided: see Vague titles, at the end).
 - Jobs whose title names a place outside the US ("Partner Engineer, Spain") must not count as nearby or remote. Fix the cause, in a commit of its own.
 - Review at least 200 random Worth moving for titles as closely as the nearby ones, and tighten the rules where non-tech jobs get in.
 - No job that passes today may disappear, except as a duplicate or because of the overseas fix.
@@ -141,7 +141,7 @@ What differs from the plan:
 - "Build Reliability Engineer" stays out: the descriptions are factory quality work.
 - The level rule also reads "III" and up after the new job words ("Scrum Master III"), only on titles the wider rules let in.
 
-Vague titles left out, for Kumal to decide. Jobs that pass every other filter, all / near:
+Vague titles left out in this step (decided below). Jobs that pass every other filter, all / near:
 
 | Title | All | Near |
 |---|---|---|
@@ -167,3 +167,19 @@ Vague titles left out, for Kumal to decide. Jobs that pass every other filter, a
 | Product Engineer II (mapping software) | 6 | 1 |
 | Compliance Analyst | 5 | 2 |
 | Security Specialist or Associate | 5 | 2 |
+
+## Vague titles (decided Dec 27, 2026)
+
+Kumal's decision: let these in only when the posting's own description shows software, IT, data, networking or electronics work, in the role type that fits. Plain Electrical Engineer, and mechanical, civil, manufacturing, building power, finance and guard jobs stay out. The rule is `job_tracker/vague_roles.py` and is described in SPEC.md, Vague titles.
+
+On a copy of the database, before and after:
+
+| | Near | Worth moving for |
+|---|---|---|
+| Jobs that got in | 24 | 78 |
+| Of those, scoring 60 or more | 5 | 11 |
+
+- No job that passed before was lost, and no score that was already there moved: vague-title jobs are ranked against the others without joining them.
+- When in doubt, a job stays out. Some borderline ones do: a bank's compliance technology analyst, a trainer for security cameras, support for a ticketing app, and two consumer support teams that mostly answer tickets.
+- A job with a vague title and no description stays hidden until a read brings one. On the copy that's about 20 jobs, nearly all on Workday.
+- Workday opens about 18 more postings a run, an estimated half a minute (not timed on a real run).
