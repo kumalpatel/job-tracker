@@ -178,6 +178,17 @@ export function saveAnswer(jobId: unknown, input: { question?: unknown; source?:
   })
 }
 
+/** The stored ids of the questions to draft (python -m answers takes ids, so their words are never on a command line). */
+export const draftQuestionIds = (jobId: string, questions: Pick<AppQuestion, "text" | "source">[]): number[] => 
+  inTransaction((conn) =>
+    questions.map((q) => {
+      const id = questionId(conn, jobId, q.text, q.source)
+      // Taken off once, but the posting asks it again.
+      conn.prepare("UPDATE application_questions SET removed_at = NULL WHERE id = ? AND removed_at IS NOT NULL").run(id)
+      return id
+    }),
+  )
+
 /** Whether the form requires this one (a salary is only filled in then). */
 export function setRequired(jobId: unknown, question: unknown, source: unknown, required: unknown): AnswersResult {
   if (!job(jobId) || !isText(question, QUESTION_MAX) || !questionKey(question) || (source !== "posting" && source !== "pasted") || typeof required !== "boolean") return no("that question wasn't valid")

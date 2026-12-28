@@ -5,6 +5,7 @@
  * Every answer here is a whole true sentence about you ("I don't need visa sponsorship…"), never a
  * bare Yes or No: a question can be asked either way round ("Can you work without sponsorship?").
  */
+import type { Draft, Drafting } from "./drafting-shared"
 import { questionKind, questionText } from "./question-kind"
 
 /* ---------------- About you ---------------- */
@@ -176,6 +177,7 @@ export type AskKind = "mine" | "fact" | "resume" | "other"
 const MINE = new RegExp(
   [
     String.raw`\b(?:gender|transgender|sexual orientation|lgbt\w*|pronouns?|race(?! conditions?| to\b)|racial|ethnic\w*|hispanic|latin[oax]|national origin|foreign (?:nationals?|contacts?)|religio\w*|marital|spouse|family members?|relatives?|(?:have|any) children|pregnan\w*|disabilit\w*|disabled|neurodiver\w*|(?:medical|health) conditions?|physical limitations?|(?:reasonable )?accommodations?|identify (?:as|yourself)|do you identify|social security)\b`,
+    String.raw`\bbeen (?:fired|terminated|dismissed|let go|sued)\b|\basked to (?:resign|leave)\b|\blawsuits?\b|\b(?:smoke|smoker|nicotine|tobacco|tattoos?|piercings?)\b|\brelated to (?:any(?:one|body)?|some(?:one|body)|a current)\b|\badjustments?\b.{0,30}\b(?:interview|hiring|application|recruitment)\b`,
     String.raw`\b(?:veterans?|armed forces|military|selective service|(?:date|year|place) of birth|birth ?(?:date|year|day)|born|how old|your age|sex|(?:at least|over|are you) (?:18|21)|(?:18|21) (?:years|or older|or over))\b`,
     String.raw`\b(?:convict\w*|felon\w*|misdemeanou?rs?|criminal|crimes?|plea(?:d|ded)?|pled|guilty|arrested|background (?:checks?|investigations?|screening)|in your background|drugs?|marijuana|cannabis|polygraph|credit (?:checks?|history|report)|debar\w*|security clearances?|denied|revoked|renounced?|dual citizen\w*|citizens? of (?:any|another|a country)|(?:countries|other) (?:of )?citizenships?)\b`,
     String.raw`\b(?:agree|acknowledge|attest|consent|permission|certify|signature|sign an?|e-?sign|bound by|terms (?:of|and)|privacy (?:policy|notice)|non-?compete|non-?disclosure|non-?solicit\w*|nda|arbitration|export controls?|itar|u\.?s\.? persons?|restrictive covenants?|conflicts? of interest|government officials?|true and (?:complete|accurate|correct))\b`,
@@ -303,8 +305,13 @@ export type AppQuestion = {
   required: boolean
   /** Your own answer, which nothing else writes over. */
   answer: { text: string; version: string; on: string } | null
+  /** What drafting wrote for it, or why it didn't. Shown only while there's no answer of yours. */
+  draft?: Draft | null
 }
-export type Application = { questions: AppQuestion[]; facts: Facts }
+export type Application = { questions: AppQuestion[]; facts: Facts; drafting: Drafting | null }
+
+/** Whether a question may be sent to Claude for a draft: never a legal or personal one, or one About you answers. */
+export const canDraft = (text: string) => askOf(text).kind === "other"
 
 export const questionKey = (text: string) =>
   questionText(text)

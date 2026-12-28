@@ -62,7 +62,7 @@ class TailorBusy(Exception):
         self.other = other or {}
         what = self.other.get("company") or self.other.get("job")
         super().__init__(
-            "a tailor run is already going" + (f" (for {what})" if what else "") + "; wait for it to finish"
+            (f"a tailor run is already going (for {what})" if what else "a tailor run is already going, or answers are being drafted") + "; wait for it to finish"
         )
 
 

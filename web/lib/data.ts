@@ -20,6 +20,7 @@ import { connection } from "next/server"
 
 import { librarySuggestions, readFacts, readQuestions } from "./answers"
 import type { Application, FactKey, Facts } from "./answers-shared"
+import { withDrafts } from "./drafting"
 import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { parseFilters, parseSources } from "./filters"
 import { safeUrl } from "./format"
@@ -98,8 +99,8 @@ export async function getOutreach(id: string): Promise<Outreach | null> {
  */
 export async function getApplication(id: string): Promise<Application> {
   await connection()
-  if (!isJobId(id) || !hostIsThisComputer(await headers())) return { questions: [], facts: {} }
-  return { questions: readQuestions(id, readTailored(id).latest?.questions ?? []), facts: readFacts() }
+  if (!isJobId(id) || !hostIsThisComputer(await headers())) return { questions: [], facts: {}, drafting: null }
+  return { ...withDrafts(id, readQuestions(id, readTailored(id).latest?.questions ?? [])), facts: readFacts() }
 }
 
 /** How many facts About you are set, for its row in Settings: the facts themselves stay on their page. */

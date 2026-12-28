@@ -33,6 +33,12 @@ describe("what a question is", () => {
     "Can you confirm you will not use AI tools during interviews?", "Are you willing to be on camera to verify you are not using AI?", "May we record your video interview?", "Is your spouse a U.S. citizen?",
     "Do you hold dual citizenship with any other country?", "Has your Public Trust ever been denied or revoked?", "Is there anything in your background that would prevent you from obtaining a Public Trust?",
     "Do you have any physical limitations that would affect travel?", "Have you used marijuana in the last year?", "Do you hold an active security clearance?", "Social Security Number", "What city and state were you born in?",
+    "Are you related to anyone who works here?",
+    "Have you ever been fired or asked to resign?",
+    "Have you ever been sued?",
+    "Do you smoke or use nicotine?",
+    "Do you have tattoos?",
+    "Do you need any adjustments for the interview?",
   ])("legal or personal, always yours: %s", (q) => expect(askOf(q)).toEqual({ kind: "mine", facts: [] }))
 
   it.each([

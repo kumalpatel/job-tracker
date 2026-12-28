@@ -73,6 +73,10 @@ export default async function globalSetup() {
     )
     conn.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, 'applications/2026-12-20-test', ?, ?)").run(asks, now, now)
     process.env.E2E_QUESTIONS_JOB = String(asks)
+    // Drafting: two more jobs, which drafting.spec.ts saves and puts back (not job 2, back-link.spec.ts's).
+    const [draft, rule] = conn.prepare("SELECT id FROM jobs WHERE excluded_reason IS NULL AND duplicate_of IS NULL AND id NOT IN (2, ?, ?) ORDER BY id DESC LIMIT 2").all(job.id, asks) as { id: number }[]
+    process.env.E2E_DRAFT_JOB = String(draft.id)
+    process.env.E2E_RULE_JOB = String(rule.id)
     conn.close()
     mkdirSync(path.join(dir, "resume", "library"), { recursive: true })
     writeFileSync(path.join(dir, "resume", "library", "rules.yaml"), "answers:\n  relocation:\n    willing: true\n")

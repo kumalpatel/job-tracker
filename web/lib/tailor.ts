@@ -18,6 +18,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync 
 import path from "node:path"
 
 import { db, dbPath, localDay, localTime, utcNow } from "./db"
+import { draftingJob } from "./drafting-run"
 import { isAlive, projectDir, uvCommand } from "./run"
 import { putBackRestart, readBatch, readBatchSettings, readPause, readQueuedCount, readUntailoredCount, takeRestart } from "./tailor-batch"
 import { folderPath, readQuestions, resumeOutcome } from "./tailor-files"
@@ -290,6 +291,9 @@ export function restartQueue(): void {
 async function spawnTailor(jobId: string | null): Promise<StartTailorResult> {
   const before = readTailorState()
   if (before.running) return { ok: false, busy: true, state: before }
+  // Drafting answers holds the same lock. The queue waits its turn for it; one job's run would only stop.
+  const drafting = jobId === null ? null : draftingJob()
+  if (drafting) return { ok: false, busy: false, error: `answers for ${drafting.company} are being drafted; try again in a minute` }
   const fileStamp = stampOf(readJson(tailorProgressFile()))
   const project = projectDir()
   const batch = jobId === null

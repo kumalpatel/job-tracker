@@ -130,6 +130,49 @@ async function outreach(jobId) {
   conn.close()
 }
 
+/** `-m answers --job <id> --questions <ids>`: a running row and its step, then what answers/cli.py would store. */
+async function answers(jobId, ids) {
+  const conn = new DatabaseSync(dbFile)
+  const { lastInsertRowid } = conn.prepare("INSERT INTO answer_runs (job_id, state, pid, queued_at, started_at) VALUES (?, 'running', ?, ?, ?)").run(Number(jobId), process.pid, now(), now())
+  const runId = Number(lastInsertRowid)
+  const step = (s) => writeJson(path.join(dir, "answers-progress.json"), { run_id: runId, job_id: Number(jobId), step: s, rewrite: 0, updated_at: now() })
+  step("sort")
+  await sleep(STEP_MS)
+  step("draft")
+  await sleep(STEP_MS)
+  const t = now()
+  const site = conn.prepare("SELECT company, url FROM company_sites ORDER BY rowid DESC LIMIT 1").get()
+  const put = (id, text, reason, sources) =>
+    conn
+      .prepare("INSERT INTO answer_drafts (question_id, run_id, text, reason, sources, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(question_id) DO UPDATE SET run_id = excluded.run_id, text = excluded.text, reason = excluded.reason, sources = excluded.sources, created_at = excluded.created_at")
+      .run(id, runId, text, reason, JSON.stringify(sources), t)
+  conn.exec("BEGIN")
+  for (const id of ids) {
+    const { text } = conn.prepare("SELECT text FROM application_questions WHERE id = ?").get(id)
+    if (/limit/.test(text)) {
+      conn.prepare("UPDATE answer_runs SET state = 'failed', finished_at = ?, error = 'answer' WHERE id = ?").run(t, runId)
+      conn.exec("COMMIT")
+      process.exit(1)
+    }
+    if (/proud/.test(text)) put(id, null, "fact_check", [{ kind: "problem", text: "your team built it, not you alone" }])
+    else if (/products/.test(text) && !site) put(id, null, "no_site", [])
+    else
+      put(id, `Drafted in run ${runId}. I haven't used it yet.`, null, [
+        { kind: "library", label: "Job Tracker", text: "Built a tracker." },
+        { kind: "company", label: "Product: Rocket", text: "Rocket is a small launcher.", url: "https://example.com/rocket", on: t },
+        { kind: "try", text: "Launch one rocket first." },
+      ])
+  }
+  if (site) {
+    conn.prepare("UPDATE company_sites SET state = 'read', checked_at = ? WHERE company = ?").run(t, site.company)
+    conn.prepare("DELETE FROM company_facts WHERE company = ?").run(site.company)
+    conn.prepare("INSERT INTO company_facts (company, url, fact, sentence, checked_at) VALUES (?, 'https://example.com/rocket', 'Product: Rocket', 'Rocket is a small launcher.', ?)").run(site.company, t)
+  }
+  conn.prepare("UPDATE answer_runs SET state = 'done', finished_at = ? WHERE id = ?").run(t, runId)
+  conn.exec("COMMIT")
+  conn.close()
+}
+
 const runFeed = args.some((a) => a.endsWith("run_feed.py"))
 if (has("inbox") && has("--check")) await emailCheck()
 else if (has("inbox") && has("--schedule")) schedule("local.job-tracker.email", after("--schedule") === "on")
@@ -142,3 +185,4 @@ else if (has("tailor") && has("--job")) await tailor(after("--job"))
 // The queue worker a save starts: nothing to do here (the browser tests don't follow the queue).
 else if (has("tailor") && has("--queue")) process.exit(0)
 else if (has("outreach") && has("--job")) await outreach(after("--job"))
+else if (has("answers") && has("--job")) await answers(after("--job"), after("--questions").split(",").map(Number))

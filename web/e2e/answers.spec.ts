@@ -31,7 +31,8 @@ for (const width of [1280, 390]) {
     const section = page.getByRole("region", { name: /Application questions/ })
     await expect(section.getByText("Which of our products is your favorite, and why?")).toBeVisible()
     await expect(row(page, "Do you have a disability?").getByText("Yours to answer")).toBeVisible()
-    await expect(section.getByText(/\bdraft\b/i)).toHaveCount(0)
+    // Nothing is drafted by itself, and the legal question never offers one.
+    await expect(row(page, "Do you have a disability?").getByText(/\bdraft\b/i)).toHaveCount(0)
 
     const paste = section.getByRole("button", { name: "Paste questions" })
     await paste.click()
