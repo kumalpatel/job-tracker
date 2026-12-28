@@ -1,6 +1,6 @@
 """Indeed collector: JobSpy rows → NormalizedJob, with a fake scrape function (no network)."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 import pytest
@@ -162,14 +162,21 @@ def test_search_arguments_ask_indeed_only():
     assert phx["country_indeed"] == "usa"
 
 
-def test_one_failed_search_is_an_error_but_the_others_still_count():
-    scrape = FakeScrape({"software engineer": RuntimeError("blocked"), "data analyst": [row()]})
+def test_the_first_failed_search_stops_indeed_and_keeps_what_it_found():
+    scrape = FakeScrape({"data analyst": [row()], "software engineer": RuntimeError("blocked"), "web developer": [row(id="in-9")]})
+    pauses = []
     result = collect_all(
-        scrape_fn=scrape, searches=[Search("software engineer", PHX), Search("data analyst", PHX)], sleep=lambda s: None
+        scrape_fn=scrape,
+        searches=[Search("data analyst", PHX), Search("software engineer", PHX), Search("web developer", PHX)],
+        sleep=pauses.append,
     )
-    assert len(result.jobs) == 1
-    assert not result.complete
+    assert [c["search_term"] for c in scrape.calls] == ["data analyst", "software engineer"]  # no third search, no retry
+    assert [j.external_id for j in result.jobs] == ["abc123"]
+    assert result.searches_run == 2 and not result.complete
+    assert len(result.errors) == 1
     assert "blocked" in result.errors[0] and "software engineer" in result.errors[0]
+    assert "1 search not run" in result.errors[0]
+    assert pauses == [indeed.PAUSE_SECONDS] == [4.0]
 
 
 def test_jobspy_errors_in_attrs_are_errors():
@@ -193,13 +200,35 @@ def test_default_searches_cover_every_family_and_both_places():
     from job_tracker.models import ROLE_FAMILIES
 
     searches = indeed.default_searches()
-    assert set(indeed.SEARCH_TERMS) == {code for code, _ in ROLE_FAMILIES}
+    turns = [t for turn in indeed.TURNS for t in turn]
+    assert set(indeed.SEARCH_TERMS) | {role_family(t) for t in turns} == {code for code, _ in ROLE_FAMILIES}
     assert {s.place.label for s in searches} == {"Phoenix Metro", "Remote (US)"}
-    assert len(searches) == len(indeed.TERMS) * 2 == len({(s.term, s.place.label) for s in searches})
+    assert len(searches) == (29 + 10) * 2 == len({(s.term, s.place.label) for s in searches})
     # Each term, read as a job title, lands in the family it searches for.
     for family, terms in indeed.SEARCH_TERMS.items():
         for term in terms:
             assert role_family(term.title()) == family, term
+    assert all(role_family(t) for t in turns)  # none searches for jobs the filters would drop
+    assert len(set(turns)) == 30 and not set(turns) & set(indeed.TERMS)
+
+
+def test_the_wider_terms_take_turns_by_the_calendar():
+    days = [date(2026, 12, 28) + timedelta(days=n) for n in range(7)]
+    assert [indeed.TURNS.index(indeed.turn_terms(d)) for d in days] == [0, 1, 2, 0, 1, 2, 0]
+    assert indeed.turn_terms(date(2026, 12, 27)) == indeed.TURNS[2]  # before the first day too
+    # The daily ones come first, every day, so a stop costs the wider ones first.
+    for d in days:
+        terms = [s.term for s in indeed.default_searches(d)][::2]
+        assert terms == [*indeed.TERMS, *indeed.turn_terms(d)]
+    # A day missed still leaves no gap: every group comes back within the 7 days a search covers.
+    assert 2 * len(indeed.TURNS) * 24 <= indeed.HOURS_OLD
+
+
+def test_only_the_wanted_place_is_searched_in_a_turn_too():
+    day = date(2026, 12, 29)
+    only = indeed.searches_for(phoenix=False, remote=True, day=day)
+    assert [s.term for s in only] == [*indeed.TERMS, *indeed.turn_terms(day)]
+    assert {s.place.label for s in only} == {"Remote (US)"}
 
 
 def test_real_jobspy_is_never_called_in_tests():

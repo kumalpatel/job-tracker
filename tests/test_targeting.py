@@ -354,7 +354,7 @@ def test_indeed_runs_only_the_searches_settings_wants(tmp_path, companies_file, 
         assert calls[0] == {}
     else:
         assert {s.place.label for s in calls[0]["searches"]} == places
-        assert len(calls[0]["searches"]) == len(indeed.TERMS)
+        assert len(calls[0]["searches"]) == len(indeed.TERMS) + 10  # the day's turn
 
 
 def test_indeed_is_skipped_when_phoenix_and_remote_are_both_off(tmp_path, companies_file):  # noqa: F811

@@ -1,12 +1,14 @@
 """Indeed, through the open-source `python-jobspy` library (Indeed only; SPEC.md Sources #2).
 
-One run = every search term × every place. Results from different searches that share an Indeed
+One run = the daily search terms, then that day's third of the wider ones (TURNS), × every place. Results from different searches that share an Indeed
 job key are folded into one job.
 
 - JobSpy talks to Indeed's own API, so it does not go through `PoliteFetcher` (no robots.txt
-  check). Kept polite by volume instead: one search at a time with a pause between them (29 terms ×
-  2 places = 58 searches, about 4–5 minutes).
+  check). Kept polite by volume instead: one search at a time with a pause between them (39 terms ×
+  2 places = 78 searches, about 6 minutes).
 - JobSpy reports a failed search in `df.attrs["errors"]` instead of raising; that becomes an error.
+- The first error stops Indeed for the rest of the run, with no retry: it may be a block. What the
+  earlier searches found is kept. The daily terms go first, so a stop costs the wider ones first.
 - `job_url_direct` is the employer's own apply link when Indeed has one. It goes in `apply_url`,
   where discovery reads it.
 - Searches only ask for postings from the last `HOURS_OLD` hours. That keeps the feed fresh, but it
@@ -38,15 +40,43 @@ SEARCH_TERMS: dict[str, tuple[str, ...]] = {
     "devops_cloud": ("devops engineer", "cloud engineer", "site reliability engineer"),
     "qa": ("qa engineer",),
     "security": ("security analyst", "security engineer", "soc analyst"),
-    "it_systems": ("it specialist", "it analyst", "help desk technician", "systems administrator", "network engineer"),
+    "it_systems": ("it specialist", "it analyst", "help desk technician", "systems administrator"),
+    "networks": ("network engineer",),
     "solutions_support": ("solutions engineer", "technical support engineer"),
     # "product engineer" is not searched: around Phoenix it mostly finds manufacturing and chip jobs.
     # The family still catches software product engineer titles found by other searches and boards.
     "product_platform": ("platform engineer",),
 }
-"""Search terms per role family (models.ROLE_FAMILIES). Searches only find candidates: the filters
-decide the family from each job's title."""
+"""The terms searched every day, per role family (models.ROLE_FAMILIES). Searches only find
+candidates: the filters decide the family from each job's title."""
 TERMS: tuple[str, ...] = tuple(t for terms in SEARCH_TERMS.values() for t in terms)
+
+TURNS: tuple[tuple[str, ...], ...] = (
+    (  # Day A
+        "business analyst", "data entry", "solutions consultant", "embedded software engineer", "technical writer",
+        "network technician", "it support specialist", "grc analyst", "test automation engineer", "data center technician",
+    ),
+    (  # Day B
+        "sales engineer", "ux designer", "firmware engineer", "database administrator", "application support analyst",
+        "scrum master", "telecommunications technician", "information security analyst", "salesforce administrator",
+        "cloud administrator",
+    ),
+    (  # Day C
+        "implementation specialist", "business systems analyst", "hardware engineer", "electronics technician",
+        "it project coordinator", "desktop support technician", "noc technician", "erp analyst", "software tester",
+        "information system security officer",
+    ),
+)  # fmt: skip
+"""The wider terms (docs/TECH_ROLES_PLAN.md), one group a day in turn. A search covers HOURS_OLD
+(7 days), so a group that comes round every 3 days misses nothing unless a search hits
+RESULTS_PER_SEARCH, even if the Mac was off on its last day."""
+_FIRST_DAY_A = date(2026, 12, 28)
+
+
+def turn_terms(day: date) -> tuple[str, ...]:
+    """The wider terms for that day. By the calendar, so nothing has to be stored and a second run
+    on the same day searches the same ones."""
+    return TURNS[(day - _FIRST_DAY_A).days % len(TURNS)]
 
 
 @dataclass(frozen=True)
@@ -78,16 +108,17 @@ class Search:
         return f"{self.term!r} in {self.place.label}"
 
 
-def default_searches() -> list[Search]:
-    return [Search(term, place) for term in TERMS for place in PLACES]
+def default_searches(day: date | None = None) -> list[Search]:
+    """The daily terms, then the day's turn (today's by default), each in every place."""
+    return [Search(term, place) for term in (*TERMS, *turn_terms(day or date.today())) for place in PLACES]
 
 
-def searches_for(*, phoenix: bool, remote: bool) -> list[Search]:
+def searches_for(*, phoenix: bool, remote: bool, day: date | None = None) -> list[Search]:
     """The searches Settings wants: the Phoenix one while Phoenix Metro or Casa Grande & Maricopa is
     on (its 50 miles reach both towns; checked against Indeed, Dec 2026), the Remote (US) one while
     remote is on. Tucson and Prescott have no search of their own (they're outside those 50 miles),
     so they only decide what passes the filter."""
-    return [s for s in default_searches() if (s.place.remote and remote) or (not s.place.remote and phoenix)]
+    return [s for s in default_searches(day) if (s.place.remote and remote) or (not s.place.remote and phoenix)]
 
 
 @dataclass
@@ -124,16 +155,19 @@ def collect_all(
 ) -> IndeedResult:
     result = IndeedResult()
     by_key: dict[str, NormalizedJob] = {}
-    for i, search in enumerate(searches if searches is not None else default_searches()):
+    planned = list(searches if searches is not None else default_searches())
+    for i, search in enumerate(planned):
         if i:
             sleep(pause)
         result.searches_run += 1
         try:
             rows = _scrape(search, scrape_fn, results_wanted=results_wanted, hours_old=hours_old)
-        except Exception as exc:  # one search failing must not stop the others
-            result.errors.append(f"indeed {search.label}: {type(exc).__name__}: {exc}")
-            log.warning("  indeed     %-40s ERROR %s", search.label, exc)
-            continue
+        except Exception as exc:  # maybe a block: don't push on, and don't retry (Kumal, Dec 2026)
+            left = len(planned) - i - 1
+            stopped = f" (stopped there, {left} {'search' if left == 1 else 'searches'} not run)" if left else ""
+            result.errors.append(f"indeed {search.label}: {type(exc).__name__}: {exc}{stopped}")
+            log.warning("  indeed     %-40s ERROR %s%s", search.label, exc, stopped)
+            break
         jobs = [j for j in (parse_row(r) for r in rows) if j]
         for job in jobs:
             first = by_key.get(job.external_id)
