@@ -2,7 +2,7 @@
 
 Planned with Kumal on Dec 28, 2026. The tracker finds the questions an application asks, drafts the answers it can, and leaves the rest to Kumal, who reads everything and submits it: the tracker never fills in or sends an application.
 
-**Where it stands:** steps 1 and 2 are built. Step 3 is next, and waits for Kumal's go.
+**Where it stands:** steps 1 to 5 are built. Step 6 (company research) is next, and waits for Kumal's go.
 
 ## Decisions (Kumal, Dec 28, 2026)
 1. **"Needs answers"** shows only when a job really asks for a fact Kumal hasn't given. A condition ("Travel less than 10%") isn't a question. The resume itself still says Ready.
@@ -46,9 +46,18 @@ Planned with Kumal on Dec 28, 2026. The tracker finds the questions an applicati
 Pasted questions are sent, unless a word check on the Mac marks them as legal or personal first.
 
 ## The database (step 3)
-Six new tables: facts, questions, drafts, edits, company facts and drafting runs. No existing table changes. Edits have their own table, which the drafting code never writes to. `rules.yaml` and every `questions.md` are only read.
+Seven new tables (schema v15): `answer_facts`, `application_questions`, `answer_drafts`, `answer_edits`, `answer_runs`, `company_facts`, and `company_sites` (added while building: which site was read for a company and how that went, so a site that blocks isn't asked again for every job). No existing table changes. Edits have their own table, which the drafting code never writes to. `rules.yaml` and every `questions.md` are only read.
 
 Once the code expects the new version, every program refuses the old database until `python -m job_tracker.update_db` has run, the hourly email check included. So the code and the update go in together, between two checks.
+
+## Built so far (steps 3 to 5, Dec 28, 2026)
+- **Questions** come from the newest resume's `questions.md` (read each time) and from what's pasted. A posting's question gets a row only once it's answered or marked, so an answer outlasts tailoring again, even when the wording changes.
+- **Which kind** a question is comes from its wording, on the Mac (`web/lib/answers-shared.ts`). Legal and personal wins over everything else, and the net is wide on purpose.
+- **Answers from facts** are worked out when the page is shown, never stored, so changing a fact changes every job. Each is a whole true sentence, never a bare Yes or No, because a question can be asked either way round. A fact only fills in ways of asking that its sentence directly answers; a question about the past, another person or another country gets none.
+- **Facts:** the ones in How it will work, plus three the real questions showed: where you live, living near an airport, and identity checks.
+- **Where:** About you is its own page (`/settings/about-you`), opened from a row in Settings. It began as a card there, which made Settings too long.
+- **Saving** goes through one route (`/api/answers`), not a server action: the dev server writes server actions' arguments to its log.
+- **Only education** from `rules.yaml` is sent to Claude. The other answers there are offered in About you, to confirm.
 
 ## Steps
 Each is small enough to commit on its own.
@@ -57,9 +66,9 @@ Each is small enough to commit on its own.
 |---|---|---|---|
 | 1 | A flag and 15 points off when the posting requires a degree above a bachelor's | Real postings: required, preferred, "or equivalent", "or 3 years", "bachelor's or master's" | Built |
 | 2 | Conditions and form questions no longer turn on "Needs answers" | The questions already stored | Built |
-| 3 | The database update, and the file limited to Kumal's Mac account | A copy first; every old row compared | |
-| 4 | The questions section: paste, write, edit, copy | Edits survive reloads and tailoring again; scroll tests; 390px | |
-| 5 | The About you facts and the answers they fill in | Made-up facts never appear in a log or in anything sent to Claude | |
+| 3 | The database update, and the file limited to Kumal's Mac account | A copy first; every old row compared | Built |
+| 4 | The questions section: paste, write, edit, copy | Edits survive reloads and tailoring again; scroll tests; 390px | Built |
+| 5 | The About you facts and the answers they fill in | Made-up facts never appear in a log or in anything sent to Claude | Built |
 | 6 | Company research with links | Pretend sites: blocked, disallowed, a redirect to LinkedIn, nearly empty | |
 | 7 | The Draft answers button and the fact check | Traps: a product never used, team work, an invented number | |
 | 8 | Drafting by itself after tailoring | Skip, Undo and the usage limit partway through | |

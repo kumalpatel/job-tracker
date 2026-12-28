@@ -222,6 +222,15 @@ Goal: looks like a professional product designer made it — clean, neat, consis
 - Cloud hosting, accounts/login, mobile app.
 - Weekly email summary (later).
 
+## Application answers (Dec 28, 2026; steps 1 to 5 of docs/ANSWERS_PLAN.md)
+- **Questions** a job asks are in one place, the job page's Application questions: the posting's (from its newest resume's `questions.md`) and the ones I paste from the form. I write, edit and copy an answer to each. The tracker never fills in or sends an application, and nothing is drafted yet.
+- **My answers** are in their own table (`answer_edits`), which only the dashboard writes, when I save. They survive reloads and tailoring again. A tab showing an older answer can't save over a newer one.
+- **About you** (its own page, `/settings/about-you`, opened from a row in Settings that says how many are set; not in the nav): one fact each for work authorization, sponsorship, relocation, travel, where I live, living near an airport, a public trust check, identity checks, being on camera, start date and salary range, with the day I set it. Nothing is set for me; what the resume library says is offered to confirm. Code fills in matching questions from them. A missing one can be answered on the job page, for every job.
+- **Limits:** salary stays blank unless I say the form requires it. Public trust says "I'm willing to go through the process." and never that I can obtain it. A start day that has passed isn't used. A question about the past, someone else or another country gets no answer.
+- **Always mine:** race, gender, disability, veteran status, criminal history, background checks, age, legal agreements and AI rules. They're marked and never filled in.
+- **Privacy:** facts, questions and answers stay in the database, which only my Mac account can read (backups too). They're never sent to Claude or written to a log: errors log only their type and the job's number.
+- **Stored** in seven new tables (schema v15): `answer_facts`, `application_questions`, `answer_edits`, and `answer_runs`, `answer_drafts`, `company_sites` and `company_facts` for the steps to come.
+
 ## Open questions
 - Resume file: `data/resume.md`, the tech version (Markdown), rebuilt from the LaTeX resume with `--sync-resume` (see Pipeline → Resume sync).
 - Accent colour: chosen from 3 candidates shown on `/styleguide`; stored as a single token so it's easy to change.
