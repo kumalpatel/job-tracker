@@ -2,13 +2,14 @@
 
 /**
  * A job's full page: step bar, title, status, progress, an action card for the current status,
- * Why it matched, Check this first, Tailored resume, Reach out (To apply and further), Emails, About the job.
+ * Why it matched, Check this first, Tailored resume, Application questions, Reach out (To apply and further), Emails, About the job.
  */
 import { AlertTriangle, ArrowRight, Bookmark, CalendarClock, Check, ChevronDown, GraduationCap, History, Undo2, X } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef } from "react"
 
+import { ApplicationQuestions } from "@/components/app/application-questions"
 import { OpenedReminder } from "@/components/app/check-in"
 import { MarkAppliedButton, MoveChip, PostingButton, RepostChip } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
@@ -23,6 +24,7 @@ import { chip, focusRing, kicker, press, shell, typeScale } from "@/components/a
 import { Button, buttonVariants } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
+import type { Application } from "@/lib/answers-shared"
 import { formatDate, salaryText } from "@/lib/format"
 import { dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLACE, placeOf, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
 import { backTo, fromLink, HOME_BACK, homeOf, jobHref, readListFilter } from "@/lib/routes"
@@ -36,7 +38,7 @@ import { cn } from "@/lib/utils"
  * `about` is the posting's description and `tailored` its tailored resume, both loaded by the route
  * for this one job (lists don't carry them).
  */
-export function JobPage({ id, about, tailored, emails = [], outreach }: { id: string; about?: string; tailored?: Tailored; emails?: EmailItem[]; outreach?: Outreach }) {
+export function JobPage({ id, about, tailored, emails = [], outreach, application }: { id: string; about?: string; tailored?: Tailored; emails?: EmailItem[]; outreach?: Outreach; application?: Application }) {
   const params = useSearchParams()
   const L = useLifecycle()
   const job = L.get(id)
@@ -137,6 +139,8 @@ export function JobPage({ id, about, tailored, emails = [], outreach }: { id: st
           )}
 
           <TailoredSection job={job} tailored={tailored} />
+
+          {application && <ApplicationQuestions job={job} application={application} tailored={!!tailored?.latest?.present} />}
 
           {outreach && (reachesOut(job.status) || outreach.contacts.length > 0) && (
             <ReachOut job={job} outreach={outreach} resumePdf={tailored?.latest?.present ? `/api/tailor/pdf/${tailored.latest.id}` : null} />

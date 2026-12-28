@@ -17,6 +17,6 @@ export default defineConfig({
     setupFiles: ["./tests/setup.ts"],
     // Saving a job to To apply starts the tailor queue's worker: in tests that must never be the
     // real uv (it would tailor with Claude). Tests that spawn on purpose set their own fake.
-    env: { JOB_TRACKER_UV: "/usr/bin/true" },
+    env: { JOB_TRACKER_UV: "/usr/bin/true", TAILOR_RESUME_DIR: "/nonexistent" },
   },
 })

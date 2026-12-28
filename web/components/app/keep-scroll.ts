@@ -3,7 +3,8 @@
  * starts until a moment after the new data has rendered, a frame where the page has jumped without
  * you (content briefly collapsing, then coming back) is put back to where you were.
  *
- * "Where you were" is the jobs you were looking at: the first job row on screen stays at the same
+ * The row you just used (marked `data-hold`: a question, a fact) stays put, if it's on screen. Otherwise
+ * "where you were" is the jobs you were looking at: the first job row on screen stays at the same
  * height on screen, even when new matches land above it. If that job has left the list, it's the
  * same scroll position instead.
  *
@@ -28,18 +29,23 @@ export type ScrollHold = {
   stop: () => void
 }
 
-/** The first job row on screen (its title link, marked `data-job-link`), and how far down the screen it is. */
-function anchorOf(win: Window): { id: string; top: number } | null {
+type Anchor = { mark: "hold" | "job-link"; id: string; top: number }
+
+/** The row in use (`data-hold`), else the first job row on screen (its title link, `data-job-link`), and how far down the screen it is. */
+function anchorOf(win: Window): Anchor | null {
+  const used = win.document.activeElement?.closest<HTMLElement>("main [data-hold]")
+  const at = used?.getBoundingClientRect()
+  if (used && at && at.height > 0 && at.bottom > 0 && at.top < win.innerHeight) return { mark: "hold", id: used.dataset.hold ?? "", top: at.top }
   for (const el of Array.from(win.document.querySelectorAll<HTMLElement>("main [data-job-link]"))) {
     const r = el.getBoundingClientRect()
-    if (r.height > 0 && r.bottom > 0 && r.top < win.innerHeight) return { id: el.dataset.jobLink ?? "", top: r.top }
+    if (r.height > 0 && r.bottom > 0 && r.top < win.innerHeight) return { mark: "job-link", id: el.dataset.jobLink ?? "", top: r.top }
   }
   return null
 }
 
 /** Where the page should be now to keep the anchor job where it was on screen; null if it's gone. */
-function anchorTarget(win: Window, a: { id: string; top: number }): number | null {
-  const el = Array.from(win.document.querySelectorAll<HTMLElement>(`main [data-job-link="${CSS.escape(a.id)}"]`)).find((e) => e.getClientRects().length > 0)
+function anchorTarget(win: Window, a: Anchor): number | null {
+  const el = Array.from(win.document.querySelectorAll<HTMLElement>(`main [data-${a.mark}="${CSS.escape(a.id)}"]`)).find((e) => e.getClientRects().length > 0)
   return el ? win.scrollY + el.getBoundingClientRect().top - a.top : null
 }
 

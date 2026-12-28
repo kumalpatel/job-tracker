@@ -15,8 +15,11 @@ import { readFileSync, statSync } from "node:fs"
 import path from "node:path"
 
 import { cacheLife, cacheTag } from "next/cache"
+import { headers } from "next/headers"
 import { connection } from "next/server"
 
+import { librarySuggestions, readFacts, readQuestions } from "./answers"
+import type { Application, FactKey, Facts } from "./answers-shared"
 import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { parseFilters, parseSources } from "./filters"
 import { safeUrl } from "./format"
@@ -25,6 +28,7 @@ import { readEmailState, readHomeEmails, readJobEmails } from "./email"
 import type { EmailInfo, EmailItem, EmailState } from "./email-shared"
 import { readFollowups, readOutreach } from "./outreach"
 import type { Followup, Outreach } from "./outreach-shared"
+import { hostIsThisComputer } from "./same-origin"
 import { readTailored, readTailorState, readToApplyResumes } from "./tailor"
 import { readBatch, readBatchFailure, readBatchSettings, readQueuedCount, readToday, readUntailoredCount } from "./tailor-batch"
 import type { BatchSummary, Tailored, TailorBatchInfo, ToApplyResume } from "./tailor-shared"
@@ -86,6 +90,29 @@ export async function getJobEmails(id: string): Promise<EmailItem[]> {
 export async function getOutreach(id: string): Promise<Outreach | null> {
   await connection()
   return isJobId(id) ? readOutreach(id) : null
+}
+
+/**
+ * A job's application questions with your answers, and the facts About you that fill some in. Personal: read
+ * per request, never cached, and only for a page opened on this computer.
+ */
+export async function getApplication(id: string): Promise<Application> {
+  await connection()
+  if (!isJobId(id) || !hostIsThisComputer(await headers())) return { questions: [], facts: {} }
+  return { questions: readQuestions(id, readTailored(id).latest?.questions ?? []), facts: readFacts() }
+}
+
+/** How many facts About you are set, for its row in Settings: the facts themselves stay on their page. */
+export async function getFactsSet(): Promise<number> {
+  await connection()
+  return hostIsThisComputer(await headers()) ? Object.keys(readFacts()).length : 0
+}
+
+/** The About you page: what you've set, and what your resume library already says. */
+export async function getAboutYou(): Promise<{ facts: Facts; suggestions: Partial<Record<FactKey, string>> }> {
+  await connection()
+  if (!hostIsThisComputer(await headers())) return { facts: {}, suggestions: {} }
+  return { facts: readFacts(), suggestions: librarySuggestions() }
 }
 
 /** Home's Follow-ups due (nudges, check-ins, thank-yous due today or earlier). */

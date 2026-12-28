@@ -2,7 +2,7 @@
 
 /**
  * The job page's Tailored resume section (DESIGN.md, Job page: Tailored resume): the Tailor button,
- * the step while it runs, the resume it made (PDF, keyword match, questions), what tailoring again
+ * the step while it runs, the resume it made (PDF, keyword match, suggestions), what tailoring again
  * does, and what stopped it when it fails. Plus the header's "Needs answers" chip.
  */
 import { AlertTriangle, Check, ChevronDown, FileText, LoaderCircle, MessageCircleQuestion, WandSparkles } from "lucide-react"
@@ -29,7 +29,7 @@ import {
 import type { Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-import { busyButton, chip, focusRing, kicker, press, typeScale } from "./styles"
+import { busyButton, chip, focusRing, kicker, press } from "./styles"
 import { useTailor } from "./tailor-provider"
 
 /** A keyword chip that wraps a long term onto more lines instead of cutting it (390px). */
@@ -48,7 +48,7 @@ export function NeedsAnswersChip({ tailored }: { tailored?: Tailored }) {
   const latest = tailored?.latest
   if (!latest?.present || !latest.needsAnswers) return null
   return (
-    <a href="#tailor-questions" className={cn(chip, "gap-1 bg-warning/10 text-warning transition-colors hover:bg-warning/12", focusRing)}>
+    <a href="#questions" className={cn(chip, "gap-1 bg-warning/10 text-warning transition-colors hover:bg-warning/12", focusRing)}>
       <MessageCircleQuestion className="size-3.5" aria-hidden />
       Needs answers
     </a>
@@ -184,11 +184,7 @@ function Result({ resume, sent }: { resume: TailoredResume; sent: TailoredResume
       </p>
     )
   }
-  const toAnswer = askedQuestions(resume.questions, "resume")
-  const forApplication = [
-    { heading: "Answer in your own words", items: askedQuestions(resume.questions, "written") },
-    { heading: "Conditions and form questions", items: askedQuestions(resume.questions, "condition") },
-  ].filter((s) => s.items.length > 0)
+  const toAnswer = askedQuestions(resume.questions, "resume").length
   const suggestions = resume.questions.filter((s) => !isBlocking(s))
   return (
     <div className="flex flex-col gap-6">
@@ -212,27 +208,20 @@ function Result({ resume, sent }: { resume: TailoredResume; sent: TailoredResume
 
       {resume.keywords && <Keywords k={resume.keywords} />}
 
-      <div id="tailor-questions" className="scroll-mt-20">
-        <h3 className={cn(typeScale.sectionTitle, "flex items-center gap-2")}>
-          Questions to answer
-          {toAnswer.length > 0 && <span className={cn(chip, "bg-muted text-foreground tabular-nums")}>{toAnswer.length}</span>}
-        </h3>
-        {toAnswer.length === 0 ? (
-          <p className="mt-1 text-sm text-muted-foreground">{forApplication.length ? "None that would change your resume. It's ready." : "No questions. This resume is ready."}</p>
+      <div>
+        {toAnswer > 0 ? (
+          <p className="text-sm">
+            <span className="font-semibold">
+              {toAnswer} {toAnswer === 1 ? "question" : "questions"} could change this resume.
+            </span>{" "}
+            <a href="#questions" className={linkClass}>
+              See Application questions
+            </a>
+          </p>
         ) : (
-          <>
-            <QuestionLists sections={[{ heading: "Questions the job asks", items: toAnswer }]} className="mt-3" />
-            <p className="mt-3 text-sm text-muted-foreground">To answer one, add it to your library, then tailor again.</p>
-          </>
+          <p className="text-sm text-muted-foreground">Nothing the job asks would change this resume. It&apos;s ready.</p>
         )}
         {suggestions.length > 0 && <Suggestions key={resume.id} sections={suggestions} />}
-        {forApplication.length > 0 && (
-          <div className="mt-6">
-            <h3 className={typeScale.sectionTitle}>For your application</h3>
-            <p className="mt-1 text-sm text-muted-foreground">These don&apos;t change your resume. Have your answers ready when you apply.</p>
-            <QuestionLists sections={forApplication} className="mt-3" />
-          </div>
-        )}
       </div>
     </div>
   )

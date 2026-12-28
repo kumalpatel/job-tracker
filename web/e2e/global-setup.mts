@@ -62,7 +62,20 @@ export default async function globalSetup() {
     const addDraft = conn.prepare("INSERT INTO outreach_drafts (job_id, kind, text, original, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
     for (const [kind, text] of Object.entries(drafts)) addDraft.run(job.id, kind, text, text, now, now)
     process.env.E2E_OUTREACH_JOB = String(job.id)
+    // Application questions: a saved job whose tailored resume lists what the posting asks, and a made-up library.
+    const asks = (conn.prepare("SELECT id FROM jobs WHERE status = 'saved' AND id != ? ORDER BY id LIMIT 1").get(job.id) as { id: number }).id
+    const folder = path.join(dir, "applications", "2026-12-20-test")
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(path.join(folder, "resume.pdf"), "%PDF-1.4")
+    writeFileSync(
+      path.join(folder, "questions.md"),
+      "## Questions the job asks\n\n- [ ] The job asks: Able to travel less than 10%?\n- [ ] The job asks: Willing to be on camera during virtual interviews?\n- [ ] The job asks: Which of our products is your favorite, and why?\n- [ ] The job asks: Do you have a disability?\n",
+    )
+    conn.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, 'applications/2026-12-20-test', ?, ?)").run(asks, now, now)
+    process.env.E2E_QUESTIONS_JOB = String(asks)
     conn.close()
+    mkdirSync(path.join(dir, "resume", "library"), { recursive: true })
+    writeFileSync(path.join(dir, "resume", "library", "rules.yaml"), "answers:\n  relocation:\n    willing: true\n")
     mkdirSync(path.join(dir, "agents"), { recursive: true })
     const fakeUv = path.join(WEB, "e2e", "fake-uv.mjs")
     chmodSync(fakeUv, 0o755)
@@ -74,6 +87,7 @@ export default async function globalSetup() {
       JOB_TRACKER_PROJECT: dir,
       JOB_TRACKER_AGENTS_DIR: path.join(dir, "agents"),
       JOB_TRACKER_MAC_TZ: "America/Phoenix",
+      TAILOR_RESUME_DIR: path.join(dir, "resume"),
       NEXT_DIST_DIR: ".next-e2e",
     }
     // For the tests that start a check "from elsewhere" (Playwright passes this to its workers).

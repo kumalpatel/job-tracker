@@ -46,11 +46,14 @@ export async function jsonBody(req: Request): Promise<unknown | null> {
 export function onThisComputer(headers: Headers): boolean {
   const site = headers.get("sec-fetch-site")
   if (site !== null && site !== "same-origin" && site !== "none") return false
-  let hostname = ""
+  return hostIsThisComputer(headers)
+}
+
+/** The Host alone: for a page that shows personal facts, which a link from anywhere may open. */
+export function hostIsThisComputer(headers: Headers): boolean {
   try {
-    hostname = new URL(`http://${headers.get("host") ?? ""}`).hostname
+    return LOOPBACK.has(new URL(`http://${headers.get("host") ?? ""}`).hostname)
   } catch {
     return false
   }
-  return LOOPBACK.has(hostname)
 }

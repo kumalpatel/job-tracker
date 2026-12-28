@@ -94,7 +94,7 @@ describe("the Tailored resume section", () => {
     renderJob({ tailored: { latest: resume({ needsAnswers: false, questions: resume().questions.slice(1) }), sent: null, plan: { kind: "replace" } } })
     await flush()
     expect(screen.queryByRole("link", { name: "Needs answers" })).not.toBeInTheDocument()
-    expect(section().getByText("No questions. This resume is ready.")).toBeInTheDocument()
+    expect(section().getByText("Nothing the job asks would change this resume. It's ready.")).toBeInTheDocument()
     const toggle = section().getByRole("button", { name: "Suggestions (2)" })
     expect(toggle).toHaveAttribute("aria-expanded", "false")
     expect(section().getByText("Library additions to consider")).not.toBeVisible()
@@ -104,17 +104,13 @@ describe("the Tailored resume section", () => {
     expect(section().getByText(/GraphQL \(required keyword\)/)).toBeVisible()
   })
 
-  it("conditions and questions about the company: shown for the application, no chip, the resume is ready", async () => {
+  it("conditions and questions about the company: no chip, the resume is ready, and they aren't listed here", async () => {
     const items = ["The job asks: Able to travel less than 10%?", "The job asks: Which of our products is your favorite, and why?"]
     renderJob({ tailored: { latest: resume({ needsAnswers: false, questions: [{ heading: "Questions the job asks", items }] }), sent: null, plan: { kind: "replace" } } })
     await flush()
-    const s = section()
     expect(screen.queryByRole("link", { name: "Needs answers" })).not.toBeInTheDocument()
-    expect(s.getByText("None that would change your resume. It's ready.")).toBeInTheDocument()
-    expect(s.getByRole("heading", { name: "For your application" })).toBeInTheDocument()
-    expect(s.getByText("Able to travel less than 10%?")).toBeVisible()
-    expect(s.getByText("Which of our products is your favorite, and why?")).toBeVisible()
-    expect(s.queryByText(/The job asks:/)).not.toBeInTheDocument()
+    expect(section().getByText("Nothing the job asks would change this resume. It's ready.")).toBeInTheDocument()
+    expect(section().queryByText(/travel less than/)).not.toBeInTheDocument()
   })
 
   it("while Claude's usage limit is reached: still tailors by hand, and says it may stop too", async () => {
@@ -160,11 +156,12 @@ describe("the Tailored resume section", () => {
     expect(s.getByText("No keywords gained.")).toBeInTheDocument()
     expect(s.getByText("You might have these · see Suggestions below")).toBeInTheDocument()
     expect(s.getByText("Your library says you've never used these")).toBeInTheDocument()
-    expect(s.getByRole("heading", { name: /Questions to answer/ })).toHaveTextContent("Questions to answer1") // suggestions aren't counted
+    expect(s.getByText("1 question could change this resume.")).toBeInTheDocument() // suggestions aren't counted
+    expect(s.getByRole("link", { name: "See Application questions" })).toHaveAttribute("href", "#questions")
     expect(s.getByRole("button", { name: "Suggestions (2)" })).toBeInTheDocument()
     expect(s.getByText("Tailoring again replaces this resume.")).toBeInTheDocument()
     expect(s.getByRole("button", { name: "Tailor again" })).not.toHaveAttribute("aria-disabled")
-    expect(screen.getByRole("link", { name: "Needs answers" })).toHaveAttribute("href", "#tailor-questions")
+    expect(screen.getByRole("link", { name: "Needs answers" })).toHaveAttribute("href", "#questions")
   })
 
   it("after applying: says it makes a new copy, and links the one you sent", async () => {

@@ -9,6 +9,7 @@ export const ROUTES = {
   toApply: "/to-apply",
   applications: "/applications",
   settings: "/settings",
+  aboutYou: "/settings/about-you",
   styleguide: "/styleguide",
 } as const
 
@@ -127,6 +128,8 @@ export function backTo(url: string | null, titleOf: (id: string) => string | nul
       return { ...fromLink("applications", isStage(stage) ? stage : null), href: url }
     case ROUTES.settings:
       return { label: "Settings", href: url }
+    case ROUTES.aboutYou:
+      return { label: "About you", href: url }
     case ROUTES.styleguide:
       return { label: "Styleguide", href: url }
     default:

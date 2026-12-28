@@ -2,7 +2,7 @@
 
 /**
  * Settings: What to look for (filters + score cutoff), Untouched jobs (aging), Where jobs come
- * from, Your resume. Each shows a live "Right now: …" count where it changes the lists.
+ * from, Your resume, and a row that opens About you (/settings/about-you). Each shows a live "Right now: …" count where it changes the lists.
  *
  * The cutoff and aging rule change the lists live and are saved to the database. The filters
  * (most years a job can require, places, remote) are saved too and read by every run: a change
@@ -12,28 +12,32 @@
  * check and the daily 7:00 switch. A check is started from Refresh in the top bar.
  */
 import { CircleCheck, CircleDashed, CirclePause, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
+import Link from "next/link"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { EmailSettings } from "@/components/app/email-settings"
 import { PageHeader } from "@/components/app/page-parts"
 import { useRun } from "@/components/app/run-provider"
+import { leaveSettings, useSettingsSpot } from "@/components/app/settings-spot"
 import { batchWhen } from "@/components/app/tailored-batch"
 import { useTailor } from "@/components/app/tailor-provider"
 import { WhereChip } from "@/components/app/where-chip"
 import { busyButton, focusRing, press, shell, TIER_STYLE, typeScale } from "@/components/app/styles"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import type { WriteResult } from "@/lib/actions"
+import { FACTS } from "@/lib/answers-shared"
 import { isFiltersInput, PLACE_KEYS, PLACE_LABEL, REMOTE_LABEL, sameFilters, withPlacesFrom, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
 import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
 import { BATCH_MAX, batchHeadline, batchStep, batchStopped, pauseByHand, pauseRest, type TailorBatchInfo } from "@/lib/tailor-shared"
+import { ROUTES } from "@/lib/routes"
 import type { Filters, HiddenJob, PausedCompany, Resume, SourceInfo, SourceKey } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -57,6 +61,7 @@ export function SettingsPage({
   sources,
   resume,
   tailorBatch,
+  factsSet,
   writes,
 }: {
   filters: Filters
@@ -72,6 +77,8 @@ export function SettingsPage({
   resume: Resume
   /** Resume tailoring; without it (the styleguide) the card isn't shown. */
   tailorBatch?: TailorBatchInfo
+  /** How many facts About you are set; without it (the styleguide) the row isn't shown. */
+  factsSet?: number
   writes?: SettingsWrites
 }) {
   const { cutoff, counts } = useLifecycle()
@@ -83,9 +90,10 @@ export function SettingsPage({
     const id = window.location.hash.slice(1)
     if (id) document.getElementById(id)?.scrollIntoView({ block: "start" })
   }, [])
+  useSettingsSpot()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, resume tailoring, email, and your resume.</PageHeader>
+      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, resume tailoring, email, your resume, and the facts forms ask about you.</PageHeader>
 
       {/* grid-cols-1 (minmax(0, 1fr)): a long line inside can't widen the page on phones. */}
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
@@ -109,6 +117,7 @@ export function SettingsPage({
           <Card id="resume" title="Your resume" note="The score on every job comes from this.">
             <ResumePanel resume={resume} />
           </Card>
+          {factsSet !== undefined && <AboutYouRow set={factsSet} />}
           <Card id="email" title="Email" note="Catches hiring emails in your Gmail, so you never miss an interview. Read-only: it never sends, deletes or changes mail.">
             <EmailSettings />
           </Card>
@@ -177,6 +186,25 @@ function Card({ id, title, note, children }: { id: string; title: string; note: 
       </h2>
       <p className="mb-5 text-sm text-muted-foreground">{note}</p>
       {children}
+    </section>
+  )
+}
+
+/** The facts application forms ask for have their own page. */
+function AboutYouRow({ set }: { set: number }) {
+  return (
+    <section id="about-you" aria-labelledby="about-you-h" className="flex scroll-mt-20 items-center justify-between gap-4 rounded-3xl border bg-card p-5 md:p-6">
+      <div className="min-w-0">
+        <h2 id="about-you-h" className="text-2xl font-black tracking-tight">
+          About you
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          <span className="font-semibold text-foreground tabular-nums">{set}</span> of {FACTS.length} set
+        </p>
+      </div>
+      <Link href={ROUTES.aboutYou} onClick={leaveSettings} aria-label={`${set ? "Edit" : "Set up"} About you`} className={cn(buttonVariants({ variant: "outline" }), "shrink-0", press)}>
+        {set ? "Edit" : "Set up"}
+      </Link>
     </section>
   )
 }
