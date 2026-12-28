@@ -131,7 +131,7 @@ Auto-apply or form filling, company research beyond the job post, multiple resum
 
 ## Working rules for Claude Code
 Same as SPEC.md: plan first and wait for my go, flag scope creep, ask instead of guessing, and never overwrite library files or delete anything without explicit confirmation.
-- **Only questions that could change the resume block** (Kumal, Dec 28, 2026; narrows the next one): most jobs marked Needs answers only stated conditions. No `questions.md` was rewritten and nothing was tailored again: the dashboard sorts the questions each time it reads them. Drafted answers come later (docs/ANSWERS_PLAN.md).
+- **Only questions that could change the resume block** (Kumal, Dec 28, 2026; narrows the next one): most jobs marked Needs answers only stated conditions. No `questions.md` was rewritten and nothing was tailored again: the dashboard sorts the questions each time it reads them. Drafting answers is its own feature (SPEC.md, Application answers); it holds `data/tailor.lock` while it runs, so the queue waits for it.
 - **Only education from `rules.yaml` is sent to Claude** (Kumal, Dec 28, 2026): work authorization, sponsorship, relocation and salary stay on the Mac. A question about one of those is left unanswered in `questions.md`, and the job page answers it from About you.
 - **Only the job's own questions block** (Kumal, late Dec 2026): 12 of 13 resumes said Needs answers, mostly for suggestions. Rejected: fact-check claims as blockers too (the finished resume no longer has them).
 - **Wait out a usage limit** (Kumal, late Dec 2026): each save during one started a run that failed the same way. Rejected: a worker left asleep until the reset (it would hold the queue for hours and die with a restart).

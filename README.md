@@ -110,7 +110,7 @@ Phase 1 of [TAILORING_SPEC.md](TAILORING_SPEC.md): the resume only, no cover let
 - **Nothing is made up.** Everything comes from `~/Projects/resume/library/`, which is only read. Job bullets can be reworded toward the job's language, but each keeps the id of the library bullet it came from. Projects always print their one-sentence library summary as written, never bullets. The fact check sees only the library and the finished claims; anything it can't back is rewritten (at most 2 times), and if it still fails nothing is written.
 - **One page, always.** If the PDF runs over, the weakest bullet goes and it builds again. Fonts and spacing never shrink, every Work Experience job keeps at least one bullet, and Additional Experience and projects stay. If it still won't fit, it stops and asks you what to cut (exit code 4).
 - **Keyword match** (0–100): how many of the job's skills, tools and title words appear in the text pulled out of the PDF, with required ones counting double. Your base resume and the tailored one are scored against the same job. The writer never sees the score: a keyword you might have becomes a question, and one your library says you've never used stays missing.
-- **Questions** go in `questions.md`. Only things the job itself asks that the library can't answer, and that could change the resume, mark it as needing answers. They're all in the job page's Application questions, where you write and copy your answers. The rest are suggestions: requirements the library doesn't cover, claims the fact check caught (already rewritten or dropped), keywords you might have, and library additions.
+- **Questions** go in `questions.md`. Only things the job itself asks that the library can't answer, and that could change the resume, mark it as needing answers. They're all in the job page's Application questions, where you write and copy your answers, or press **Draft answers** for fact-checked drafts with their sources (it reads the company's own website; `python -m answers`). The rest are suggestions: requirements the library doesn't cover, claims the fact check caught (already rewritten or dropped), keywords you might have, and library additions.
 
 **Application questions** (job page): the posting's questions, plus any you paste from the form, one a line. Settings → **About you** → Edit opens a page with the facts forms keep asking (work authorization, travel, start date…); set each once and it fills in matching questions on every job. These stay in the database, which only your Mac account can read, and are never logged or sent to Claude.
 
@@ -162,6 +162,7 @@ All in `data/logs/`:
 | `email.log` | Every hourly email check, appended. (The check after 7:00 AM is in `daily.log`.) |
 | `last-email-check.log` | The last "Check email now" from Settings. Overwritten each time. |
 | `last-outreach.log` | The last "Write drafts" from a job page. Overwritten each time. |
+| `last-answers.log` | The last "Draft answers" from a job page: job numbers, steps and error types only. Overwritten each time. |
 
 Each check ends with a table per source: found, after dedupe, after filters and new. Each check is also recorded in the database (`runs`, `run_sources`), which is where Settings gets "Last checked…" and each source's status.
 

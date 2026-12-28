@@ -2,7 +2,7 @@
 
 Planned with Kumal on Dec 28, 2026. The tracker finds the questions an application asks, drafts the answers it can, and leaves the rest to Kumal, who reads everything and submits it: the tracker never fills in or sends an application.
 
-**Where it stands:** steps 1 to 5 are built. Step 6 (company research) is next, and waits for Kumal's go.
+**Where it stands:** steps 1 to 7 are built. Step 8 (drafting by itself after tailoring) is next, and waits for Kumal's go. Until then, drafting only happens when Kumal presses the button.
 
 ## Decisions (Kumal, Dec 28, 2026)
 1. **"Needs answers"** shows only when a job really asks for a fact Kumal hasn't given. A condition ("Travel less than 10%") isn't a question. The resume itself still says Ready.
@@ -34,12 +34,13 @@ Planned with Kumal on Dec 28, 2026. The tracker finds the questions an applicati
 5. **Fact check:** a separate call compares each draft with the library and the company facts. After two rewrites that still fail, there's no draft, and it says why.
 6. The job page's "Application questions" section shows each question with its answer, where it came from, Copy and Edit, and a way to paste more questions.
 
-**When it runs:** after a saved job is tailored, only if there's something to draft; from a Draft answers button; and after questions are pasted. About 30 to 60 seconds a job, plus 10 to 20 for research, and about 3 calls on the Claude plan (estimates). Fact answers use none. The usage-limit pause applies.
+**When it runs:** after a saved job is tailored, only if there's something to draft; from a Draft answers button; and after questions are pasted. Measured on Dec 28, 2026: 10 seconds for a question that isn't about the company, 30 to 50 with research and a rewrite, and 3 to 7 calls on the Claude plan. Fact answers use none. The usage-limit pause applies.
 
 ## What is sent to Claude
 | Step | Sent | Not sent |
 |---|---|---|
 | Sort the questions | The question text, company and job title | Anything about Kumal |
+| Pick the company's facts | The text of its public pages, and its name | Anything about Kumal or the job |
 | Draft | The written questions, the posting, the library (with its limits), company facts | Saved facts, name, email and phone |
 | Fact check | The drafts, the library, company facts | The posting, saved facts |
 
@@ -59,6 +60,15 @@ Once the code expects the new version, every program refuses the old database un
 - **Saving** goes through one route (`/api/answers`), not a server action: the dev server writes server actions' arguments to its log.
 - **Only education** from `rules.yaml` is sent to Claude. The other answers there are offered in About you, to confirm.
 
+## Built so far (steps 6 and 7, Dec 28, 2026)
+- **Whose site:** only one the posting or its apply link names, and whose name fits the company's. An email address counts as naming its site. Job boards and social sites never count. Anything less certain is asked for on the job page.
+- **Facts** (`research/`) are the page's own sentences, never Claude's words: Claude points at a sentence, and code keeps it only if it's on that page whole, with a product's name only if it's beside it. Kept 30 days, and at most 30 requests and 90 seconds a reading; a site that was down is tried again after a day.
+- **Drafting** (`answers/`) uses the tables from step 3 as they are. It holds `tailor.lock`, so it's never beside tailoring, and the tailor queue waits for it.
+- **Before the fact check, code refuses** links, claims of having used a product, numbers in neither the library nor the company facts, and stock phrases. A question that names a product must say it hasn't been used yet, and what to try first.
+- **"Could change your resume" questions** aren't drafted: their answer belongs in the library.
+- **Any employer rule about candidates using AI counts,** one only about interviews too. The posting's own sentence is quoted; a rule written in one of the form's questions counts too. Anthropic's rule is known without it.
+- **A question without a draft says why.** A new try that fails leaves the earlier draft.
+
 ## Steps
 Each is small enough to commit on its own.
 
@@ -69,8 +79,8 @@ Each is small enough to commit on its own.
 | 3 | The database update, and the file limited to Kumal's Mac account | A copy first; every old row compared | Built |
 | 4 | The questions section: paste, write, edit, copy | Edits survive reloads and tailoring again; scroll tests; 390px | Built |
 | 5 | The About you facts and the answers they fill in | Made-up facts never appear in a log or in anything sent to Claude | Built |
-| 6 | Company research with links | Pretend sites: blocked, disallowed, a redirect to LinkedIn, nearly empty | |
-| 7 | The Draft answers button and the fact check | Traps: a product never used, team work, an invented number | |
+| 6 | Company research with links | Pretend sites: blocked, disallowed, a redirect to LinkedIn, nearly empty | Built |
+| 7 | The Draft answers button and the fact check | Traps: a product never used, team work, an invented number | Built |
 | 8 | Drafting by itself after tailoring | Skip, Undo and the usage limit partway through | |
 | 9 | Greenhouse's form questions | A saved copy of a real form | |
 
