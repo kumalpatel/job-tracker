@@ -35,7 +35,7 @@ from .collectors._common import BoardJobs, BoardStopped
 from .collectors.indeed import IndeedResult
 from .discovery import boards_in, is_short_link, parse_board_url
 from .fetch import Blocked, BoardNotFound, Fetcher, FetchError, HostDown, RedirectResolver, RobotsDisallowed
-from .models import ATS_NAMES, UNKNOWN_COMPANY, CollectorError, NormalizedJob
+from .models import ATS_NAMES, UNKNOWN_COMPANY, CollectorError, NormalizedJob, Skipped
 from .targeting import DEFAULT as DEFAULT_TARGETING
 from .targeting import Targeting
 
@@ -73,6 +73,8 @@ class RunSummary:
     short_links_looked_up: int = 0
     short_links_to_boards: int = 0
     """Short links looked up this run, and how many of those pointed at a board we can read."""
+    not_missed: set[int] = field(default_factory=set)
+    """Stored jobs a board may still list as a posting without a link (db.could_be_skipped)."""
     checks: int = 0
     failed_checks: int = 0
     """Boards plus Indeed: how many were checked and how many of those failed."""
@@ -145,7 +147,7 @@ def run_feed(
             _harvest(conn, summary, jobs, fetcher, collect_fn, sources, now)
 
         tell("processing", None, None)
-        summary.stages = db.process_run(conn, run_id, now=now())
+        summary.stages = db.process_run(conn, run_id, now=now(), not_missed=summary.not_missed)
     except BaseException as exc:  # includes KeyboardInterrupt: still close the run row
         fatal = (
             "interrupted"
@@ -191,6 +193,8 @@ class _BoardResult:
     http_status: int | None = None
     note: str | None = None
     """Why a board that answered wasn't read to the end."""
+    skipped: tuple[Skipped, ...] = ()
+    """Postings it listed that couldn't be stored (no link)."""
     blocked: bool = False
     duration_ms: int = 0
 
@@ -202,7 +206,7 @@ def _collect_board(company: db.Company, fetcher: Fetcher, collect_fn: CollectFn,
     try:
         result.jobs = collect_fn(company.ats, company.slug, fetcher, company.name, **extra)
         if isinstance(result.jobs, BoardJobs):
-            result.note = result.jobs.note
+            result.note, result.skipped = result.jobs.note, result.jobs.skipped
     except Exception as exc:  # one board failing must never stop the run
         result.error, result.http_status = _describe(exc)
         cause = exc.cause if isinstance(exc, BoardStopped) else exc
@@ -256,6 +260,10 @@ def _store_board(
             )
         except sqlite3.Error:
             log.exception("run %s: could not record the failure either", summary.run_id)
+    if error is None and result.skipped:
+        kept = db.could_be_skipped(conn, summary.run_id, company.id, result.skipped)
+        summary.not_missed |= kept
+        log.info("  %s/%s: %d skipped; %d stored jobs could be one of them and stay as they are", company.ats, company.slug, len(result.skipped), len(kept))
     summary.companies_checked += 1
     summary.checks += 1
     summary.jobs_found += len(jobs)

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from . import dedupe, filters, targeting
-from .models import ATS_NAMES, EMPLOYMENT_TYPES, ROLE_FAMILIES, SALARY_PERIODS, NormalizedJob
+from .models import ATS_NAMES, EMPLOYMENT_TYPES, ROLE_FAMILIES, SALARY_PERIODS, NormalizedJob, Skipped, same_posting
 
 log = logging.getLogger(__name__)
 
@@ -1089,6 +1089,26 @@ def record_board_result(
     return new
 
 
+def could_be_skipped(conn: sqlite3.Connection, run_id: int, company_id: int, skipped: Iterable[Skipped]) -> set[int]:
+    """The company's open jobs this run didn't see that could be one of the postings its board listed
+    without a link, id or title. Matched by the posting's id if it had one, else by its title. One that
+    said neither could be any of them, and so could one whose title fits none of them (it may have been
+    retitled). Call it once the board's jobs are stored."""
+    unseen = conn.execute(
+        "SELECT id, external_id, title FROM jobs WHERE company_id = ? AND source != 'indeed' "
+        "AND last_seen_run_id IS NOT ? AND listing_closed_at IS NULL",
+        (company_id, run_id),
+    ).fetchall()
+    kept: set[int] = set()
+    for s in skipped:
+        if s.external_id:
+            kept |= {j["id"] for j in unseen if same_posting(j["external_id"], s.external_id)}
+            continue
+        title = dedupe.title_key(s.title)
+        kept |= {j["id"] for j in unseen if dedupe.titles_match(dedupe.title_key(j["title"]), title)} or {j["id"] for j in unseen}
+    return kept
+
+
 def finish_run(
     conn: sqlite3.Connection,
     run_id: int,
@@ -1256,15 +1276,16 @@ class StageCounts:
 
 
 def process_run(
-    conn: sqlite3.Connection, run_id: int, *, now: str | None = None, staleness: bool = True
+    conn: sqlite3.Connection, run_id: int, *, now: str | None = None, staleness: bool = True, not_missed: Collection[int] = ()
 ) -> list[StageCounts]:
     """Everything after collection: board staleness, filters, dedupe links (filters first, so dedupe
     can prefer a copy that passes), Indeed closures (they need the links), then the per-source counts
     for this run. If an Indeed job's state changed, links are worked out once more, since dedupe
     prefers open listings. All of it is worked out first and saved in one short write (_sort_jobs).
     An interrupted run passes `staleness=False`: what it stored still gets filtered and linked, but
-    nothing counts as missed from a half-finished run. Returns the counts."""
-    _sort_jobs(conn, now=now or utc_now(), run_id=run_id, staleness=staleness)
+    nothing counts as missed from a half-finished run. `not_missed`: jobs this run didn't see that may
+    still be listed (could_be_skipped), so they don't count as missed either. Returns the counts."""
+    _sort_jobs(conn, now=now or utc_now(), run_id=run_id, staleness=staleness, not_missed=not_missed)
     counts = _stage_counts(conn, run_id)
     with conn:
         _store_stage_counts(conn, run_id, counts)
@@ -1300,7 +1321,9 @@ def _transaction(conn: sqlite3.Connection, kind: str) -> Iterator[None]:
         yield
 
 
-def _sort_jobs(conn: sqlite3.Connection, *, now: str, run_id: int | None = None, staleness: bool = False) -> None:
+def _sort_jobs(
+    conn: sqlite3.Connection, *, now: str, run_id: int | None = None, staleness: bool = False, not_missed: Collection[int] = ()
+) -> None:
     """Work out every stored job's place (_SORTED_COLUMNS), reading only, then save what changed in one
     short transaction, all or nothing. With a `run_id`, Indeed closures are included, and staleness if asked.
 
@@ -1310,7 +1333,7 @@ def _sort_jobs(conn: sqlite3.Connection, *, now: str, run_id: int | None = None,
     change touches is worked out again first. Don't call it inside another transaction."""
     with _transaction(conn, "DEFERRED"):
         yours = _your_changes(conn)
-        sorting = _Sorting(conn, now=now, run_id=run_id, staleness=staleness)
+        sorting = _Sorting(conn, now=now, run_id=run_id, staleness=staleness, not_missed=not_missed)
     sorting.work_out(yours)
     for _ in range(SORT_TRIES):
         with _transaction(conn, "IMMEDIATE"):
@@ -1388,12 +1411,17 @@ class _Sorting:
     """Every job's new place. Only the run changes what this reads, except for _YourChanges, so the
     jobs are read once and work_out can be called again with a newer _YourChanges."""
 
-    def __init__(self, conn: sqlite3.Connection, *, now: str, run_id: int | None, staleness: bool) -> None:
+    def __init__(
+        self, conn: sqlite3.Connection, *, now: str, run_id: int | None, staleness: bool, not_missed: Collection[int] = ()
+    ) -> None:
         self._conn, self._now, self._run_id = conn, now, run_id
         self._before = _sorted_now(conn, run_id)
         self._unlinked = {job_id: replace(j) for job_id, j in self._before.items()}
         """Each job's place before links and Indeed closures, which are worked out from it."""
         if staleness:
+            for job_id in not_missed:
+                if job_id in self._unlinked:
+                    self._unlinked[job_id].missable = False
             _count_misses(self._unlinked, now=now)
         self._records = {r.id: r for r in _records(conn)}
         self._linker = dedupe.Linker(self._records.values())
@@ -1455,6 +1483,7 @@ def _count_misses(jobs: dict[int, _Sorted], *, now: str) -> None:
     its company's board was checked in full (an ok, complete run_sources row); close it at
     MISSED_RUNS_TO_CLOSE. A board that errored, was read only in part (a cap, a page that came
     back short), or wasn't checked (inactive, paused, its source off, --sources), costs its jobs nothing.
+    Neither does a posting without a link to a job that could be it (could_be_skipped).
     Jobs seen again are reset by the upsert."""
     for j in jobs.values():
         if j.source == "indeed" or j.listing_closed_at is not None:

@@ -10,11 +10,10 @@ GET https://api.lever.co/v0/postings/{slug}?mode=json
 
 from __future__ import annotations
 
-import logging
-
 from ..fetch import Fetcher
 from ..models import (
     NormalizedJob,
+    Skipped,
     clean_title,
     html_to_text,
     mentions_remote,
@@ -24,9 +23,7 @@ from ..models import (
     to_utc_iso,
     unique_locations,
 )
-from ._common import as_number, as_str, merge_duplicates, require_list, slug_path
-
-log = logging.getLogger(__name__)
+from ._common import BoardJobs, as_number, as_str, board_jobs, require_list, slug_path
 
 BASE = "https://api.lever.co/v0/postings"
 
@@ -45,14 +42,18 @@ def board_url(slug: str) -> str:
     return f"{BASE}/{slug_path(slug)}?mode=json"
 
 
-def collect(slug: str, fetcher: Fetcher, company_name: str | None = None) -> list[NormalizedJob]:
+def collect(slug: str, fetcher: Fetcher, company_name: str | None = None) -> BoardJobs:
     data = fetcher.get_json(board_url(slug))
-    jobs = []
+    jobs, skipped = [], []
     for raw in require_list(data, None, "lever"):
         job = parse_job(raw, slug, company_name)
         if job:
             jobs.append(job)
-    return merge_duplicates(jobs)
+        elif not isinstance(raw, dict):
+            skipped.append(Skipped())
+        else:
+            skipped.append(Skipped(as_str(raw.get("id")), clean_title(raw.get("text"))))
+    return board_jobs(f"lever {slug}", jobs, skipped)
 
 
 def parse_job(raw: object, slug: str, company_name: str | None) -> NormalizedJob | None:
@@ -61,7 +62,6 @@ def parse_job(raw: object, slug: str, company_name: str | None) -> NormalizedJob
     external_id = as_str(raw.get("id"))
     title = clean_title(raw.get("text"))
     if not external_id or not title:
-        log.debug("lever %s: skipping posting without id/text", slug)
         return None
 
     cats = raw.get("categories") if isinstance(raw.get("categories"), dict) else {}

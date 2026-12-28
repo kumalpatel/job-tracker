@@ -13,6 +13,16 @@ def load_fixture(name: str) -> Any:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
+def with_links(payload: Any, field: str) -> Any:
+    """The payload with a link on every posting that doesn't mention one. A posting without a link is
+    skipped (test_skipped_postings.py), and most samples only spell out what their test is about."""
+    rows = payload.get("jobs") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list):
+        return payload
+    rows = [{field: "https://example.com/job", **r} if isinstance(r, dict) else r for r in rows]
+    return {**payload, "jobs": rows} if isinstance(payload, dict) else rows
+
+
 class FakeFetcher:
     """Returns canned JSON by URL (or one payload for any URL) and records every URL asked for."""
 

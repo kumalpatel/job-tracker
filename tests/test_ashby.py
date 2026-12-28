@@ -3,11 +3,11 @@ import pytest
 from job_tracker.collectors import ashby
 from job_tracker.models import CollectorError
 
-from .conftest import FakeFetcher, load_fixture
+from .conftest import FakeFetcher, load_fixture, with_links
 
 
 def collect(payload, slug="mixed", name="Mixed Co"):
-    fetcher = FakeFetcher(payload)
+    fetcher = FakeFetcher(with_links(payload, "jobUrl"))
     return ashby.collect(slug, fetcher, company_name=name), fetcher
 
 

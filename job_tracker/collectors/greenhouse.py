@@ -12,13 +12,9 @@ GET https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true&pay_tran
 
 from __future__ import annotations
 
-import logging
-
 from ..fetch import Fetcher
-from ..models import NormalizedJob, SalaryPeriod, clean_title, html_to_text, mentions_remote, safe_url, to_utc_iso, unique_locations
-from ._common import as_number, as_str, merge_duplicates, require_list, slug_path
-
-log = logging.getLogger(__name__)
+from ..models import NormalizedJob, SalaryPeriod, Skipped, clean_title, html_to_text, mentions_remote, safe_url, to_utc_iso, unique_locations
+from ._common import BoardJobs, as_number, as_str, board_jobs, require_list, slug_path
 
 BASE = "https://boards-api.greenhouse.io/v1/boards"
 
@@ -27,14 +23,18 @@ def board_url(slug: str) -> str:
     return f"{BASE}/{slug_path(slug)}/jobs?content=true&pay_transparency=true"
 
 
-def collect(slug: str, fetcher: Fetcher, company_name: str | None = None) -> list[NormalizedJob]:
+def collect(slug: str, fetcher: Fetcher, company_name: str | None = None) -> BoardJobs:
     data = fetcher.get_json(board_url(slug))
-    jobs = []
+    jobs, skipped = [], []
     for raw in require_list(data, "jobs", "greenhouse"):
         job = parse_job(raw, slug, company_name)
         if job:
             jobs.append(job)
-    return merge_duplicates(jobs)
+        elif not isinstance(raw, dict):
+            skipped.append(Skipped())
+        else:
+            skipped.append(Skipped(as_str(raw.get("id")), clean_title(raw.get("title"))))
+    return board_jobs(f"greenhouse {slug}", jobs, skipped)
 
 
 def parse_job(raw: object, slug: str, company_name: str | None) -> NormalizedJob | None:
@@ -43,7 +43,6 @@ def parse_job(raw: object, slug: str, company_name: str | None) -> NormalizedJob
     external_id = as_str(raw.get("id"))
     title = clean_title(raw.get("title"))
     if not external_id or not title:
-        log.debug("greenhouse %s: skipping job without id/title", slug)
         return None
 
     location_name = as_str((raw.get("location") or {}).get("name")) if isinstance(raw.get("location"), dict) else None

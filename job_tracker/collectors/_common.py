@@ -1,19 +1,51 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from urllib.parse import quote
 
-from ..models import CollectorError, NormalizedJob, unique_locations
+from ..models import CollectorError, NormalizedJob, Skipped, unique_locations
+
+log = logging.getLogger(__name__)
+
+MAX_SKIPPED = 2
+"""Postings a board may list without a link (or an id or title) and still count as read to the end."""
 
 
 class BoardJobs(list[NormalizedJob]):
-    """A board's jobs, when it may not have been read to the end: `note` then says why, and jobs that
-    aren't in it aren't counted as missed. A plain list means the whole board."""
+    """A board's jobs, and what the read left out. With a `note` it may not have been read to the end:
+    the note says why, and jobs that aren't in it aren't counted as missed. `skipped` are the postings
+    that couldn't be stored: only the jobs that could be one of those aren't counted as missed. A plain
+    list means the whole board."""
 
-    def __init__(self, jobs: Iterable[NormalizedJob] = (), *, note: str | None = None):
+    def __init__(self, jobs: Iterable[NormalizedJob] = (), *, note: str | None = None, skipped: Iterable[Skipped] = ()):
         super().__init__(jobs)
         self.note = note
+        self.skipped = tuple(skipped)
+
+
+def board_jobs(where: str, jobs: list[NormalizedJob], skipped: Iterable[Skipped]) -> BoardJobs:
+    """A whole board's jobs, for the job systems that answer with everything at once. A job without a
+    link is skipped too. Each skipped posting is logged; more than MAX_SKIPPED and the board only
+    counts as read in part."""
+    linked = merge_duplicates([j for j in jobs if j.url or j.apply_url])
+    stored = {j.external_id for j in linked}
+    left_out = [*skipped, *(Skipped(j.external_id, j.title) for j in jobs if not (j.url or j.apply_url))]
+    # The same posting can be listed once per location: one with a link is enough.
+    left_out = [s for s in left_out if s.external_id is None or s.external_id not in stored]
+    log_skipped(where, left_out)
+    return BoardJobs(linked, note=too_many_skipped(len(left_out)), skipped=left_out)
+
+
+def log_skipped(where: str, skipped: Iterable[Skipped]) -> None:
+    for s in skipped:
+        log.warning("%s: skipped a posting without a link, id or title (id %s, title %r)", where, s.external_id or "unknown", s.title)
+
+
+def too_many_skipped(count: int) -> str | None:
+    """The note for a board with more postings we couldn't store than we let pass."""
+    return f"{count} postings had no link, id or title" if count > MAX_SKIPPED else None
 
 
 @dataclass(frozen=True)

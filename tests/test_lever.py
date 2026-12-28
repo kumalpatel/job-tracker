@@ -3,11 +3,11 @@ import pytest
 from job_tracker.collectors import lever
 from job_tracker.models import CollectorError
 
-from .conftest import FakeFetcher, load_fixture
+from .conftest import FakeFetcher, load_fixture, with_links
 
 
 def collect(payload, slug="mixed", name="Mixed Co"):
-    fetcher = FakeFetcher(payload)
+    fetcher = FakeFetcher(with_links(payload, "hostedUrl"))
     return lever.collect(slug, fetcher, company_name=name), fetcher
 
 

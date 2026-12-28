@@ -3,11 +3,11 @@ import pytest
 from job_tracker.collectors import greenhouse
 from job_tracker.models import CollectorError
 
-from .conftest import FakeFetcher, load_fixture
+from .conftest import FakeFetcher, load_fixture, with_links
 
 
 def collect(payload, slug="airtable", name="Airtable"):
-    fetcher = FakeFetcher(payload)
+    fetcher = FakeFetcher(with_links(payload, "absolute_url"))
     return greenhouse.collect(slug, fetcher, company_name=name), fetcher
 
 
@@ -77,18 +77,19 @@ def test_multi_location_split_and_hourly_pay():
     assert (job.salary_min, job.salary_max, job.salary_period) == (25.0, 35.0, "hour")
 
 
-def test_skips_jobs_without_id_or_title_and_rejects_unsafe_urls():
+def test_skips_jobs_without_id_title_or_a_safe_url():
     payload = {
         "jobs": [
             {"title": "No id"},
             {"id": 2},
             "not a dict",
-            {"id": 3, "title": "Ok", "absolute_url": "javascript:alert(1)"},
+            {"id": 3, "title": "Unsafe", "absolute_url": "javascript:alert(1)"},
+            {"id": 4, "title": "Ok"},
         ]
     }
     jobs, _ = collect(payload)
-    assert [j.external_id for j in jobs] == ["3"]
-    assert jobs[0].url is None and jobs[0].apply_url is None
+    assert [j.external_id for j in jobs] == ["4"]
+    assert len(jobs.skipped) == 4
 
 
 def test_empty_board():

@@ -231,3 +231,17 @@ def unique_locations(values: list[object]) -> tuple[str, ...]:
 
 def mentions_remote(*texts: str | None) -> bool:
     return any(t and re.search(r"\bremote\b", t, re.IGNORECASE) for t in texts)
+
+
+@dataclass(frozen=True)
+class Skipped:
+    """A posting we couldn't store because it came without a link, an id or a title. It's still open,
+    so a stored job that could be this one isn't counted as missed (db.could_be_skipped)."""
+
+    external_id: str | None = None
+    title: str | None = None
+
+
+def same_posting(key: str, number: str) -> bool:
+    """Whether a posting's id is this number, or the "-1", "-2" a number posted twice gets."""
+    return bool(number) and re.fullmatch(re.escape(number) + r"(?:-\d{1,2})?", key, re.IGNORECASE) is not None

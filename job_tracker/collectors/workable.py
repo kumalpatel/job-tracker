@@ -9,11 +9,10 @@ GET https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true
 
 from __future__ import annotations
 
-import logging
-
 from ..fetch import Fetcher
 from ..models import (
     NormalizedJob,
+    Skipped,
     clean_title,
     html_to_text,
     normalize_employment_type,
@@ -21,9 +20,7 @@ from ..models import (
     to_utc_iso,
     unique_locations,
 )
-from ._common import as_str, merge_duplicates, require_list, slug_path
-
-log = logging.getLogger(__name__)
+from ._common import BoardJobs, as_str, board_jobs, require_list, slug_path
 
 BASE = "https://apply.workable.com/api/v1/widget/accounts"
 
@@ -32,15 +29,19 @@ def board_url(slug: str) -> str:
     return f"{BASE}/{slug_path(slug)}?details=true"
 
 
-def collect(slug: str, fetcher: Fetcher, company_name: str | None = None) -> list[NormalizedJob]:
+def collect(slug: str, fetcher: Fetcher, company_name: str | None = None) -> BoardJobs:
     data = fetcher.get_json(board_url(slug))
     name = company_name or (as_str(data.get("name")) if isinstance(data, dict) else None) or slug
-    jobs = []
+    jobs, skipped = [], []
     for raw in require_list(data, "jobs", "workable"):
         job = parse_job(raw, slug, name)
         if job:
             jobs.append(job)
-    return merge_duplicates(jobs)
+        elif not isinstance(raw, dict):
+            skipped.append(Skipped())
+        else:
+            skipped.append(Skipped(as_str(raw.get("shortcode")), clean_title(raw.get("title"))))
+    return board_jobs(f"workable {slug}", jobs, skipped)
 
 
 def _place(city: object, region: object, country: object) -> str:
@@ -53,7 +54,6 @@ def parse_job(raw: object, slug: str, company_name: str) -> NormalizedJob | None
     external_id = as_str(raw.get("shortcode"))
     title = clean_title(raw.get("title"))
     if not external_id or not title:
-        log.debug("workable %s: skipping job without shortcode/title", slug)
         return None
 
     places = [

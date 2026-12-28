@@ -446,6 +446,116 @@ def test_an_incomplete_read_leaves_the_jobs_alone(conn, monkeypatch, bad, ok):
     assert (job(conn)["missed_runs"], job(conn)["listing_closed_at"]) == (0, None)
 
 
+# ---------------- Postings without a link ----------------
+
+
+def unlinked(*rows, n: int = 4, gone: int = 2) -> Site:
+    """`n` software jobs of which the first `gone` aren't listed any more, plus these entries without a link."""
+    site = acme(n)
+    site.rows = [*site.rows[gone:], *rows]
+    return site
+
+
+def no_link(n: int, *, title: bool = True, number: bool = True) -> dict:
+    row = posting(n, f"Software Engineer, Team {n}")
+    return {k: v for k, v in row.items() if k != "externalPath" and (title or k != "title") and (number or k != "bulletFields")}
+
+
+def missed(conn, n: int = 4) -> list[int]:
+    return [job(conn, i)["missed_runs"] for i in range(n)]
+
+
+@pytest.mark.parametrize("row", [no_link(0), no_link(0, title=False), no_link(0, number=False)])
+def test_a_posting_without_a_link_is_skipped_and_its_job_stays_open(conn, caplog, row):
+    """Jobs 0 and 1 aren't among the linked postings; the one without a link is job 0."""
+    run(conn, acme(4))
+    for _ in range(db.MISSED_RUNS_TO_CLOSE):
+        run(conn, unlinked(row))
+    assert (source_row(conn)["complete"], source_row(conn)["note"]) == (1, None)
+    assert missed(conn) == [0, 3, 0, 0]
+    assert job(conn, 0)["listing_closed_at"] is None and job(conn, 1)["closed_reason"] == "missed_runs"
+    assert "skipped a posting without a link" in caplog.text
+    run(conn, unlinked())  # not listed at all now: it counts as missed again
+    assert missed(conn)[0] == 1
+
+
+def test_a_posting_without_a_link_that_says_nothing_could_be_any_job(conn):
+    run(conn, acme(4))
+    for _ in range(db.MISSED_RUNS_TO_CLOSE):
+        run(conn, unlinked({"bulletFields": []}))
+    assert source_row(conn)["complete"] == 1 and missed(conn) == [0, 0, 0, 0]
+
+
+def test_a_new_posting_without_a_link_keeps_no_other_job_open(conn):
+    run(conn, acme(4))
+    run(conn, unlinked(no_link(77)))
+    assert missed(conn) == [1, 1, 0, 0]
+    assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 4
+
+
+def test_a_number_that_isnt_the_postings_own_isnt_trusted(conn):
+    """On this site the list's fields don't hold the number its links end in, so the entry could be any job."""
+    run(conn, acme(4))
+    row = no_link(0, title=False)
+    site = unlinked(row)
+    site.rows = [{**r, "bulletFields": [f"X{i}"]} for i, r in enumerate(site.rows)]
+    run(conn, site)
+    assert missed(conn) == [0, 0, 0, 0]
+
+
+def test_a_place_isnt_taken_for_a_lost_number(conn):
+    """The entry lost its number as well as its link, so the next field moved into its spot."""
+    run(conn, acme(4))
+    for row, kept in ((no_link(0), [0, 1, 0, 0]), (no_link(0, title=False), [0, 1, 0, 0])):
+        site = unlinked()
+        site.rows = [{**r, "bulletFields": [*r["bulletFields"], "Phoenix"]} for r in site.rows] + [{**row, "bulletFields": ["Phoenix"]}]
+        run(conn, site)
+        assert source_row(conn)["complete"] == 1 and missed(conn) == kept
+
+
+def test_a_number_posted_twice_keeps_both_open(conn):
+    first = acme(4)
+    twin = {**first.rows[0], "externalPath": first.rows[0]["externalPath"] + "-1"}
+    first.rows.append(twin)
+    first.details[twin["externalPath"]] = page_of({})
+    run(conn, first)
+    run(conn, unlinked(no_link(0, title=False)))
+    rows = dict(conn.execute("SELECT external_id, missed_runs FROM jobs").fetchall())
+    assert rows == {"acme/R-0": 0, "acme/R-0-1": 0, "acme/R-1": 1, "acme/R-2": 0, "acme/R-3": 0}
+
+
+@pytest.mark.parametrize("count, complete", [(1, 1), (2, 1), (3, 0)])
+def test_more_than_two_postings_without_a_link_is_a_partial_read(conn, count, complete):
+    run(conn, acme(4))
+    run(conn, unlinked(*(no_link(70 + i) for i in range(count))))
+    row = source_row(conn)
+    assert (row["complete"], row["note"]) == (complete, None if complete else "3 postings had no link, id or title")
+    assert missed(conn) == ([1, 1, 0, 0] if complete else [0, 0, 0, 0])
+
+
+def test_the_same_posting_without_a_link_on_two_pages_hides_no_shortfall():
+    """The list moved while it was read: the entry came twice and another posting not at all."""
+    rows = [posting(i) for i in range(39)]
+    rows.insert(20, no_link(99))
+    rows[19] = no_link(99)
+    jobs = read(Site(rows=rows))
+    assert jobs.note == "39 of 40 postings were listed" and len(jobs.skipped) == 1
+
+
+def test_a_linked_posting_without_a_title_is_skipped_the_same_way(conn):
+    run(conn, acme(4))
+    run(conn, unlinked({**posting(0), "title": None}))
+    assert source_row(conn)["complete"] == 1 and missed(conn) == [0, 1, 0, 0]
+
+
+def test_a_job_closed_before_isnt_reopened_by_a_posting_without_a_link(conn):
+    run(conn, acme(4))
+    for _ in range(db.MISSED_RUNS_TO_CLOSE):
+        run(conn, unlinked())
+    run(conn, unlinked(no_link(0)))
+    assert job(conn)["listing_closed_at"] is not None
+
+
 def test_a_source_switched_off_leaves_the_jobs_alone(conn):
     run(conn, acme(3))
     with conn:

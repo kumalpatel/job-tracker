@@ -21,7 +21,9 @@ Technology") is narrowed further: that category of its Arizona jobs, plus its re
 
 What came back is a `BoardJobs` list. Its `note` is set whenever we can't be sure we saw every Arizona
 and remote job (a cap, fewer postings than the site's own total, no Arizona filter, an unreadable
-posting), so jobs it didn't show aren't taken for closed. A block or a dead site partway raises
+posting, more than MAX_SKIPPED postings without a link), so jobs it didn't show aren't taken for closed.
+One or two postings without a link don't make the read partial: they're `skipped`, and only a stored job
+that could be one of them is left alone (_unlinked). A block or a dead site partway raises
 `BoardStopped`, which carries the jobs read until then.
 """
 
@@ -40,14 +42,16 @@ from ..fetch import BoardNotFound, Blocked, FetchError, HostDown, RobotsDisallow
 from ..models import (
     CollectorError,
     NormalizedJob,
+    Skipped,
     clean_title,
     html_to_text,
     normalize_employment_type,
     safe_url,
+    same_posting,
     to_utc_iso,
     unique_locations,
 )
-from ._common import BoardJobs, BoardPreview, BoardStopped, as_str, merge_duplicates, require_list
+from ._common import BoardJobs, BoardPreview, BoardStopped, as_str, log_skipped, merge_duplicates, require_list, too_many_skipped
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +107,8 @@ def collect(
     queries, note = _queries(first, category)
 
     entries: dict[str, tuple[dict, bool]] = {}
+    unlinked: list[dict] = []
+    skipped: list[Skipped] = []
     pages = 1
     jobs: list[NormalizedJob] = []
     name = company_name or site.tenant
@@ -110,6 +116,7 @@ def collect(
         for facets, remote_query, expected in queries:
             offset, total = 0, None
             seen: set[str] = set()
+            no_link: list[dict] = []
             while total is None or offset < total:
                 if pages >= MAX_PAGES:
                     note = f"stopped at this app's limit of {MAX_PAGES} pages"
@@ -122,7 +129,11 @@ def collect(
                 for row in rows:
                     path = _path(row) if isinstance(row, dict) else None
                     if path is None:
-                        note = "a posting had no link"
+                        row = row if isinstance(row, dict) else {}
+                        # A row that says something is the same posting when it comes back: on the next
+                        # page, because the list moved while we read. An empty one can't be told apart.
+                        if not row or row not in no_link:
+                            no_link.append(row)
                         continue
                     seen.add(path)
                     if remote_query or path not in entries:
@@ -131,20 +142,22 @@ def collect(
                     break
                 offset += PAGE_SIZE
             # Short, repeated or empty pages, or a job that moved up a page while we read.
-            if total is not None and len(seen) != total:
-                note = note or f"{len(seen)} of {total} postings were listed"
+            listed = len(seen) + len(no_link)
+            if total is not None and listed != total:
+                note = note or f"{listed} of {total} postings were listed"
             elif total == 0 and expected:
                 note = note or f"the list was empty, but the site's filter counts {expected}"
+            unlinked += [row for row in no_link if not row or row not in unlinked]  # it can be in two searches
             if pages >= MAX_PAGES and note:
                 break
 
+        skipped = _unlinked(site, unlinked, entries)
         opened = gone = bad = 0
         for path, (row, from_remote) in _known_titles_first(entries):
             title = clean_title(row.get("title"))
             key = job_key(site.tenant, path)
             if not title or not key:
-                log.warning("workday %s: skipped a posting without a title or id: %r at %s", slug, row.get("title"), path)
-                note = note or "a posting had no title or id"
+                skipped.append(Skipped(key, title))
                 continue
             if not _worth_opening(title):
                 jobs.append(_from_list(site, row, path, key, title, name, from_remote))
@@ -176,8 +189,40 @@ def collect(
         if gone > 1 and gone == opened:
             note = note or "none of its postings would open"
     except (FetchError, CollectorError) as exc:
+        log_skipped(f"workday {slug}", skipped)
         raise BoardStopped(exc, merge_duplicates(jobs)) from exc
-    return BoardJobs(merge_duplicates(jobs), note=note)
+    log_skipped(f"workday {slug}", skipped)
+    return BoardJobs(merge_duplicates(jobs), note=note or too_many_skipped(len(skipped)), skipped=skipped)
+
+
+def _unlinked(site: Site, rows: list[dict], entries: dict[str, tuple[dict, bool]]) -> list[Skipped]:
+    """Which postings the list entries without a link are, as far as they say. An entry's "bulletFields"
+    usually hold the posting's own number (["R-00199907"]), the one its link would end in. What else they
+    hold differs by site, so a number only counts where every linked entry has its own in the same spot,
+    and only if it looks like theirs: an entry that lost its number too has the next field there ("Phoenix")."""
+
+    def number(row: dict, spot: int) -> str | None:
+        bullets = row.get("bulletFields")
+        return as_str(bullets[spot]) if isinstance(bullets, list) and len(bullets) > spot else None
+
+    def has_own(path: str, row: dict, spot: int) -> bool:
+        key, own = job_key(site.tenant, path), number(row, spot)
+        return bool(key and own and same_posting(key, job_key(site.tenant, f"_{own}") or ""))
+
+    widest = max((len(b) for row in rows if isinstance(b := row.get("bulletFields"), list)), default=0)
+    spot = next((i for i in range(widest) if entries and all(has_own(path, row, i) for path, (row, _) in entries.items())), None)
+    shapes = {_shape(number(row, spot)) for row, _ in entries.values()} if spot is not None else set()
+
+    def key_of(row: dict) -> str | None:
+        own = number(row, spot) if spot is not None else None
+        return job_key(site.tenant, f"_{own}") if own and _shape(own) in shapes else None
+
+    return [Skipped(key_of(row), clean_title(row.get("title"))) for row in rows]
+
+
+def _shape(number: str | None) -> str:
+    """"R-00199907" → "R-0": what a site's numbers have in common."""
+    return re.sub(r"\d+", "0", number or "")
 
 
 def _open(slug: str, fetcher: StrictFetcher) -> tuple[Site, dict]:
