@@ -14,6 +14,8 @@ locations, remote flag and description.
    Ambiguous titles ("Systems Engineer", "Product Engineer", "Support Engineer") don't count when
    the title reads as hardware or non-software ("Mechanical Systems Engineer") and says nothing
    that makes it software ("Support Engineer - Solar Software" still counts).
+   A vague title ("Test Engineer", "Support Specialist") is judged by its description instead
+   (vague_roles.py), and stays out until there is one.
 2. Level: titles with Senior, Sr., Staff, Principal, Lead, Manager, Supervisor, Director, Head of,
    VP or Architect are excluded, and so are levels III and up ("Engineer III", "Technician 4",
    "Tier 3 Support"). Company levels like "L3" are not read (Google's L3 is entry level).
@@ -46,7 +48,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from . import wider_roles
+from . import vague_roles, wider_roles
 from .models import RoleFamily
 from .targeting import DEFAULT as DEFAULT_TARGETING
 from .targeting import PLACE_KEYS, PLACE_LABELS, Targeting
@@ -193,6 +195,8 @@ class _Classified:
     """True when an ambiguous family matched but the title reads as hardware / non-software."""
     wider: bool = False
     """True when only wider_roles knows the title."""
+    vague: bool = False
+    """True when the title could be any trade's ("Test Engineer"): the description decides (vague_roles)."""
 
 
 def _classify(title: str) -> _Classified:
@@ -213,11 +217,24 @@ def _classify(title: str) -> _Classified:
                 return _Classified(family)
     if (wider := wider_roles.family(t, head, ambiguous=skipped)) is not None:
         return _Classified(wider, wider=True)
-    return _Classified(None, non_software=skipped)
+    return _Classified(None, non_software=skipped, vague=vague_roles.is_vague(t, head))
 
 
 def role_family(title: str) -> RoleFamily | None:
+    """The role type the title alone shows."""
     return _classify(title).family
+
+
+def is_vague(title: str) -> bool:
+    """A title that could be any trade's ("Test Engineer"): its description decides (vague_roles)."""
+    return _classify(title).vague
+
+
+def may_be_tech(title: str) -> bool:
+    """Whether the description is worth having: the title fits a role type, or is vague enough that
+    the description decides. Storage and Workday ask this."""
+    classified = _classify(title)
+    return classified.family is not None or classified.vague
 
 
 # ---------------- Sales roles ----------------
@@ -286,8 +303,10 @@ def too_senior(title: str) -> str | None:
     parts = [_plain(p) for p in _TITLE_HEAD.split(title or "")]
     head = parts[0] if parts else ""
     m = _TOO_SENIOR.search(t) or _LEAD_OR_MANAGER.search(head) or _HIGH_LEVEL.search(t)
-    if m is None and (m := _HIGH_LEVEL_WIDER.search(t)) and not _classify(title).wider:
-        m = None
+    if m is None and (m := _HIGH_LEVEL_WIDER.search(t)):
+        classified = _classify(title)
+        if not (classified.wider or classified.vague):
+            m = None
     if m:
         return m.group(0)
     # A later part that is only the level word ("Software Engineer (Lead)", "Data Analyst - Manager").
@@ -1316,6 +1335,10 @@ class FilterResult:
     off, it's excluded, and move_for stays so a saved one keeps its chip."""
 
 
+VAGUE_NO_DESCRIPTION = "vague title, no description yet"
+VAGUE_NOT_TECH = "vague title, and the description doesn't show tech work"
+
+
 def evaluate(
     *,
     title: str,
@@ -1331,7 +1354,11 @@ def evaluate(
     family = classified.family
     reason: str | None = None
     move: str | None = None
-    if family is None:
+    if classified.vague:
+        family = vague_roles.family(_plain(title), description)
+    if family is None and classified.vague:
+        reason = VAGUE_NOT_TECH if (description or "").strip() else VAGUE_NO_DESCRIPTION
+    elif family is None:
         reason = (
             "hardware or non-software role" if classified.non_software else "not a tech role we track"
         )

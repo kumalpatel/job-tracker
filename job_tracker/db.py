@@ -1156,13 +1156,14 @@ def upsert_jobs(
 
 
 def _title_only(jobs: Iterable[NormalizedJob]) -> list[NormalizedJob]:
-    """The jobs as they're stored: one whose title fits no role family goes without its description
-    (most of the text a run brings in, and nothing reads it). Its board gives the text again on every
+    """The jobs as they're stored: one whose title fits no role family goes without
+    its description (most of the text a run brings in, and nothing reads it). A vague title ("Test
+    Engineer") keeps it, because the filters judge those by it. Its board gives the text again on every
     read, so if a later rule wants the title, the next read of that board fills it in (_upsert_jobs).
     Indeed's jobs keep theirs: its search covers a few days, so a posting may never come back.
     A description already stored is never removed."""
     return [
-        replace(j, description="") if j.description and j.source != "indeed" and filters.role_family(j.title) is None else j
+        replace(j, description="") if j.description and j.source != "indeed" and not filters.may_be_tech(j.title) else j
         for j in jobs
     ]
 

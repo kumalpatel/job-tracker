@@ -256,7 +256,7 @@ WORKDAY = "https://acme.wd5.myworkdayjobs.com/en-US/External"
 
 
 def test_workday_reads_one_page_per_search_and_opens_nothing(files):
-    site = Site(rows=[posting(n, title=f"Engineer {n}") for n in range(45)])
+    site = Site(rows=[posting(n, title=f"Office Manager {n}") for n in range(45)])
     got = add_company.check(WORKDAY, **files, fetcher_factory=workday(site))
     assert (got["state"], got["slug"], got["jobs"], got["total"], got["at_most"]) == ("found", "acme.wd5/External", 45, 999, False)
     assert len(got["titles"]) == 5 and (got["name"], got["name_guessed"]) == ("Acme", True)

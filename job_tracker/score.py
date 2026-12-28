@@ -576,13 +576,14 @@ def score_all(
         by_family.setdefault(job.role_family, []).append(job)
     results: list[JobScore] = []
     for family, members in by_family.items():
-        # Worth moving for jobs are ranked against the daily feed without joining it, so adding
-        # them never moves a daily job's score (SPEC.md, Worth moving for).
-        daily = [j for j in members if not j.move_for]
-        moving = [j for j in members if j.move_for]
+        # Worth moving for jobs, and jobs with a vague title let in by their description, are ranked
+        # against the daily feed without joining it, so adding them never moves a daily job's score
+        # (SPEC.md, Worth moving for and Vague titles).
+        guests = {j.id for j in members if j.move_for or filters.is_vague(j.title)}
+        daily = [j for j in members if j.id not in guests]
         pcts = dict(zip((j.id for j in daily), percentiles([parts[j.id][2] for j in daily]) if daily else []))
         pool = sorted(parts[j.id][2] for j in daily)
-        pcts.update((j.id, percentile_among(pool, parts[j.id][2])) for j in moving)
+        pcts.update((j.id, percentile_among(pool, parts[j.id][2])) for j in members if j.id in guests)
         for job in members:
             raw, match, fit = parts[job.id]
             results.append(combine(job, raw_similarity=raw, match=match, fit=fit, percentile=pcts[job.id], now=now, wanted=wanted))

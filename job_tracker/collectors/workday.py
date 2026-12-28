@@ -13,7 +13,8 @@ Technology") is narrowed further: that category of its Arizona jobs, plus its re
 
 - A posting's own page is opened only when its title passes the filters (role family, level, type),
   sales roles included, so Settings can list them. The rest are stored from the list entry
-  (`listing_only`): the filters drop them by title.
+  (`listing_only`): the filters drop them by title. A vague title ("Test Engineer") is opened too, after
+  the rest, because its description decides.
 - The slug is "{tenant}.{wdN}/{site}", as companies.py builds it from the three YAML fields.
 - `startDate` is the real posted date ("Posted 13 Days Ago" on Dec 23 → 2026-12-10).
 - Sites that block bots: see "Strict hosts" in fetch.py. We stop; we never try to get past it.
@@ -27,9 +28,11 @@ posting), so jobs it didn't show aren't taken for closed. A block or a dead site
 from __future__ import annotations
 
 import logging
+import random
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from urllib.parse import quote
 
 from .. import filters
@@ -136,7 +139,7 @@ def collect(
                 break
 
         opened = gone = bad = 0
-        for path, (row, from_remote) in entries.items():
+        for path, (row, from_remote) in _known_titles_first(entries):
             title = clean_title(row.get("title"))
             key = job_key(site.tenant, path)
             if not title or not key:
@@ -144,6 +147,10 @@ def collect(
                 note = note or "a posting had no title or id"
                 continue
             if not _worth_opening(title):
+                jobs.append(_from_list(site, row, path, key, title, name, from_remote))
+                continue
+            if opened >= MAX_DETAILS and filters.is_vague(title):
+                # Still listed, just not judged this time: the read is as complete as without it.
                 jobs.append(_from_list(site, row, path, key, title, name, from_remote))
                 continue
             if opened >= MAX_DETAILS:
@@ -209,11 +216,25 @@ def preview(slug: str, fetcher: StrictFetcher, *, titles: int = 5, category: str
     )
 
 
+def _known_titles_first(entries: dict[str, tuple[dict, bool]]) -> list[tuple[str, tuple[dict, bool]]]:
+    """Vague titles last, so opening them never uses up the limit before a title we know is tech. Their
+    order changes every day, so on a site too big to open them all, every one gets its turn."""
+    vague = [e for e in entries.items() if filters.is_vague(clean_title(e[1][0].get("title")) or "")]
+    paths = {path for path, _ in vague}
+    random.Random(_today()).shuffle(vague)
+    return [e for e in entries.items() if e[0] not in paths] + vague
+
+
+def _today() -> int:
+    return datetime.now(UTC).toordinal()
+
+
 def _worth_opening(title: str) -> bool:
-    """The filters that only need a title (filters.evaluate has the rest). A selling title that names a
+    """The filters that only need a title (filters.evaluate has the rest). A vague title is opened,
+    because only its description can say whether it's tech. A selling title that names a
     tech role too is opened as well: Settings lists the sales roles that would otherwise pass."""
     return (
-        filters.role_family(title) is not None
+        filters.may_be_tech(title)
         and filters.too_senior(title) is None
         and filters.not_full_time("unknown", title) is None
     )

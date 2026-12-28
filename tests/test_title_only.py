@@ -61,10 +61,10 @@ def test_a_tech_job_isnt_blanked_by_an_empty_answer_or_a_new_title(conn):
 
 def test_a_new_role_rule_gets_the_description_back_on_the_next_read_and_dropping_it_keeps_it(conn, monkeypatch):
     assert store(conn, job("Registered Nurse"))[0]["description"] == ""
-    real = filters.role_family
-    monkeypatch.setattr(filters, "role_family", lambda t: "software" if t == "Registered Nurse" else real(t))
+    real = filters.may_be_tech
+    monkeypatch.setattr(filters, "may_be_tech", lambda t: t == "Registered Nurse" or real(t))
     assert store(conn, job("Registered Nurse"))[0]["description"] == "The whole text."
-    monkeypatch.setattr(filters, "role_family", real)
+    monkeypatch.setattr(filters, "may_be_tech", real)
     assert store(conn, job("Registered Nurse"))[0]["description"] == "The whole text."
 
 
