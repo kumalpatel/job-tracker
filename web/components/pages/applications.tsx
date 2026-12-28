@@ -7,7 +7,6 @@
  * opened from there steps through that stage only); ?stage=closed opens Closed.
  */
 import { ChartNoAxesGantt, ChevronDown } from "lucide-react"
-import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useId, useState } from "react"
 
@@ -15,9 +14,8 @@ import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Empty, PageHeader } from "@/components/app/page-parts"
 import { focusRing, press, shell, STATUS_STYLE } from "@/components/app/styles"
 import { TimelineFrame, TimelineRow } from "@/components/app/timeline"
-import { buttonVariants } from "@/components/ui/button"
 import { APPLICATION_STAGES, isStage, STATUS_LABEL, type ApplicationStage } from "@/lib/lifecycle"
-import { applicationsHref, ROUTES } from "@/lib/routes"
+import { applicationsHref } from "@/lib/routes"
 import { cn } from "@/lib/utils"
 
 /** The timeline's groups, furthest along first (the stage split above reads left to right, Applied first). */
@@ -44,16 +42,7 @@ export function Applications() {
 
   return (
     <main className={cn(shell, "flex flex-1 flex-col gap-8 pt-6 pb-16 md:pt-10")}>
-      <PageHeader
-        title="Applications"
-        aside={
-          counts.saved > 0 && (
-            <Link href={ROUTES.toApply} className={cn(buttonVariants({ variant: "outline" }), press)}>
-              {counts.saved} to apply, not sent yet
-            </Link>
-          )
-        }
-      >
+      <PageHeader title="Applications">
         {total} sent, and where each one stands.{counts.closed > 0 && ` ${counts.closed} closed.`}
       </PageHeader>
 
