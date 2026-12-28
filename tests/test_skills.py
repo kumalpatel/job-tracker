@@ -96,7 +96,6 @@ def test_missing_resume_is_an_error(tmp_path):
         "React to incidents quickly.",
         "Unity and collaboration are our values.",
         "Spark curiosity in your team.",
-        "Swift and accurate data entry.",
         "Own Go/No-Go decisions",
         "Go and see our site",
         "Located in Cypress, TX.",
@@ -135,10 +134,49 @@ def test_weak_names_count_next_to_other_skills(text, expected):
     assert skills.find_skills(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("NIST 800-53, FedRAMP and SOC 2 audits", ["NIST", "FedRAMP", "SOC 2"]),
+        ("Okta or SAML, Nessus scans, STIGs", ["Identity & access", "Vulnerability scanning", "STIGs"]),
+        ("BGP and OSPF on Juniper routers", ["Routing protocols", "Juniper"]),
+        ("Fiber optic splicing with an OTDR; VoIP phones", ["Fiber optics", "VoIP"]),
+        ("SystemVerilog and VHDL for FPGAs", ["Verilog", "VHDL", "FPGA"]),
+        ("Altium, FreeRTOS, STM32, I2C, SPI", ["PCB design", "RTOS", "Microcontrollers", "I2C/SPI"]),
+        ("Figma wireframes and usability testing", ["Figma", "Wireframing", "User research"]),
+        ("Gather business requirements, map them in Visio and run user acceptance testing", ["Requirements gathering", "Process mapping", "User acceptance testing"]),
+        ("Data entry in SharePoint", ["Data entry", "SharePoint"]),
+        ("Technical writing with MadCap Flare", ["Technical documentation"]),
+    ],
+)  # fmt: skip
+def test_skill_words_for_the_wider_role_types(text, expected):
+    found = skills.find_skills(text)
+    assert [s for s in found if s in expected] == expected, found
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Juniper Square is a great place to work",
+        "Must maintain compliance and complete all required security training.",
+        "Swift, accurate data entry. Go above and beyond.",
+        "SPI Health is an equal opportunity employer",
+        "Requirements: a high school diploma",
+        "We visit customers and envision the future",
+        "Go to our SharePoint site",
+        "React to SAP S/4HANA outages",
+        "Swift response to NIST findings",
+    ],
+)
+def test_everyday_words_near_the_new_ones_are_not_skills(text):
+    assert set(skills.find_skills(text)) <= {"Data entry", "SharePoint", "SAP", "NIST"}
+
+
 def test_signature_changes_with_the_vocabulary():
     base = skills.signature(skills.VOCABULARY)
     assert base == skills.signature(skills.VOCABULARY)
     assert base != skills.signature((*skills.VOCABULARY, skills.literal("Widgetry")))
+    assert skills.signature([skills._skill("X", "x")]) != skills.signature([skills._skill("X", "x", vouches=False)])
 
 
 def test_resume_skill_items_in_brackets_and_other_headings(tmp_path):

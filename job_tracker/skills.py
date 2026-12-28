@@ -26,6 +26,9 @@ class Skill:
     name: str
     strong: re.Pattern[str] | None
     weak: re.Pattern[str] | None = field(default=None)
+    vouches: bool = True
+    """Whether a mention lets the weak names near it count. Not for a skill in everyday words: "Swift
+    and accurate data entry" isn't the language."""
 
 
 _LEFT = r"(?<![A-Za-z0-9+#.\-])"
@@ -39,10 +42,10 @@ def _compile(aliases: Iterable[str], flags: int) -> re.Pattern[str] | None:
     return re.compile(f"{_LEFT}(?:{alts}){_RIGHT}", flags) if alts else None
 
 
-def _skill(name: str, *strong: str, weak: Iterable[str] = ()) -> Skill:
+def _skill(name: str, *strong: str, weak: Iterable[str] = (), vouches: bool = True) -> Skill:
     if not strong and not weak:
         strong = (re.escape(name),)
-    return Skill(name, _compile(strong, re.IGNORECASE), _compile(weak, 0))
+    return Skill(name, _compile(strong, re.IGNORECASE), _compile(weak, 0), vouches)
 
 
 VOCABULARY: tuple[Skill, ...] = (
@@ -164,6 +167,53 @@ VOCABULARY: tuple[Skill, ...] = (
     _skill("SIEM", r"siem", r"splunk", r"microsoft sentinel", weak=[r"Sentinel"]),
     _skill("Jira", r"jira"),
     _skill("Salesforce", r"salesforce"),
+    # Security and compliance. Names of standards and tools, not words from every posting's small
+    # print ("HIPAA training", "compliance", "security clearance").
+    _skill("NIST", r"nist(?:\s*(?:sp\s*)?800-\d+\w*)?", r"800-53", r"800-171", vouches=False),
+    _skill("FedRAMP", r"fedramp", vouches=False),
+    _skill("CMMC", r"cmmc", vouches=False),
+    _skill("SOC 2", r"soc\s*2", vouches=False),
+    _skill("ISO 27001", r"iso(?:/iec)?\s*27001", vouches=False),
+    _skill("PCI DSS", r"pci[- ]?dss", vouches=False),
+    _skill("STIGs", r"stigs", weak=[r"STIG"], vouches=False),
+    _skill("Vulnerability scanning", r"vulnerability scan(?:s|ning|ners?)", r"nessus", r"tenable\.(?:io|sc)", r"qualys", weak=[r"Tenable"], vouches=False),
+    _skill("Identity & access", r"okta", r"saml", r"identity and access management", r"identity & access management", vouches=False),
+    _skill("Firewalls", r"firewalls?", r"palo alto networks", r"fortinet", r"fortigate", vouches=False),
+    # Networks, telecom and data centers
+    _skill("Routing protocols", r"bgp", r"ospf", r"eigrp"),
+    _skill("Juniper", r"junos", r"juniper networks", weak=[r"Juniper"], vouches=False),
+    _skill("Fiber optics", r"fib(?:er|re)[- ]optics?", r"otdr", r"fib(?:er|re) splicing", vouches=False),
+    _skill("Structured cabling", r"structured cabling", r"cat\s*[56]e?a? cabl(?:e|es|ing)", vouches=False),
+    _skill("VoIP", r"voip", r"sip trunk(?:s|ing)?", vouches=False),
+    _skill("Wireshark", r"wireshark"),
+    # Hardware and electronics
+    _skill("Verilog", r"(?:system\s*)?verilog"),
+    _skill("VHDL", r"vhdl"),
+    _skill("FPGA", r"fpgas?"),
+    _skill("PCB design", r"pcb (?:design|layout)", r"altium(?: designer)?", r"kicad", r"orcad"),
+    _skill("RTOS", r"(?:free)?rtos", r"real[- ]time operating systems?", r"vxworks", r"zephyr rtos"),
+    _skill("Microcontrollers", r"microcontrollers?", r"stm32", r"arm cortex\S*"),
+    _skill("I2C/SPI", r"i2c", r"i²c", weak=[r"SPI", r"UART", r"CAN bus"]),
+    _skill("Oscilloscopes", r"oscilloscopes?", r"logic analy[sz]ers?", r"spectrum analy[sz]ers?", vouches=False),
+    _skill("Soldering", r"soldering", vouches=False),
+    _skill("LabVIEW", r"labview"),
+    # UX and technical writing
+    _skill("Figma", r"figma(?!\s*https?:|\.com)", vouches=False),  # not a customer list ("Ramp, Figma https://…")
+    _skill("Wireframing", r"wire\s?fram(?:es?|ing)", vouches=False),
+    _skill("User research", r"user research", r"usability (?:testing|tests?|studies)", vouches=False),
+    _skill("Adobe Creative Cloud", r"adobe creative (?:cloud|suite)", r"photoshop", r"adobe illustrator", r"adobe xd", r"indesign", vouches=False),
+    _skill("Technical documentation", r"technical writing", r"api documentation", r"docs[- ]as[- ]code", r"madcap(?: flare)?", r"framemaker", vouches=False),
+    # Business analysis and data entry
+    _skill("Requirements gathering", r"requirements? (?:gathering|elicitation)", r"(?:gather|elicit)(?:ing)? (?:\w+ ){0,3}requirements", vouches=False),
+    _skill("Process mapping", r"process (?:mapping|maps)", r"bpmn", r"visio", vouches=False),
+    _skill("User acceptance testing", r"user acceptance test(?:s|ing)?", weak=[r"UAT"], vouches=False),
+    _skill("SAP", r"s/4\s*hana", r"sap (?:erp|ecc|hana|fico|mm|sd|ewm)", weak=[r"SAP"], vouches=False),
+    _skill("SharePoint", r"sharepoint", vouches=False),
+    _skill("Power Platform", r"power platform", r"power\s*apps", r"power automate", vouches=False),
+    _skill("Data entry", r"data entry", vouches=False),
+    _skill("Data annotation", r"data (?:annotation|labell?ing)", vouches=False),
+    _skill("Data governance", r"data governance", vouches=False),
+    _skill("GIS", r"arcgis", r"qgis", r"geographic information systems?", vouches=False),
     # Other
     _skill("Unity", r"unity\s*3d", r"unity engine", weak=[r"Unity"]),
     _skill("Unreal Engine", r"unreal(?:\s*engine)?"),
@@ -193,6 +243,7 @@ def signature(vocabulary: Iterable[Skill]) -> str:
     """Changes whenever any skill or pattern changes (used to invalidate cached matches)."""
     h = hashlib.sha256(str(NEAR).encode())
     for s in vocabulary:
+        h.update(b"\1" if s.vouches else b"\0")
         for p in (s.strong, s.weak):
             h.update(f"{s.name}\0{p.pattern if p else ''}\0{p.flags if p else 0}\n".encode())
     return h.hexdigest()
@@ -210,7 +261,8 @@ def find_skills(text: str, vocabulary: Iterable[Skill] = VOCABULARY) -> list[str
             continue
         for m in skill.strong.finditer(text):
             first.setdefault(skill.name, m.start())
-            spans.append(m.span())
+            if skill.vouches:
+                spans.append(m.span())
 
     # Weak mentions: accepted when near something accepted; repeat so a list of them can chain
     # off one strong mention ("Python, R, Go").
