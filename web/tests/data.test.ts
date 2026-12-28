@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 
 import { buildFixtureDb, type FixtureDb } from "./fixtures/db"
 import { FAKE_JOBS } from "./fixtures/fake-data"
+import { holdLock } from "./fixtures/hold-lock"
 
 // Outside Next, the cache helpers and connection() have nothing to talk to.
 vi.mock("next/cache", () => ({ cacheTag: () => {}, cacheLife: () => {}, updateTag: vi.fn() }))
@@ -554,4 +555,29 @@ describe("the tailor queue (TAILORING_SPEC §5)", () => {
     expect(queued()).toEqual([])
     expect((await actions.saveTailorBatch({ on: true })).ok).toBe(true)
   })
+})
+
+// Last: it moves a job the tests above count on.
+describe("saving while a run is writing", () => {
+  const status = (id: string) => peek<{ status: string }>("SELECT status FROM jobs WHERE id = ?", id)[0].status
+
+  it("waits for a lock held for 2 seconds, then saves", async () => {
+    const job = (await data.getJobs()).find((j) => j.status === "new" && !j.repostOf)!
+    const { released } = await holdLock(fx.file, 2000)
+    const started = Date.now()
+    expect(await actions.saveStatus({ jobId: job.id, from: "new", to: "skipped", actionId: uuid() })).toEqual({ ok: true })
+    expect(Date.now() - started).toBeGreaterThan(1000) // it really waited
+    await released
+    expect(status(job.id)).toBe("skipped")
+  }, 15_000)
+
+  it("gives up after 5 seconds, says why, and changes nothing", async () => {
+    const job = (await data.getJobs()).find((j) => j.status === "new" && !j.repostOf)!
+    const { released } = await holdLock(fx.file, 7000)
+    const started = Date.now()
+    expect(await actions.saveStatus({ jobId: job.id, from: "new", to: "skipped", actionId: uuid() })).toEqual({ ok: false, error: "the database is busy with a run" })
+    expect(Date.now() - started).toBeGreaterThanOrEqual(4500)
+    await released
+    expect(status(job.id)).toBe("new")
+  }, 20_000)
 })

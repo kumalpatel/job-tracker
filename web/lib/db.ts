@@ -16,6 +16,9 @@ import { isJobId } from "./lifecycle"
 /** The schema version (PRAGMA user_version) this app needs: v6 added the dashboard's tables, v7 jobs.move_for, v8 applications (tailored resumes), v9 overnight tailoring's batches, v10 the email watcher, v11 networking (contacts, drafts, interviews, follow-ups), v12 the tailor queue, v14 Workday (paused companies, boards read in part). */
 export const SCHEMA_VERSION = 14
 
+/** How long a save waits while a run or an email check is writing. */
+export const BUSY_WAIT_MS = 5000
+
 export const dbPath = () => process.env.JOB_TRACKER_DB ?? path.resolve(process.cwd(), "..", "data", "job_tracker.db")
 
 /** Kept on globalThis so dev reloads reuse one connection instead of opening a new one each time. */
@@ -27,9 +30,10 @@ export function db(): DatabaseSync {
   // Opening a missing file would silently create an empty database.
   // The database lives outside the app and is never bundled.
   if (!existsSync(/*turbopackIgnore: true*/ file)) throw new Error(`No database at ${file}. Run \`uv run run_feed.py\` from the project folder first.`)
-  // Waits briefly for another program's write lock. node:sqlite is synchronous, so a long wait would
-  // hold up every request; past this the write fails and the toast says the database is busy.
-  const conn = new DatabaseSync(file, { timeout: 1000, enableForeignKeyConstraints: true })
+  // Waits for another program's write lock: a run's can last a second or two. node:sqlite is
+  // synchronous, so every other request waits too; past this the write fails and the toast says the
+  // database is busy.
+  const conn = new DatabaseSync(file, { timeout: BUSY_WAIT_MS, enableForeignKeyConstraints: true })
   const { user_version: version } = conn.prepare("PRAGMA user_version").get() as { user_version: number }
   if (version < SCHEMA_VERSION) {
     conn.close()

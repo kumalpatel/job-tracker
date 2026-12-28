@@ -13,7 +13,7 @@
  *
  * Saving: a change shows at once, then goes to the database through `writes` (the server actions in
  * lib/actions.ts, passed in by the app layout). If a write fails, the job goes back to where it was
- * and the toast says so. Without `writes` (the /styleguide sandbox, tests) nothing is saved.
+ * and the toast says so; the aging days and the cutoff go back too. Without `writes` (the /styleguide sandbox, tests) nothing is saved.
  * When the server sends fresh data (after a write, or a new daily run), jobs with no write still
  * on its way take the server's version.
  */
@@ -218,6 +218,8 @@ export function LifecycleProvider({
   const logRef = useRef(log)
   const openedRef = useRef(openedMap)
   const settingsRef = useRef({ aging: initialAging, cutoff: initialCutoff })
+  /** The settings the database has, to go back to when a save fails. */
+  const savedSettings = useRef({ aging: initialAging, cutoff: initialCutoff })
   /** Writes still on their way, per job id ("settings" for Settings). Fresh server data skips these. */
   const pending = useRef(new Map<string, number>())
   const settingsTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -263,6 +265,7 @@ export function LifecycleProvider({
     const now = JSON.stringify({ aging: initialAging, cutoff: initialCutoff })
     if (firstSettings.current === now) return
     firstSettings.current = now
+    savedSettings.current = { aging: initialAging, cutoff: initialCutoff }
     if (pending.current.get("settings")) return
     settingsRef.current = { aging: initialAging, cutoff: initialCutoff }
     setAgingState(initialAging)
@@ -495,8 +498,17 @@ export function LifecycleProvider({
       setCheckInId(null)
       if (applied) return markApplied(id, "checkIn")
       const o = openedRef.current[id]
-      if (o) writeOpened({ ...openedRef.current, [id]: { ...o, answer: "notYet" } })
-      if (writes) send(id, () => writes.saveNotYet({ jobId: id }), (error) => note(id, "failed", "Couldn't save", `${error} · we may ask again after a reload`))
+      const answered: Opened | null = o ? { ...o, answer: "notYet" } : null
+      if (answered) writeOpened({ ...openedRef.current, [id]: answered })
+      if (writes)
+        send(id, () => writes.saveNotYet({ jobId: id }), (error) => {
+          // Back to not answered, and asked again, unless the job or the question has moved on.
+          if (o && openedRef.current[id] === answered && awaitsAnswer(stateRef.current[id]?.status)) {
+            writeOpened({ ...openedRef.current, [id]: o })
+            setCheckInState((c) => c ?? { id, focus: false })
+          }
+          note(id, "failed", "Couldn't save", `${error} · your answer wasn't saved`)
+        })
       const status = stateRef.current[id]?.status ?? "new"
       return note(id, "notYet", "Not applied yet", `still in ${placeFor(id, status)}, marked “Opened, not marked applied”`)
     },
@@ -518,8 +530,22 @@ export function LifecycleProvider({
   /** Sends the settings now, if a change is waiting. */
   const flushSettings = useCallback(() => {
     if (!writes || !takeQueuedSettings()) return
-    send("settings", () => writes.saveSettings(settingsRef.current), (error) =>
-      setToast({ id: nextId.current++, kind: "failed", jobId: "", from: "new", to: "new", headline: "Couldn't save settings", where: error, detail: "Your change shows until you reload", undoable: false }),
+    const sent = settingsRef.current
+    send(
+      "settings",
+      async () => {
+        const r = await writes.saveSettings(sent)
+        if (r.ok) savedSettings.current = sent
+        return r
+      },
+      (error) => {
+        // A newer change is waiting or on its way: it decides what's shown.
+        if (pending.current.get("settings")) return
+        settingsRef.current = savedSettings.current
+        setAgingState(savedSettings.current.aging)
+        setCutoffState(savedSettings.current.cutoff)
+        setToast({ id: nextId.current++, kind: "failed", jobId: "", from: "new", to: "new", headline: "Couldn't save", where: error, detail: "Your settings are as they were", undoable: false })
+      },
     )
   }, [writes, send, takeQueuedSettings])
   useEffect(() => {
