@@ -1,0 +1,80 @@
+# Application answers: the plan
+
+Planned with Kumal on Dec 28, 2026. The tracker finds the questions an application asks, drafts the answers it can, and leaves the rest to Kumal, who reads everything and submits it: the tracker never fills in or sends an application.
+
+**Where it stands:** steps 1 and 2 are built. Step 3 is next, and waits for Kumal's go.
+
+## Decisions (Kumal, Dec 28, 2026)
+1. **"Needs answers"** shows only when a job really asks for a fact Kumal hasn't given. A condition ("Travel less than 10%") isn't a question. The resume itself still says Ready.
+2. **A degree Kumal doesn't have** lowers the score by 15, only when the posting really requires it. The job is never hidden for it.
+3. **Employers with rules about AI:** show the rule with its link and give facts and points, but no first draft. Once Kumal has written one, the tracker can tighten it if the rule allows that.
+4. **Greenhouse's public form questions** are read. For other systems Kumal pastes them in.
+5. **Public trust:** "I'm willing to go through the process", never "I can obtain it".
+6. **Salary:** save a range, but leave the answer blank unless the form requires one.
+7. **Kumal's voice:** no samples for now. Answers are short, plain and direct. Later, edited answers can be used as style examples (see Later).
+8. **This feature's database change goes before the master list's** (docs/MASTER_LIST_PLAN.md, phase 2).
+9. **Also agreed:** stop sending the `rules.yaml` answers to Claude, except education; log only job numbers and error types; limit the database and its backups to Kumal's Mac account.
+10. **Autofill stays in STATUS.md under Next up.** This feature doesn't fill in forms. Autofill is planned for later, and Kumal will always review and submit.
+
+## Rules for every answer
+- Nothing is made up: no invented facts, numbers, experience or product use. Team work stays team work.
+- A question about a product Kumal hasn't used: the draft says only what the company's public pages support, and says what to try first.
+- Never drafted, always left to Kumal: race, gender, disability, veteran status, criminal history, legal agreements, and confirming an AI policy.
+- An edited answer is never overwritten.
+- Actions, toasts and background refreshes never move the scroll position.
+
+## How it will work
+1. Kumal saves a job, and it's tailored as now.
+2. The tracker collects questions from the posting, from Greenhouse's public form data, and from what's pasted in.
+3. Each question is one of three kinds:
+   - **A fact about Kumal** (work authorization, sponsorship, relocation, travel, public trust, being on camera, start date, salary range and so on): filled in by code from facts given once, in a new "About you" card in Settings. A missing one can be answered on the job page.
+   - **A written answer:** drafted by Claude.
+   - **Kumal's alone:** no draft (see the rules above).
+4. **Company research,** before a question about the company is answered: up to 8 pages of the company's own site, named in the posting or its apply link, else Kumal gives the link. Each fact keeps its link and its exact sentence, and code checks the sentence is on the page. It follows robots.txt, stops at the first block, never logs in and never opens LinkedIn. If it finds little, it says so. It's its own piece, so cover letters can use it later.
+5. **Fact check:** a separate call compares each draft with the library and the company facts. After two rewrites that still fail, there's no draft, and it says why.
+6. The job page's "Application questions" section shows each question with its answer, where it came from, Copy and Edit, and a way to paste more questions.
+
+**When it runs:** after a saved job is tailored, only if there's something to draft; from a Draft answers button; and after questions are pasted. About 30 to 60 seconds a job, plus 10 to 20 for research, and about 3 calls on the Claude plan (estimates). Fact answers use none. The usage-limit pause applies.
+
+## What is sent to Claude
+| Step | Sent | Not sent |
+|---|---|---|
+| Sort the questions | The question text, company and job title | Anything about Kumal |
+| Draft | The written questions, the posting, the library (with its limits), company facts | Saved facts, name, email and phone |
+| Fact check | The drafts, the library, company facts | The posting, saved facts |
+
+Pasted questions are sent, unless a word check on the Mac marks them as legal or personal first.
+
+## The database (step 3)
+Six new tables: facts, questions, drafts, edits, company facts and drafting runs. No existing table changes. Edits have their own table, which the drafting code never writes to. `rules.yaml` and every `questions.md` are only read.
+
+Once the code expects the new version, every program refuses the old database until `python -m job_tracker.update_db` has run, the hourly email check included. So the code and the update go in together, between two checks.
+
+## Steps
+Each is small enough to commit on its own.
+
+| # | Step | Tested with | State |
+|---|---|---|---|
+| 1 | A flag and 15 points off when the posting requires a degree above a bachelor's | Real postings: required, preferred, "or equivalent", "or 3 years", "bachelor's or master's" | Built |
+| 2 | Conditions and form questions no longer turn on "Needs answers" | The questions already stored | Built |
+| 3 | The database update, and the file limited to Kumal's Mac account | A copy first; every old row compared | |
+| 4 | The questions section: paste, write, edit, copy | Edits survive reloads and tailoring again; scroll tests; 390px | |
+| 5 | The About you facts and the answers they fill in | Made-up facts never appear in a log or in anything sent to Claude | |
+| 6 | Company research with links | Pretend sites: blocked, disallowed, a redirect to LinkedIn, nearly empty | |
+| 7 | The Draft answers button and the fact check | Traps: a product never used, team work, an invented number | |
+| 8 | Drafting by itself after tailoring | Skip, Undo and the usage limit partway through | |
+| 9 | Greenhouse's form questions | A saved copy of a real form | |
+
+## What could go wrong
+| Problem | How it's caught |
+|---|---|
+| A draft claims Kumal used a product | Code refuses "I use" and "I've used" unless Kumal has said so |
+| A posting or web page holds instructions for Claude | It's data only, the calls have no tools, and links in drafts are refused |
+| The wrong company is researched | Only the site the posting or its apply link names; the link is always shown |
+| A legal or personal question gets a draft | A word check on the Mac, then Claude's sorting; when unsure, it's Kumal's |
+| A fact is out of date | The day it was set shows beside it |
+| A degree is flagged wrongly | The job page shows the posting's own sentence |
+
+## Later
+- **Style examples:** edited answers, sent with the draft call as examples of how Kumal writes. Only edited answers, only once Kumal turns it on, and never one that holds a saved fact.
+- Autofill for application forms (its own feature).
