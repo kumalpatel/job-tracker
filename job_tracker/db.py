@@ -390,7 +390,7 @@ CREATE TABLE tailor_batches (
     stop_reason  TEXT
 );
 -- One row per job a batch tried, in order. outcome: ready (a resume with nothing to answer),
--- needs_answers (a resume with questions), failed (no resume: error holds the tailor error as JSON,
+-- needs_answers (a question could change it), failed (no resume: error holds the tailor error as JSON,
 -- the same shape as tailor-progress.json's), skipped (you saved or skipped it, or it was tailored,
 -- before its turn). A job a batch couldn't tailor is never picked by a later batch.
 CREATE TABLE tailor_batch_jobs (

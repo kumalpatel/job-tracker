@@ -13,6 +13,7 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { formatDate } from "@/lib/format"
 import { jobHref } from "@/lib/routes"
 import {
+  askedQuestions,
   isBlocking,
   MISSING_LABEL,
   MISSING_ORDER,
@@ -183,9 +184,12 @@ function Result({ resume, sent }: { resume: TailoredResume; sent: TailoredResume
       </p>
     )
   }
-  const questions = resume.questions.filter(isBlocking)
+  const toAnswer = askedQuestions(resume.questions, "resume")
+  const forApplication = [
+    { heading: "Answer in your own words", items: askedQuestions(resume.questions, "written") },
+    { heading: "Conditions and form questions", items: askedQuestions(resume.questions, "condition") },
+  ].filter((s) => s.items.length > 0)
   const suggestions = resume.questions.filter((s) => !isBlocking(s))
-  const asked = questions.reduce((n, s) => n + s.items.length, 0)
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
@@ -211,17 +215,24 @@ function Result({ resume, sent }: { resume: TailoredResume; sent: TailoredResume
       <div id="tailor-questions" className="scroll-mt-20">
         <h3 className={cn(typeScale.sectionTitle, "flex items-center gap-2")}>
           Questions to answer
-          {asked > 0 && <span className={cn(chip, "bg-muted text-foreground tabular-nums")}>{asked}</span>}
+          {toAnswer.length > 0 && <span className={cn(chip, "bg-muted text-foreground tabular-nums")}>{toAnswer.length}</span>}
         </h3>
-        {asked === 0 ? (
-          <p className="mt-1 text-sm text-muted-foreground">No questions. This resume is ready.</p>
+        {toAnswer.length === 0 ? (
+          <p className="mt-1 text-sm text-muted-foreground">{forApplication.length ? "None that would change your resume. It's ready." : "No questions. This resume is ready."}</p>
         ) : (
           <>
-            <QuestionLists sections={questions} className="mt-3" />
+            <QuestionLists sections={[{ heading: "Questions the job asks", items: toAnswer }]} className="mt-3" />
             <p className="mt-3 text-sm text-muted-foreground">To answer one, add it to your library, then tailor again.</p>
           </>
         )}
         {suggestions.length > 0 && <Suggestions key={resume.id} sections={suggestions} />}
+        {forApplication.length > 0 && (
+          <div className="mt-6">
+            <h3 className={typeScale.sectionTitle}>For your application</h3>
+            <p className="mt-1 text-sm text-muted-foreground">These don&apos;t change your resume. Have your answers ready when you apply.</p>
+            <QuestionLists sections={forApplication} className="mt-3" />
+          </div>
+        )}
       </div>
     </div>
   )

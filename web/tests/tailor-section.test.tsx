@@ -37,7 +37,7 @@ const resume = (over: Partial<TailoredResume> = {}): TailoredResume => ({
   needsAnswers: true,
   keywords: { base: 42, tailored: 42, gained: [], missing: [{ term: "GraphQL", status: "ask" }, { term: "MySQL", status: "never_used" }] },
   questions: [
-    { heading: "Questions the job asks", items: ["The job asks: Can you travel?"] },
+    { heading: "Questions the job asks", items: ["The job asks: Do you have experience with Go?"] },
     { heading: "Keywords you might have", items: ["GraphQL (required keyword) isn't anywhere in the library."] },
     { heading: "Library additions to consider", items: ["Add the stack to the dashboards bullet."] },
   ],
@@ -102,6 +102,19 @@ describe("the Tailored resume section", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(section().getByText("Library additions to consider")).toBeVisible()
     expect(section().getByText(/GraphQL \(required keyword\)/)).toBeVisible()
+  })
+
+  it("conditions and questions about the company: shown for the application, no chip, the resume is ready", async () => {
+    const items = ["The job asks: Able to travel less than 10%?", "The job asks: Which of our products is your favorite, and why?"]
+    renderJob({ tailored: { latest: resume({ needsAnswers: false, questions: [{ heading: "Questions the job asks", items }] }), sent: null, plan: { kind: "replace" } } })
+    await flush()
+    const s = section()
+    expect(screen.queryByRole("link", { name: "Needs answers" })).not.toBeInTheDocument()
+    expect(s.getByText("None that would change your resume. It's ready.")).toBeInTheDocument()
+    expect(s.getByRole("heading", { name: "For your application" })).toBeInTheDocument()
+    expect(s.getByText("Able to travel less than 10%?")).toBeVisible()
+    expect(s.getByText("Which of our products is your favorite, and why?")).toBeVisible()
+    expect(s.queryByText(/The job asks:/)).not.toBeInTheDocument()
   })
 
   it("while Claude's usage limit is reached: still tailors by hand, and says it may stop too", async () => {

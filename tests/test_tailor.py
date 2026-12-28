@@ -608,7 +608,8 @@ def test_pipeline_writes_the_folder_scores_and_questions(lib, conn, tmp_path, ba
     assert "MySQL" not in q  # rated none: stays missing, no question
 
     row = conn.execute("SELECT * FROM applications WHERE job_id = 1").fetchone()
-    assert row["folder"].endswith(r.folder.name) and row["needs_answers"] == 1 and row["sent_at"] is None
+    assert row["folder"].endswith(r.folder.name) and row["sent_at"] is None
+    assert row["needs_answers"] == 0  # a start date is for the application, not the resume
     assert (row["keyword_match_base"], row["keyword_match_tailored"]) == (r.base.score, r.tailored.score)
 
 

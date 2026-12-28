@@ -87,7 +87,8 @@ def report(r: pipeline.Result) -> str:
     asked = sum(len(r.questions.get(h, [])) for h in output.BLOCKING)
     suggested = sum(len(v) for v in r.questions.values()) - asked
     lines.append("")
-    lines.append(f"Questions: {asked} the job asks, in questions.md (needs answers)" if asked else "Questions: none (ready)")
+    state = "needs answers" if output.needs_answers(r.questions) else "for the application; the resume is ready"
+    lines.append(f"Questions: {asked} the job asks, in questions.md ({state})" if asked else "Questions: none (ready)")
     if suggested:
         lines.append(f"Suggestions: {suggested} in questions.md")
     lines.append("Linked to the job's record." if r.linked else "Not linked: this input didn't match a job in the database.")

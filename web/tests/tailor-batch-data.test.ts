@@ -74,7 +74,7 @@ describe("reading a batch", () => {
       raw.prepare("INSERT INTO applications (job_id, folder, created_at, updated_at, needs_answers) VALUES (?, ?, ?, ?, ?)").run(Number(job), folder, at, at, 1 - needs)
       const dir = path.join(process.env.JOB_TRACKER_PROJECT!, folder)
       mkdirSync(dir, { recursive: true })
-      writeFileSync(path.join(dir, "questions.md"), `## ${needs ? "Questions the job asks" : "Keywords you might have"}\n\n- [ ] One?\n`)
+      writeFileSync(path.join(dir, "questions.md"), `## ${needs ? "Questions the job asks" : "Keywords you might have"}\n\n- [ ] Have you used Go?\n`)
     }
     const b = addBatch("done")
     const batchAt = "2026-12-20T14:10:00+00:00"

@@ -42,7 +42,7 @@ export function readQuestions(dir: string): QuestionSection[] | null {
   }
 }
 
-/** Needs answers (the job itself asks something) or Ready, for a resume's stored folder; what the database says (`stored`) only when the file can't tell. */
+/** Needs answers (the job asks something whose answer could change the resume) or Ready, for a resume's stored folder; what the database says (`stored`) only when the file can't tell. */
 export function resumeOutcome(folder: string, stored: boolean): "needs_answers" | "ready" {
   const dir = folderPath(folder)
   const questions = dir ? readQuestions(dir) : null

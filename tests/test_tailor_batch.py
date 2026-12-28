@@ -174,7 +174,7 @@ class FakeTailor:
         folder.mkdir(parents=True)
         conn.execute("INSERT INTO applications (job_id, folder, created_at, updated_at) VALUES (?, ?, ?, ?)", (job.job_id, str(folder), NOW, NOW))
         conn.commit()
-        questions = {"Questions the job asks": ["Can you start in January?"]} if what == "questions" else {}
+        questions = {"Questions the job asks": ["Do you have experience with Go?"]} if what == "questions" else {}
         return SimpleNamespace(folder=folder, questions=questions)
 
 

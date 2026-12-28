@@ -36,6 +36,7 @@ from job_tracker.db import utc_now
 
 from .claude import TailorError
 from .library import slug
+from .question_kind import changes_resume
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_APPLICATIONS = REPO_ROOT / "applications"
@@ -193,24 +194,27 @@ def link(
 
 
 BLOCKING = ("Questions the job asks",)
-"""The questions.md sections that make a resume Needs answers (Kumal, Dec 2026). Every other one is a
-suggestion: the resume is Ready without it. web/lib/tailor-shared.ts BLOCKING_SECTIONS is the same
+"""The questions.md sections that can make a resume Needs answers (Kumal, Dec 2026). Every other one is
+a suggestion: the resume is Ready without it. web/lib/tailor-shared.ts BLOCKING_SECTIONS is the same
 list; a test keeps them equal."""
 
 
 def needs_answers(sections: dict[str, list[str]]) -> bool:
-    return any(sections.get(heading) for heading in BLOCKING)
+    """Only a question whose answer could change the resume counts (question_kind.py). A condition, a
+    form question or one about the company is for the application: the resume is Ready."""
+    return any(changes_resume(q) for heading in BLOCKING for q in sections.get(heading) or [])
 
 
 def questions_md(title: str, company: str, sections: dict[str, list[str]], suggestions: list[str]) -> str | None:
     """questions.md, or None when there's nothing to ask (library additions alone don't make one)."""
     if not any(sections.values()):
         return None
-    intro = (
-        "The job asks things only you can answer; answer those before you apply. Anything else below is a suggestion."
-        if needs_answers(sections)
-        else "This resume is ready. Everything below is a suggestion."
-    )
+    if needs_answers(sections):
+        intro = "The job asks things only you can answer; answer those before you apply. Anything else below is a suggestion."
+    elif any(sections.get(heading) for heading in BLOCKING):
+        intro = "This resume is ready. What the job asks is for the application itself; anything else below is a suggestion."
+    else:
+        intro = "This resume is ready. Everything below is a suggestion."
     lines = [f"# Questions: {title} at {company}", "", f"{intro} Nothing below was guessed or filled in.", ""]
     for heading, items in sections.items():
         if items:

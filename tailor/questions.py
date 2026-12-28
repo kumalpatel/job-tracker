@@ -6,7 +6,7 @@ one file it writes is the list itself, `open-questions.md` next to the database.
 Which questions:
 - Each job's newest tailored resume (applications row, newest updated_at). Jobs that are skipped or
   closed are left out.
-- What the job itself asks comes first (output.BLOCKING: it makes the resume Needs answers); every
+- What the job itself asks comes first (output.BLOCKING), whether or not it holds the resume back; every
   other section is a suggestion, listed after them (left out of what's printed with --blocking-only).
 - Every section of its questions.md. The same question from several jobs becomes one, with the
   jobs that ask it. Keyword questions merge by the keyword (required or preferred alike); the rest
@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import keywords, library, output
+from .question_kind import changes_resume
 
 GROUPS = (
     *output.BLOCKING,
@@ -33,7 +34,7 @@ GROUPS = (
     "Library additions to consider",
     "Requirements the library doesn't cover",
 )
-"""The order they print in: the blocking ones, then the suggestions. A section heading not listed here prints after these."""
+"""The order they print in: what jobs ask, then the suggestions. A section heading not listed here prints after these."""
 
 LEFT_OUT = ("skipped", "closed")
 OUTPUT_NAME = "open-questions.md"
@@ -200,7 +201,9 @@ def render(grouped: dict[str, list[Question]], blocking_only: bool = False) -> s
     if not asked and not suggested:
         return (NONE_BLOCKING if blocking_only else NONE_OPEN) + "\n"
     shown = [q for qs in (*asked.values(), *suggested.values()) for q in qs]
-    counts = [_count(sum(map(len, asked.values())), "question") + " to answer"] if asked else []
+    open_asked = [q.text for qs in asked.values() for q in qs]
+    could_change = sum(map(changes_resume, open_asked))
+    counts = [f"{_count(len(open_asked), 'question')} the jobs ask ({could_change} could change a resume)"] if asked else []
     if suggested:
         counts.append(_count(sum(map(len, suggested.values())), "suggestion"))
     jobs = {j for q in shown for j in q.jobs}

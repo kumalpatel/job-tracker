@@ -3,6 +3,8 @@
  * Pure: no Node, no React.
  */
 
+import { questionKind, questionText, type QuestionKind } from "./question-kind"
+
 /** The six steps as `python -m tailor` runs them (tailor/pipeline.py). Phase 1: no cover letter. */
 export const TAILOR_STEPS = [
   "Reading the job",
@@ -115,7 +117,7 @@ export type BatchSummary = {
   /** How many jobs are queued now: a stop with none left waiting needs nothing from you. */
   waiting?: number
   ready: number
-  /** Tailored, for a job that asks something only you can answer. */
+  /** Tailored, for a job that asks something whose answer could change the resume. */
   needAnswers: number
   /** Couldn't be tailored. */
   failed: number
@@ -184,13 +186,16 @@ export const MISSING_LABEL: Record<MissingStatus, string> = {
 }
 
 /**
- * The questions.md sections that make a resume Needs answers; every other one is a suggestion, and
+ * The questions.md sections that can make a resume Needs answers; every other one is a suggestion, and
  * a resume with only those is Ready. The same list as tailor/output.py BLOCKING (a test keeps them equal).
  */
 export const BLOCKING_SECTIONS: readonly string[] = ["Questions the job asks"]
 export type QuestionSection = { heading: string; items: string[] }
 export const isBlocking = (s: QuestionSection) => BLOCKING_SECTIONS.includes(s.heading)
-export const needsAnswers = (sections: QuestionSection[]) => sections.some((s) => isBlocking(s) && s.items.length > 0)
+/** What the job itself asks, by kind: only the "resume" ones hold the resume back. */
+export const askedQuestions = (sections: QuestionSection[], kind: QuestionKind) =>
+  sections.filter(isBlocking).flatMap((s) => s.items.filter((q) => questionKind(q) === kind).map(questionText))
+export const needsAnswers = (sections: QuestionSection[]) => askedQuestions(sections, "resume").length > 0
 
 /** The questions.md sections, in the order the page shows them. */
 export const QUESTION_SECTIONS = [

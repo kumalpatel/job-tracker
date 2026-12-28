@@ -338,8 +338,17 @@ describe("a job's tailored folder", () => {
     expect(tailor.resumePdfPath(rowId + 999)).toBeNull()
   })
 
+  it("a condition or a question about the company leaves an old resume Ready, whatever the database says", () => {
+    makeFolder("form", { "resume.pdf": "%PDF", "questions.md": "# Q\n\n## Questions the job asks\n\n- [ ] The job asks: Able to travel less than 10%?\n- [ ] The job asks: Which of our products is your favorite?\n" })
+    addRow("applications/form", "2026-12-20T10:00:00+00:00", { needs: 1 })
+    const latest = tailor.readTailored(id()).latest!
+    expect(latest.needsAnswers).toBe(false)
+    expect(latest.questions[0].items).toHaveLength(2) // still there to show
+    expect(tailor.readToApplyResumes()[id()].status).toBe("ready")
+  })
+
   it("Needs answers comes from questions.md: only what the job asks", () => {
-    const file = (h: string) => ({ "resume.pdf": "%PDF", "questions.md": `# Q\n\n## ${h}\n\n- [ ] One?\n` })
+    const file = (h: string) => ({ "resume.pdf": "%PDF", "questions.md": `# Q\n\n## ${h}\n\n- [ ] Have you used Go?\n` })
     makeFolder("asks", file("Questions the job asks"))
     makeFolder("claims", file("Claims the fact check couldn't back"))
     addRow("applications/asks", "2026-12-20T10:00:00+00:00", { needs: 0 })

@@ -111,7 +111,7 @@ export function putBackRestart(): void {
 
 /**
  * A batch job's outcome as it stands now: from the job's newest resume (tailored again by hand
- * since, say) and its questions.md, not what the batch recorded. Needs answers when the job asks something;
+ * since, say) and its questions.md, not what the batch recorded. Needs answers when the job asks something whose answer could change the resume;
  * Couldn't tailor only while there's still no resume. Skipped stays skipped. The batch's own
  * record is left as it was.
  */

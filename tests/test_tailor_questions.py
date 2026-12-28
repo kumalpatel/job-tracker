@@ -121,7 +121,7 @@ def test_reads_every_section_and_numbers_them_through_in_groups(setup, resume_di
     add_job(1, "Acme", "Engineer", md)
     code, out, _ = run(dbfile, resume_dir, capsys)
     assert code == 0
-    assert "1 question to answer and 5 suggestions from 1 job. Answer by number." in out
+    assert "1 question the jobs ask (0 could change a resume) and 5 suggestions from 1 job. Answer by number." in out
     headings = [line[3:] for line in out.splitlines() if line.startswith("## ")]
     assert headings == list(questions.GROUPS)
     numbered = [line for line in out.splitlines() if line.split(". ")[0].isdigit()]
@@ -235,10 +235,10 @@ def test_a_missing_library_is_an_error(setup, tmp_path, capsys):
 
 
 def test_only_what_the_job_asks_blocks():
-    assert output.needs_answers({"Questions the job asks": ["Can you travel?"]})
+    assert output.needs_answers({"Questions the job asks": ["Can you travel?", "Do you have experience with Go?"]})
     assert not output.needs_answers({"Questions the job asks": []})
     others = [g for g in questions.GROUPS if g not in output.BLOCKING]
-    assert len(others) == 4 and not output.needs_answers({g: ["x"] for g in others})
+    assert len(others) == 4 and not output.needs_answers({g: ["Do you have experience with Go?"] for g in others})
 
 
 def test_the_dashboard_uses_the_same_rule():
@@ -248,8 +248,10 @@ def test_the_dashboard_uses_the_same_rule():
 
 
 def test_questions_md_says_ready_with_only_suggestions():
-    asks = output.questions_md("T", "C", {"Questions the job asks": ["Q?"]}, [])
-    assert "answer those before you apply" in asks and "- [ ] Q?" in asks
+    asks = output.questions_md("T", "C", {"Questions the job asks": ["Have you used Go?"]}, [])
+    assert "answer those before you apply" in asks and "- [ ] Have you used Go?" in asks
+    form = output.questions_md("T", "C", {"Questions the job asks": ["Can you travel?"]}, [])
+    assert "This resume is ready" in form and "for the application itself" in form and "- [ ] Can you travel?" in form
     only = output.questions_md("T", "C", {"Questions the job asks": [], "Keywords you might have": ["Rust?"]}, ["Add a bullet."])
     assert "This resume is ready" in only and "- Add a bullet." in only
 
@@ -262,7 +264,7 @@ def test_blocking_only_hides_the_suggestions_but_the_saved_file_keeps_them(setup
     base = ["--db", str(dbfile), "--resume-dir", str(resume_dir)]
     assert cli.main(["--questions", "--blocking-only", *base]) == 0
     out = capsys.readouterr().out
-    assert "1 question to answer from 1 job." in out and "1. The job asks: Can you travel?" in out
+    assert "1 question the jobs ask (0 could change a resume) from 1 job." in out and "1. The job asks: Can you travel?" in out
     assert "Rust" not in out and "uggestion" not in out
     assert "Rust" in (dbfile.parent / "open-questions.md").read_text()
     assert cli.main(["--job", "1", "--blocking-only", *base]) == 2
