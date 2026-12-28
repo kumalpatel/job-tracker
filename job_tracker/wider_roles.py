@@ -209,7 +209,7 @@ _RULES: tuple[tuple[RoleFamily, re.Pattern[str]], ...] = (
         r"firmware|oracle|automation) (?:quality |test |testing )*"
         r"(?:testers?|testing (?:analysts?|engineers?)|test (?:engineers?|analysts?|execution))|"
         r"middleware (?:[a-z]+ ){0,2}test engineers?|quality analysts? testers?|test automation(?: [a-z]+)*|"
-        r"software development test engineers?|(?:robotics )?data collection testers?|(?:video )?game testers?"
+        r"software development test engineers?|(?:video )?game testers?"
     )),
     ("web", _words(
         r"(?:magento|webflow|wordpress|ui ux|web|cms|drupal|web sdk|servicenow ui ux) "

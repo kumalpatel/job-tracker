@@ -90,6 +90,11 @@ OUT = [
     "Kitchen Support Tech", "Store Support Technician", "Cybersecurity Insurance Underwriter", "Cybersecurity Instructor",
     "Business Banking Analyst", "Business Credit Analyst", "Security Engineer, Building Systems",
     "Cleared IT, Cybersecurity, Engineering, Data, and Program Support Professionals",
+    # Not testing software, and selling machines or lab tests (Kumal, Dec 28, 2026)
+    "Robotics Data Collection Tester", "Data Collection Tester II", "AI Data Collection Tester (Remote)",
+    "Machining Systems Sales Engineer, Turning & Automation", "CNC Sales Engineer", "Sales Engineer - Machine Tools",
+    "Applications Engineer, CNC Machining", "Packaging Machinery Sales Engineer", "Sales Engineer, Milling Machines",
+    "Diagnostics Solutions Consultant", "Solutions Consultant, Animal Health", "Veterinary Diagnostics Sales Consultant",
 ]  # fmt: skip
 
 
@@ -128,6 +133,22 @@ def test_the_new_level_words_dont_hide_a_title_known_before(title):
     ],
 )
 def test_embedded_in_an_app_isnt_hardware(title, family):
+    assert role_family(title) == family
+
+
+@pytest.mark.parametrize(
+    ("title", "family"),
+    [
+        ("Sales Engineer, Industrial Machinery Software", "solutions_support"), ("Sales Engineer - CNC Software", "solutions_support"),
+        ("Machine Learning Sales Engineer", "ai_ml"), ("Solutions Engineer, Observability & Diagnostics", "solutions_support"),
+        ("Solutions Consultant - Diagnostics Data Platform", "solutions_support"), ("Technical Solutions Consultant", "solutions_support"),
+        ("Salesforce Solutions Consultant, Animal Health", "solutions_support"), ("Solutions Engineer - Diagnostics", "solutions_support"),
+        ("Technical Support Engineer – Clinical Diagnostics (Remote)", "solutions_support"), ("Software Test Engineer", "qa"),
+        ("Test Automation Engineer", "qa"), ("Game Tester", "qa"), ("Software Tester, Data Collection", "qa"), ("Machine Vision Engineer", "ai_ml"),
+        ("Build Engineer, Large Scale Machining", "devops_cloud"), ("AV Technician", "it_systems"), ("Visual Designer", "ux_writing"),
+    ],
+)  # fmt: skip
+def test_the_rules_for_testers_machines_and_diagnostics_stay_narrow(title, family):
     assert role_family(title) == family
 
 

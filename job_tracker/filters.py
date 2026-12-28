@@ -16,6 +16,8 @@ locations, remote flag and description.
    that makes it software ("Support Engineer - Solar Software" still counts).
    A vague title ("Test Engineer", "Support Specialist") is judged by its description instead
    (vague_roles.py), and stays out until there is one.
+   Two kinds of title stay out whatever else they say: data collection testers, and sales engineers
+   or solutions consultants for factory machines, lab diagnostics or animal health.
 2. Level: titles with Senior, Sr., Staff, Principal, Lead, Manager, Supervisor, Director, Head of,
    VP or Architect are excluded, and so are levels III and up ("Engineer III", "Technician 4",
    "Tier 3 Support"). Company levels like "L3" are not read (Google's L3 is entry level).
@@ -81,6 +83,34 @@ Software", "Technical Support Engineer, Controls Software")."""
 _ROLE = r"(?:engineer|developer|programmer)"
 _AI = r"(?:machine learning|ml|artificial intelligence|ai|generative ai|genai|gen ai|deep learning|nlp|llm|computer vision)"
 _AI_ROLE = r"(?:engineer|developer|scientist|researcher)"
+
+_DATA_COLLECTION_TESTER = re.compile(r"\bdata collection testers?\b")
+"""Being recorded doing chores to train robots, part-time. Not testing software (Kumal, Dec 2026)."""
+_SELLS = r"(?:pre ?)?sales (?:[a-z]+ )?(?:engineers?|consultants?|specialists?)|solutions? (?:[a-z]+ )?(?:consultants?|specialists?|advisors?)"
+_SELLS_MACHINES = (
+    re.compile(rf"\b(?:{_SELLS}|solutions? (?:[a-z]+ )?engineers?)\b"),
+    re.compile(
+        r"\b(?:machining|machine tools?|machine shop|cnc|metal ?working|metal ?cutting|cutting tools?|"
+        r"(?:turning|milling|grinding) (?:machines?|centers?|systems?)|"
+        r"(?:factory|industrial|production|manufacturing|packaging) (?:machines?|machinery))\b"
+    ),
+)
+_SELLS_DIAGNOSTICS = (re.compile(rf"\b(?:{_SELLS})\b"), re.compile(r"\b(?:diagnostics?|animal health|veterinary|livestock)\b"))
+"""Not "Solutions Engineer - Diagnostics", which can be software."""
+_SELLS_SOFTWARE = re.compile(
+    r"\b(?:software|saas|cloud|devops|it|web|apps?|data|analytics|api|cyber|cybersecurity|information|informatics|network|"
+    r"observability|platform|digital|remote diagnostics|practice management|ai|ml|machine learning|cad|cam|erp|crm|"
+    r"salesforce|sap|oracle|servicenow|workday|netsuite|dynamics)\b"
+)
+
+
+def _sells_equipment(t: str) -> bool:
+    """A sales engineer or solutions consultant for factory machines, lab diagnostics or animal health
+    ("Machining Systems Sales Engineer", "Diagnostics Solutions Consultant"), unless the title says it's
+    software ("Sales Engineer - CNC Software"). Only the title decides (Kumal, Dec 2026)."""
+    sells = any(role.search(t) and what.search(t) for role, what in (_SELLS_MACHINES, _SELLS_DIAGNOSTICS))
+    return sells and not _SELLS_SOFTWARE.search(t)
+
 
 # (family, pattern, ambiguous). An ambiguous pattern also names non-software jobs, so it doesn't
 # count when the title has a _NON_SOFTWARE word and no _SOFTWARE_CONTEXT word.
@@ -203,6 +233,8 @@ def _classify(title: str) -> _Classified:
     t = _plain(title)
     if not t:
         return _Classified(None)
+    if _DATA_COLLECTION_TESTER.search(t) or _sells_equipment(t):
+        return _Classified(None, non_software=True)
     head = _plain(_TITLE_HEAD.split(title or "", maxsplit=1)[0])
     if _EMBEDDED.search(t):  # hardware before Software: "Embedded Software Engineer"
         return _Classified(wider_roles.family(t, t), wider=True)
