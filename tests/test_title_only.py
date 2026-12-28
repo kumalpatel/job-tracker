@@ -25,7 +25,7 @@ def store(conn, *jobs):
     return conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
 
 
-@pytest.mark.parametrize("title", ["Registered Nurse", "Embedded Firmware Engineer", "Mechanical Engineer"])
+@pytest.mark.parametrize("title", ["Registered Nurse", "Account Executive", "Mechanical Engineer"])
 def test_a_job_outside_the_role_families_keeps_everything_but_its_description(conn, title):
     (r,) = store(conn, job(title))
     assert r["description"] == ""
@@ -34,7 +34,7 @@ def test_a_job_outside_the_role_families_keeps_everything_but_its_description(co
     )  # fmt: skip
 
 
-@pytest.mark.parametrize("title", ["Software Engineer", "Senior Data Engineer", "Sales Engineer", "Help Desk Technician"])
+@pytest.mark.parametrize("title", ["Software Engineer", "Senior Data Engineer", "Sales Engineer", "Embedded Firmware Engineer", "Help Desk Technician"])
 def test_a_job_in_a_role_family_keeps_its_description_even_if_the_filters_hide_it(conn, title):
     assert store(conn, job(title))[0]["description"] == "The whole text."
 

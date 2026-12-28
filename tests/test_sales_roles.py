@@ -12,25 +12,6 @@ from job_tracker.filters import SALES_REASON, evaluate, is_sales_role
 from job_tracker.targeting import Targeting
 
 HIDDEN = [
-    "Sales Engineer",
-    "Sales Engineer - Commercial - East",
-    "Sales Engineer, SMB Ads Sales",
-    "Enterprise Sales Engineer- Northeast",
-    "Sales Engineer 2 (Customer Success) - Denver",
-    "Channel Sales Engineer II",
-    "AI Sales Engineer",
-    "Software Sales Engineer",
-    "Sales Engineer - Solar Software",
-    "Sales Engineer, DevOps",
-    "DevOps Sales Engineer",
-    "Remote - Sales Engineer",
-    "Sales Engineer, Developer Platform",
-    "Pre-Sales Engineer",
-    "Presales Systems Engineer",
-    "Pre-Sales Systems Engineer, Commercial - Columbus",
-    "Consulting Pre-Sales Systems Engineer, Strategics",
-    "Systems Engineer (Pre-Sales)",
-    "Presales Consultant",
     "Account Executive",
     "Account Executive, Mid-Market",
     "Account Manager",
@@ -42,12 +23,33 @@ HIDDEN = [
     "SDR",
     "SDR, Inbound",
     "Sales Representative",
+    "Software Sales Representative",
     "Inside Sales Rep",
     "Sales Development Representative (SDR)",
     "Sales Executive",
+    "Sales Consultant",
+    "Account Manager / Sales Engineer",  # also the account manager: selling
+    "Sales Engineer / Account Executive",
 ]
 
 STAYS = [
+    # Technical client-facing roles (Kumal, Dec 2026; hidden before)
+    "Sales Engineer",
+    "Sales Engineer - Commercial - East",
+    "Sales Engineer, SMB Ads Sales",
+    "Enterprise Sales Engineer- Northeast",
+    "Sales Engineer 2 (Customer Success) - Denver",
+    "Channel Sales Engineer II",
+    "AI Sales Engineer",
+    "Sales Engineer, DevOps",
+    "Pre-Sales Engineer",
+    "Presales Systems Engineer",
+    "Pre-Sales Systems Engineer, Commercial - Columbus",
+    "Systems Engineer (Pre-Sales)",
+    "Presales Consultant",
+    "Presales Solutions Engineer, Business Development",
+    "Sales Systems Engineer, Business Development",
+    "Solutions Consultant",
     "Solutions Engineer",
     "Partner Solutions Engineer, Ecosystem",
     "Pre-Sales Solutions Engineer-Northeast",
@@ -108,16 +110,28 @@ def test_only_the_title_counts():
     assert r.excluded_reason is None
 
 
+SELLING = "Sales Engineer / Account Executive"
+"""A selling job whose title a role family takes, so only the sales rule keeps it out."""
+
+
+def test_a_technical_sales_job_near_or_away_shows():
+    near, away = _evaluate("Sales Engineer"), _evaluate("Sales Engineer", ["Denver, CO"])
+    assert (near.role_family, near.excluded_reason, near.move_for) == ("solutions_support", None, None)
+    assert (away.excluded_reason, away.move_for) == (None, "Denver, CO")
+    assert _evaluate("Presales Systems Engineer").role_family == "solutions_support"
+    assert _evaluate("Technical Account Manager").excluded_reason is not None
+
+
 def test_a_sales_job_near_or_away_is_hidden():
-    assert _evaluate("Sales Engineer").excluded_reason == SALES_REASON
-    away = _evaluate("Sales Engineer", ["Denver, CO"])
+    assert _evaluate(SELLING).excluded_reason == SALES_REASON
+    away = _evaluate(SELLING, ["Denver, CO"])
     assert (away.excluded_reason, away.move_for) == (SALES_REASON, "Denver, CO")
 
 
 def test_another_reason_wins_so_the_count_is_only_what_this_rule_hides():
     assert _evaluate("Account Executive").excluded_reason == "not a tech role we track"
     assert _evaluate("Senior Sales Engineer").excluded_reason.startswith("level")
-    off = _evaluate("Sales Engineer", ["Denver, CO"], targeting=Targeting(worth_moving=False))
+    off = _evaluate(SELLING, ["Denver, CO"], targeting=Targeting(worth_moving=False))
     assert off.excluded_reason.endswith("Worth moving for is off in Settings")
 
 
@@ -139,7 +153,7 @@ def test_upgrading_hides_stored_new_ones_and_keeps_the_ones_you_acted_on(tmp_pat
     for i, status in enumerate(["new", *acted], start=1):
         raw.execute(
             "INSERT INTO jobs (id, source, external_id, company, title, locations, employment_type, first_seen_at, "
-            "last_seen_at, status, status_changed_at) VALUES (?, 'greenhouse', ?, ?, 'Sales Engineer', ?, 'full_time', 't', 't', ?, 't')",
+            "last_seen_at, status, status_changed_at) VALUES (?, 'greenhouse', ?, ?, 'Sales Engineer / Account Executive', ?, 'full_time', 't', 't', ?, 't')",
             (i, str(i), f"Company {i}", '["Phoenix, AZ"]', status),
         )
     raw.commit()

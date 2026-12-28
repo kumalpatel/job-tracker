@@ -5,9 +5,10 @@ rule here and re-running brings it back. Every rule works from the title, employ
 locations, remote flag and description.
 
 1. Role family (from the title): one of the tech families in models.ROLE_FAMILIES, or none.
-   Embedded and firmware roles are excluded. The first family that matches wins, in this order:
-   QA & testing, Security, AI & ML, Data, DevOps & cloud, Mobile, full-stack (Software), Web,
-   Product & platform, Solutions & support, IT & systems, Software. The title's head (before the
+   The first family that matches wins, in this order: QA & testing, Security, AI & ML, Data,
+   DevOps & cloud, Mobile, full-stack (Software), Web, Product & platform, Solutions & support,
+   Networks, IT & systems, Software. A title these rules leave out goes to wider_roles.py, which
+   has every other kind of tech job (hardware, business analysis, UX and the rest). The title's head (before the
    first comma, dash, bracket or |) is read first, so "Software Engineer, Security" is Software;
    only if the head names no family is the whole title read ("Engineer - Machine Learning").
    Ambiguous titles ("Systems Engineer", "Product Engineer", "Support Engineer") don't count when
@@ -25,10 +26,12 @@ locations, remote flag and description.
    ("Remote - New York, USA") or in the title or description ("must reside in MA, NH ..."); or to an
    office outside the places that are on in the description ("This role is hybrid", "3 days a week
    in the office"), unless the description also offers a US-remote option ("or remotely within the United States").
+   When no location says where ("Distributed", "Remote"), a place abroad in the title counts
+   ("Partner Engineer, Spain").
 5. 5+ years: not excluded. The sentence asking for it is stored as a flag.
 
-6. Sales roles: a job that passes all of the above but whose title is a sales role ("Sales Engineer",
-   "Account Executive") is hidden (is_sales_role). Checked last, so SALES_REASON marks exactly the
+6. Selling: a job that passes all of the above but whose title is a pure selling job ("Account
+   Executive"; not "Sales Engineer") is hidden (is_sales_role). Checked last, so SALES_REASON marks exactly the
    jobs this rule alone keeps out; Settings counts and lists them.
 
 Settings can narrow rules 4 and 5 (targeting.py): turn each of the four places or remote off, and
@@ -43,13 +46,17 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
+from . import wider_roles
 from .models import RoleFamily
 from .targeting import DEFAULT as DEFAULT_TARGETING
 from .targeting import PLACE_KEYS, PLACE_LABELS, Targeting
 
 # ---------------- Role family ----------------
 
-_EXCLUDED_TECH = re.compile(r"\b(embedded|firmware)\b")
+_EMBEDDED = re.compile(
+    r"\b(embedded(?! (?:payments?|banking|finance|financial|analytics|insurance|lending|commerce|payroll|fintech|bi))|firmware)\b"
+)
+"""Software inside a device. Not "embedded payments" and the like, a feature inside another app."""
 
 _NON_SOFTWARE = re.compile(
     r"\b(mechanical|electrical|electronics?|avionics|missiles?|weapons?|propulsion|aerospace|spacecraft|space|"
@@ -142,18 +149,24 @@ _FAMILY_RULES: tuple[tuple[RoleFamily, re.Pattern[str], bool], ...] = (
         r"(?<!it )(?<!desktop )(?<!it field )support engineer|implementation (?:engineer|specialist|consultant)|"
         r"integrations? engineer)\b"
     ), True),
+    # Before IT & systems, which these titles were part of until Dec 2026.
+    ("networks", re.compile(
+        r"\b(network (?:administrator|engineer|analyst|specialist)|"
+        r"(?:noc|network operations(?: center)?) (?:technician|engineer|analyst|specialist)|"
+        r"data ?center (?:technician|networking technician))\b"
+    ), False),
+    ("networks", re.compile(r"\b(network technician)\b"), True),
+    ("solutions_support", re.compile(r"\b(pre ?sales systems? engineer|systems? engineer pre ?sales)\b"), False),
     ("it_systems", re.compile(
         r"\b(it (?:site |field |onsite |desktop )?(?:support|specialist|analyst|technician|engineer|administrator|associate)|"
         r"it support (?:specialist|technician|analyst|engineer)|it systems|it operations (?:engineer|analyst)|"
         r"information technology (?:specialist|analyst|technician|support)|computer support (?:specialist|technician)|"
         r"(?:help ?desk|service desk) (?:technician|analyst|specialist|support|engineer|associate|agent)|it help ?desk|"
         r"desktop support|technical support (?:specialist|technician|analyst)|"
-        r"(?:systems?|linux|windows|unix|m365|microsoft 365|network|server|database) administrator|sysadmin|dba|"
-        r"network (?:engineer|analyst|specialist)|"
-        r"(?:noc|network operations(?: center)?) (?:technician|engineer|analyst|specialist)|"
-        r"systems analyst|data ?center (?:technician|networking technician)|computer technician)\b"
+        r"(?:systems?|linux|windows|unix|m365|microsoft 365|server|database) administrator|sysadmin|dba|"
+        r"systems analyst|computer technician)\b"
     ), False),
-    ("it_systems", re.compile(r"\b((?<!software )systems? engineer|network technician)\b"), True),
+    ("it_systems", re.compile(r"\b((?<!software )systems? engineer)\b"), True),
     # A title that is only "Help Desk" / "Service Desk", maybe with a tier or level.
     ("it_systems", re.compile(r"^(?:it )?(?:help ?desk|helpdesk|service desk)(?: (?:tier|level))?(?: (?:i|ii|1|2))?$"), False),
     ("software", re.compile(
@@ -178,16 +191,17 @@ class _Classified:
     family: RoleFamily | None
     non_software: bool = False
     """True when an ambiguous family matched but the title reads as hardware / non-software."""
-    embedded: bool = False
+    wider: bool = False
+    """True when only wider_roles knows the title."""
 
 
 def _classify(title: str) -> _Classified:
     t = _plain(title)
     if not t:
         return _Classified(None)
-    if _EXCLUDED_TECH.search(t):
-        return _Classified(None, embedded=True)
     head = _plain(_TITLE_HEAD.split(title or "", maxsplit=1)[0])
+    if _EMBEDDED.search(t):  # hardware before Software: "Embedded Software Engineer"
+        return _Classified(wider_roles.family(t, t), wider=True)
     blocked = bool(_NON_SOFTWARE.search(t)) and not _SOFTWARE_CONTEXT.search(t)
     skipped = False
     for text in (head, t) if head != t else (t,):
@@ -197,6 +211,8 @@ def _classify(title: str) -> _Classified:
                     skipped = True
                     continue
                 return _Classified(family)
+    if (wider := wider_roles.family(t, head, ambiguous=skipped)) is not None:
+        return _Classified(wider, wider=True)
     return _Classified(None, non_software=skipped)
 
 
@@ -210,14 +226,14 @@ SALES_REASON = "sales role"
 """excluded_reason of a job only the sales rule hides. web/lib/data.ts counts and lists by it
 (a test keeps the two the same)."""
 
-_SALES_ROLE = re.compile(
-    r"\b(?<!point of )("
-    r"(?:pre ?)?sales engineer(?:s|ing)?|pre ?sales systems? engineers?|systems? engineers? pre ?sales|"
-    r"(?:pre ?)?sales (?:development|representatives?|reps?|executives?|associates?|agents?|specialists?|"
-    r"consultants?|advisors?|managers?|directors?|leads?)|pre ?sales|"
+_SELLING = re.compile(
+    r"\b(?<!point of )(?<!pre )("
+    r"sales (?:development|representatives?|reps?|executives?|associates?|agents?|specialists?|"
+    r"consultants?|advisors?|managers?|directors?|leads?)|"
     r"account (?:executives?|managers?|directors?|representatives?)|business development|bdrs?|sdrs?"
     r")\b"
 )
+_SALES_ENGINEER = re.compile(r"\b(?:pre ?)?sales engineer(?:s|ing)?\b")
 _OTHER_ROLE = re.compile(
     r"\b(?:engineers?|developers?(?! (?:tools?|platforms?|experience|relations|productivity))|programmers?|"
     r"scientists?|analysts?|administrators?|technicians?|testers?|specialists?|sdet|qa|software engineering)\b"
@@ -226,18 +242,20 @@ _OTHER_ROLE = re.compile(
 
 
 def is_sales_role(title: str) -> bool:
-    """Whether the title is a sales job. The one place that decides it.
+    """Whether the title is a pure selling job. The one place that decides it.
 
-    The title must name a sales role, and nothing else in it may name another kind of role: "AI
-    Sales Engineer" is sales, but "Software Engineer, SDR Tools", "Presales Solutions Engineer" and
-    "Sales Engineer / Solutions Engineer" say something else too, so they stay. "Sales" on its own is
-    never enough ("Data Scientist (Sales)", "Sales Data Analyst"). A title that opens with a tech role
-    of its own stays too, whatever the word for it ("SWE, SDR Tools", "DevOps, Business Development")."""
-    rest, found = _SALES_ROLE.subn(" | ", _plain(title))
-    if not found or _OTHER_ROLE.search(rest):
+    Technical client-facing roles aren't (Kumal, Dec 2026): sales engineers, presales engineers and
+    consultants stay. The title must name a selling role, and nothing else in it may name another
+    kind of role: "Software Engineer, SDR Tools" says something else too, so it stays, but a sales
+    engineer who is also the account manager is selling ("Account Manager / Sales Engineer").
+    "Sales" on its own is never enough ("Data Scientist (Sales)", "Sales Data Analyst"). A title that
+    opens with a tech role of its own stays too, whatever the word for it ("SWE, SDR Tools",
+    "DevOps, Business Development")."""
+    rest, found = _SELLING.subn(" | ", _plain(title))
+    if not found or _OTHER_ROLE.search(_SALES_ENGINEER.sub(" | ", rest)):
         return False
     head = _plain(_TITLE_HEAD.split(title, maxsplit=1)[0])
-    return not (rest.startswith(head) and role_family(head))
+    return not (rest.startswith(head) and not _SALES_ENGINEER.search(head) and role_family(head))
 
 
 # ---------------- Level ----------------
@@ -251,6 +269,11 @@ _HIGH_LEVEL = re.compile(
     r"\b(?:engineer|developer|analyst|programmer|swe|sde|level|tier|administrator|admin|technician|tech|"
     r"specialist|scientist|tester|consultant|associate|support|sdet)\s+(?:iii|iv|v|vi|3|4|5|6)\b"
 )
+_HIGH_LEVEL_WIDER = re.compile(
+    r"\b(?:representative|scrum master|designer|writer|product owner|operator|technologist|coordinator)\s+"
+    r"(?:iii|iv|v|vi|[3-6])\b(?! (?:months?|weeks?|days?|years?|hours?|openings?|positions?)\b)"
+)
+"""The job words that came with wider_roles, read only on the titles it let in."""
 _TITLE_HEAD = re.compile(r"\s(?:[,|(\[]|[-–—]\s)|[,|(\[]")
 
 
@@ -263,6 +286,8 @@ def too_senior(title: str) -> str | None:
     parts = [_plain(p) for p in _TITLE_HEAD.split(title or "")]
     head = parts[0] if parts else ""
     m = _TOO_SENIOR.search(t) or _LEAD_OR_MANAGER.search(head) or _HIGH_LEVEL.search(t)
+    if m is None and (m := _HIGH_LEVEL_WIDER.search(t)) and not _classify(title).wider:
+        m = None
     if m:
         return m.group(0)
     # A later part that is only the level word ("Software Engineer (Lead)", "Data Analyst - Manager").
@@ -376,13 +401,13 @@ _US_STATE_ABBR = re.compile(r",\s*(" + "|".join(_US_STATES) + r")\b")
 _NON_US = re.compile(
     r"\b("
     # regions
-    r"latam|latin america|south america|central america|emea|apac|apj|europe|eu|asia|africa|middle east|oceania|nordics|dach|benelux|"
+    r"latam|latin america|south america|central america|emea|apac|apj|anz|europe|european union|eu|asia|africa|middle east|oceania|nordics|dach|benelux|"
     # regions that include the US but aren't the US: not enough on their own (Kumal, Dec 2026).
     # "Global" / "Worldwide" are deliberately not here: global remote counts as US remote (Kumal, Dec 2026).
     r"americas|north america|namer|amer|"
     # Americas
     r"canada|mexico|brazil|argentina|colombia|chile|peru|costa rica|uruguay|paraguay|bolivia|ecuador|"
-    r"venezuela|guatemala|panama|dominican republic|puerto rico|jamaica|"
+    r"venezuela|guatemala|honduras|el salvador|nicaragua|panama|dominican republic|puerto rico|jamaica|"
     r"toronto|vancouver|montreal|ottawa|calgary|ontario|british columbia|quebec|alberta|mississauga|"
     # Europe
     r"uk|united kingdom|great britain|england|scotland|wales|london|ireland|dublin|germany|berlin|munich|"
@@ -390,9 +415,10 @@ _NON_US = re.compile(
     r"poland|warsaw|krakow|romania|bulgaria|serbia|croatia|slovenia|slovakia|ukraine|moldova|belarus|"
     r"russia|estonia|latvia|lithuania|sweden|stockholm|denmark|copenhagen|norway|oslo|finland|helsinki|"
     r"iceland|switzerland|zurich|austria|vienna|italy|milan|rome|czech|czechia|prague|hungary|budapest|"
+    r"kazakhstan|uzbekistan|azerbaijan|albania|bosnia|kosovo|montenegro|edinburgh|glasgow|hamburg|frankfurt|"
     r"greece|athens|turkey|istanbul|cyprus|malta|georgia tbilisi|armenia|"
     # Middle East & Africa
-    r"israel|tel aviv|uae|dubai|abu dhabi|saudi|ksa|qatar|egypt|cairo|morocco|nigeria|lagos|kenya|nairobi|"
+    r"israel|tel aviv|uae|united arab emirates|u k|hanoi|beirut|karachi|dhaka|sao paulo|bogota|medellin|turkiye|kyiv|belgrade|zagreb|riyadh|doha|buenos aires|winnipeg|nova scotia|scandinavia|mena|asean|kuwait|bahrain|tunisia|algeria|ethiopia|uganda|rwanda|dubai|abu dhabi|saudi|ksa|qatar|egypt|cairo|morocco|nigeria|lagos|kenya|nairobi|"
     r"ghana|south africa|cape town|johannesburg|"
     # Asia & Pacific
     r"india|bangalore|bengaluru|hyderabad|pune|chennai|delhi|mumbai|gurgaon|gurugram|noida|pakistan|"
@@ -403,9 +429,44 @@ _NON_US = re.compile(
 )
 
 
+_CANADA_CODE = re.compile(r"[-–,]\s*CAN\s*$")
+"""Canada's three-letter code at the end of an entry ("Remote - CAN")."""
+
+
 def outside_us(location: str) -> bool:
     """Names a place outside the US and no US place ("Remote - Canada", "Paris"; not "US or Canada")."""
-    return bool(_NON_US.search(_plain(location))) and not _mentions_us(location)
+    return bool(_NON_US.search(_plain(location)) or _CANADA_CODE.search(location)) and not _mentions_us(location)
+
+
+_TITLE_WITH_US = re.compile(
+    r"\b(?:new england|(?<!latin )(?<!south )(?<!central )americas|north america|namer|amer|"
+    r"(?:global|worldwide) (?:or |and )?(?:emea|apac|europe))\b"
+)
+"""In a title these include the US or are part of it: "Solutions Engineer, North America / EMEA"."""
+_TITLE_ABOUT_ABROAD = re.compile(
+    r"\b(?:china lake|turkey hill)\b|\bcoverage \w+|"
+    r"\b[\w]+ (?:payments?|growth|expansion|compliance|markets?|localization|tax|regulatory)\b"
+)
+"""A place that is the customers or the product, not where you'd work: "Software Engineer, India Payments"."""
+_OPEN_TO_US = re.compile(
+    r"\banywhere (?:in|within) the (?:us|u\.s\.|usa|united states)(?!\w)|"
+    r"\b(?:us|u\.s\.) remote (?:role|position|job)|"
+    r"\bremote(?:,| -| –|:)? ?\(?(?:US|U\.S\.|USA|United States)(?!\w)|"
+    r"\b(?:us|u\.s\.|usa|united states)[- ]based (?:role|position|candidates?|applicants?)|"
+    r"\b(?:role|position|job|candidates?|applicants?|open to|must be|must|you are|you're)\b[^.\n]{0,40}?"
+    r"\b(?:based|located|reside|residing|live|living|candidates|applicants|work(?:ing)?) (?:anywhere )?(?:in|within) the (?:us|u\.s\.|usa|united states)(?!\w)",
+    re.IGNORECASE,
+)
+"""The description says the job itself is open in the US."""
+
+
+def _title_abroad(title: str) -> str | None:
+    """The place outside the US a title names, when it names none in the US ("Partner Engineer,
+    Spain" → "spain"; not "Solutions Engineer, US or Canada", "Data Engineer (Chicago / Toronto)")."""
+    t = _ascii_plain(title)
+    if _TITLE_WITH_US.search(t) or _mentions_us(title) or _US_CITIES.search(t) or _AZ_ONLY_PLACE.search(t):
+        return None
+    return m.group(0) if (m := _NON_US.search(_TITLE_ABOUT_ABROAD.sub(" | ", t))) else None
 
 
 _CA_PROVINCE = re.compile(r"\b(?:ON|BC|QC|AB|MB|SK|NS|NB|NL|PE|YT|NT|NU)\s*,\s*CA\b")
@@ -577,6 +638,15 @@ def remote_problem(
     foreign = [loc for loc in judged if outside_us(loc)]
     if judged and len(foreign) == len(judged):
         return f"remote outside the US ({foreign[0]})"
+    # "Distributed", "Remote", "International Remote" say how you'd work, not where. Then the title's
+    # place counts ("Presales Engineer (based in Brisbane)"), unless the posting says the US is fine too.
+    if (
+        not any(in_us(loc) or is_az_place(loc) for loc in locs)
+        and (place := _title_abroad(title)) is not None
+        and not said(_US_REMOTE_OPTION, description, after=None)
+        and not said(_OPEN_TO_US, description, after=None)
+    ):
+        return f"remote outside the US (the title says {place.title()})"
     other_state = [loc for loc in judged if _remote_only_in_another_state(loc)]
     if remote_locs and len(other_state) == len(judged):
         return f"remote, but only in another state ({other_state[0]})"
@@ -1263,9 +1333,7 @@ def evaluate(
     move: str | None = None
     if family is None:
         reason = (
-            "embedded or firmware role" if classified.embedded
-            else "hardware or non-software role" if classified.non_software
-            else "not a tech role we track"
+            "hardware or non-software role" if classified.non_software else "not a tech role we track"
         )
     elif (senior := too_senior(title)) is not None:
         reason = f"level: title says {senior!r}"

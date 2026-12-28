@@ -210,8 +210,8 @@ def preview(slug: str, fetcher: StrictFetcher, *, titles: int = 5, category: str
 
 
 def _worth_opening(title: str) -> bool:
-    """The filters that only need a title (filters.evaluate has the rest). A sales title is opened too:
-    Settings lists the sales roles that would otherwise pass."""
+    """The filters that only need a title (filters.evaluate has the rest). A selling title that names a
+    tech role too is opened as well: Settings lists the sales roles that would otherwise pass."""
     return (
         filters.role_family(title) is not None
         and filters.too_senior(title) is None

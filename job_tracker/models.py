@@ -41,7 +41,11 @@ RoleFamily = Literal[
     "qa",
     "security",
     "it_systems",
+    "networks",
+    "hardware",
     "solutions_support",
+    "analysis_projects",
+    "ux_writing",
     "product_platform",
 ]
 ROLE_FAMILIES: tuple[tuple[RoleFamily, str], ...] = (
@@ -54,7 +58,11 @@ ROLE_FAMILIES: tuple[tuple[RoleFamily, str], ...] = (
     ("qa", "QA & testing"),
     ("security", "Security"),
     ("it_systems", "IT & systems"),
+    ("networks", "Networks, telecom & data center"),
+    ("hardware", "Hardware & electronics"),
     ("solutions_support", "Solutions & support"),
+    ("analysis_projects", "Business analysis & projects"),
+    ("ux_writing", "UX & technical writing"),
     ("product_platform", "Product & platform"),
 )
 """(key, label) in display order. The key is stored in jobs.role_family and used in ?family= URLs."""
