@@ -184,6 +184,7 @@ class PoliteFetcher:
       dead API costs a couple of minutes, not one timeout cycle per board.
     - Successful responses are cached by URL for the life of this fetcher.
     - With `may_ask`, an address it says no to is never asked, not even for robots.txt.
+    - `block_reason` says why a strict host's answer is a refusal (None: it isn't one).
     """
 
     def __init__(
@@ -198,6 +199,7 @@ class PoliteFetcher:
         down_after: int = 2,
         timeout: float = 30.0,
         may_ask: Callable[[str], bool] | None = None,
+        block_reason: Callable[[httpx.Response], str | None] = _block_reason,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         jitter: Callable[[], float] = lambda: random.uniform(0, 0.5),
@@ -216,6 +218,7 @@ class PoliteFetcher:
         self.retry_after_cap = retry_after_cap
         self.down_after = down_after
         self._may_ask = may_ask
+        self._block_reason = block_reason
         self._clock = clock
         self._sleep = sleep
         self._jitter = jitter
@@ -230,6 +233,10 @@ class PoliteFetcher:
             log.debug("cache hit %s", url)
             return self._cache[url]
         return self._json(url, url, self._get(url, strict=strict))
+
+    def get_page(self, url: str) -> httpx.Response:
+        """A public web page, strictly (see Strict hosts above). The answer's `url` is where redirects ended."""
+        return self._get(url, strict=True)
 
     def post_json(self, url: str, body: dict, *, strict: bool = False) -> Any:
         """A read-only search some public pages do as a POST. Same politeness as get_json, and cached
@@ -453,7 +460,7 @@ class PoliteFetcher:
                 delay = self._backoff(attempt)
                 log.info("network error on %s (%s); retrying in %.1fs", url, exc, delay)
             else:
-                if state.strict and (why := _block_reason(response)):
+                if state.strict and (why := self._block_reason(response)):
                     state.refused = Blocked(why, url=url, status=response.status_code)
                     raise state.refused
                 if response.status_code not in RETRY_STATUSES:
