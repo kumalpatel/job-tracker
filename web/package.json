@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -H 127.0.0.1",
+    "dev": "echo 'Development only: Next.js developer tools are on here and check less than the everyday dashboard (./dashboard). Stop this with Ctrl+C when you are done.' && next dev -H 127.0.0.1 -p 3001",
     "build": "next build",
-    "start": "next start -H 127.0.0.1",
+    "start": "../dashboard start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",

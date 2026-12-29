@@ -1,0 +1,4 @@
+#!/bin/sh
+# The everyday dashboard: ./dashboard update | status | stop | start | off | on (see README.md, Run it)
+command -v node >/dev/null || { echo "Node.js isn't installed (or isn't on the PATH)." >&2; exit 1; }
+exec node "$(cd "$(dirname "$0")" && pwd -P)/web/scripts/dashboard.mts" "$@"
