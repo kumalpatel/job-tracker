@@ -56,6 +56,7 @@ import {
   DRAFT_MAX,
   DRAFT_WHEN,
   draftForStage,
+  dueWords,
   badPlaceholders,
   fill,
   firstName,
@@ -97,7 +98,7 @@ const MAX_EMPTY_POLLS = 10
 const SHOWN = 5
 const linkClass = cn("rounded-sm font-semibold text-brand underline-offset-4 hover:underline", focusRing)
 
-const STATUS_CHIP: Record<ContactStatus, string> = {
+export const STATUS_CHIP: Record<ContactStatus, string> = {
   to_message: "bg-muted text-foreground",
   asked: "bg-stage-applied/10 text-stage-applied",
   replied: "bg-success/10 text-success",
@@ -110,7 +111,7 @@ const STATUS_CHIP: Record<ContactStatus, string> = {
 type Done = { ok: true } | { ok: false; error: string }
 
 /** Runs a write, then reloads in place; a failure gets a warning toast and `onFail`. */
-function useWrite() {
+export function useWrite() {
   const L = useLifecycle()
   const { refresh } = useRefreshInPlace()
   return useCallback(
@@ -150,7 +151,7 @@ function useCopy() {
 }
 
 /** After Undo or an add, focus what came back (it appears once the page reloads), unless you moved focus. */
-function focusRestored(key: string) {
+export function focusRestored(key: string) {
   const atUndo = document.activeElement
   let frames = 0
   const tick = () => {
@@ -165,7 +166,6 @@ function focusRestored(key: string) {
 }
 
 const sendHint = (k: DraftKind) => (k === "check_in" || k === "thank_you" ? "Paste it into your email" : "Paste it into LinkedIn")
-const dueWords = (due: string, today: string) => (due === today ? "due today" : due < today ? `overdue since ${formatDate(due)}` : `due ${formatDate(due)}`)
 
 /* ---------------- Job page: Mark interviewed ---------------- */
 
@@ -353,30 +353,28 @@ function personLine(c: Contact, today: string): string {
   return "No reply · no reminders now"
 }
 
-function People({ job, contacts, drafts }: { job: Job; contacts: Contact[]; drafts: Draft[] }) {
+/**
+ * What a person's ⋯ menu does, on the job page and in Applications' People: change their status or remove
+ * them, with a toast and Undo. `forJob` names the job in the toast.
+ */
+export function usePersonWrites(forJob: (jobId: string) => string) {
   const writes = useOutreachWrites()
   const L = useLifecycle()
   const run = useWrite()
-  const copy = useCopy()
-  const [adding, setAdding] = useState(false)
   const [hidden, setHidden] = useState<string[]>([])
   /** People with a write going: their buttons wait, so a double-click can't fail the second time. */
   const [pending, setPending] = useState<Record<string, string>>({})
-  const addButton = useRef<HTMLButtonElement>(null)
-  const shown = contacts.filter((c) => !hidden.includes(c.id))
-  const draft = (k: DraftKind) => drafts.find((d) => d.kind === k)?.text ?? null
-  const forJob = `${job.title} at ${job.company}`
   // A person is busy from the click until the reload brings their new version (or the write fails).
   const isBusy = (c: Contact) => pending[c.id] === c.version
   const done = (id: string) =>
     setPending((p) => Object.fromEntries(Object.entries(p).filter(([k]) => k !== id)))
 
-  const restore = (id: string, token: string, where: string) =>
+  const restore = (c: Contact, token: string, where: string) =>
     writes &&
     run(writes.restorePerson({ token }), "Couldn't undo", () => {
-      setHidden((h) => h.filter((x) => x !== id))
-      L.notify({ kind: "refreshed", headline: "Undone", where, detail: forJob, link: null })
-      focusRestored(`person:${id}`)
+      setHidden((h) => h.filter((x) => x !== c.id))
+      L.notify({ kind: "refreshed", headline: "Undone", where, detail: forJob(c.jobId), link: null })
+      focusRestored(`person:${c.id}`)
     })
 
   const setStatus = (c: Contact, status: ContactStatus) => {
@@ -388,7 +386,7 @@ function People({ job, contacts, drafts }: { job: Job; contacts: Contact[]; draf
       (r) => {
         if (status === "asked" && c.status === "to_message") focusRestored(`person:${c.id}`)
         const where = status === "asked" ? `${c.name} is Asked · a nudge is due on ${formatDate(addDays(L.today, NUDGE_AFTER_DAYS))} if they don't reply` : `${c.name} is ${CONTACT_LABEL[status]}`
-        L.notify({ kind: "refreshed", headline: "Saved", where, detail: forJob, link: null, onUndo: r.undo ? () => restore(c.id, r.undo!, `${c.name} is back as before`) : undefined })
+        L.notify({ kind: "refreshed", headline: "Saved", where, detail: forJob(c.jobId), link: null, onUndo: r.undo ? () => restore(c, r.undo!, `${c.name} is back as before`) : undefined })
       },
       () => done(c.id),
     )
@@ -401,10 +399,24 @@ function People({ job, contacts, drafts }: { job: Job; contacts: Contact[]; draf
     run(
       writes.removePerson({ id: c.id }),
       "Couldn't remove them",
-      (r) => L.notify({ kind: "refreshed", headline: "Removed", where: `${c.name} is off your people`, detail: forJob, link: null, onUndo: r.undo ? () => restore(c.id, r.undo!, `${c.name} is back in your people`) : undefined }),
+      (r) => L.notify({ kind: "refreshed", headline: "Removed", where: `${c.name} is off your people`, detail: forJob(c.jobId), link: null, onUndo: r.undo ? () => restore(c, r.undo!, `${c.name} is back in your people`) : undefined }),
       () => setHidden((h) => h.filter((x) => x !== c.id)),
     )
   }
+
+  return { hidden, isBusy, setStatus, remove, ready: !!writes }
+}
+
+function People({ job, contacts, drafts }: { job: Job; contacts: Contact[]; drafts: Draft[] }) {
+  const writes = useOutreachWrites()
+  const L = useLifecycle()
+  const copy = useCopy()
+  const [adding, setAdding] = useState(false)
+  const addButton = useRef<HTMLButtonElement>(null)
+  const forJob = `${job.title} at ${job.company}`
+  const { hidden, isBusy, setStatus, remove } = usePersonWrites(() => forJob)
+  const shown = contacts.filter((c) => !hidden.includes(c.id))
+  const draft = (k: DraftKind) => drafts.find((d) => d.kind === k)?.text ?? null
 
   return (
     <div className="mt-6">
@@ -480,7 +492,7 @@ function People({ job, contacts, drafts }: { job: Job; contacts: Contact[]; draf
   )
 }
 
-function PersonMenu({ contact, onStatus, onRemove, disabled }: { contact: Contact; onStatus: (s: ContactStatus) => void; onRemove: (row: Element | null | undefined) => void; disabled: boolean }) {
+export function PersonMenu({ contact, onStatus, onRemove, disabled }: { contact: Contact; onStatus: (s: ContactStatus) => void; onRemove: (row: Element | null | undefined) => void; disabled: boolean }) {
   const trigger = useRef<HTMLButtonElement>(null)
   return (
     <DropdownMenu>

@@ -41,6 +41,7 @@ export function Block({
   title,
   note,
   more,
+  action,
   children,
   className,
 }: {
@@ -48,6 +49,8 @@ export function Block({
   title: string
   note?: React.ReactNode
   more?: { label: string; href: string }
+  /** The section's one button, on the right of its heading. */
+  action?: React.ReactNode
   children: React.ReactNode
   className?: string
 }) {
@@ -61,6 +64,7 @@ export function Block({
           {note && <p className="text-sm text-muted-foreground">{note}</p>}
         </div>
         {more && <MoreLink {...more} />}
+        {action}
       </div>
       {children}
     </section>
