@@ -479,7 +479,7 @@ def hooked(monkeypatch):
             calls.append("email")
             return email(db_path)
 
-        return run_feed.main([*flags], tailor_fn=lambda db_path: calls.append("tailor") or 0, email_fn=email_fn)
+        return run_feed.main([*flags], tailor_fn=lambda db_path: calls.append("tailor") or 0, email_fn=email_fn, answers_fn=lambda db_path: calls.append("answers") or 0)
 
     return SimpleNamespace(main=main, calls=calls)
 
@@ -492,11 +492,11 @@ def _switch_on(tmp_path):
 
 def test_the_daily_run_checks_email_before_tailoring_when_on(hooked, dbfile, conn, tmp_path):
     hooked.main("--db", str(dbfile), "--daily")
-    assert hooked.calls == ["tailor"]  # off
+    assert hooked.calls == ["tailor", "answers"]  # off
     _switch_on(tmp_path)
     hooked.calls.clear()
     hooked.main("--db", str(dbfile), "--daily")
-    assert hooked.calls == ["email", "tailor"]
+    assert hooked.calls == ["email", "tailor", "answers"]
     hooked.calls.clear()
     hooked.main("--db", str(dbfile))  # Refresh: never
     assert hooked.calls == []

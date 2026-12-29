@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { ANSWER_MAX, cleanFact, factDef, isFactKey, PASTE_MAX, QUESTION_MAX, questionKey, type AppQuestion, type FactKey, type Facts } from "./answers-shared"
+import { ANSWER_MAX, cleanFact, factDef, isFactKey, PASTE_MAX, QUESTION_MAX, QUESTION_SOURCES, questionKey, sameQuestion, type AppQuestion, type FactKey, type Facts, type FormRead, type QuestionSource } from "./answers-shared"
 import { db, inTransaction, jobExists, localDay, utcNow } from "./db"
 import { isJobId } from "./lifecycle"
 import { questionText } from "./question-kind"
@@ -87,13 +87,27 @@ export function librarySuggestions(): Partial<Record<FactKey, string>> {
 
 /* ---------------- A job's questions ---------------- */
 
-type Row = { id: number; key: string; text: string; source: string; required: number; removed_at: string | null; answer: string | null; version: string | null; updated_at: string | null }
+type Options = { help: string | null; choices: string[] | null; many: boolean; mine: boolean; gone: boolean }
+/** What a form said about a question (answers/form.py writes it). */
+function optionsOf(raw: string | null): Options {
+  let o: Record<string, unknown> = {}
+  try {
+    const v = JSON.parse(raw ?? "{}")
+    if (v && typeof v === "object" && !Array.isArray(v)) o = v
+  } catch {
+    // unreadable: a question with nothing more said about it
+  }
+  const choices = Array.isArray(o.choices) ? o.choices.filter((c): c is string => typeof c === "string" && !!c) : []
+  return { help: typeof o.help === "string" && o.help ? o.help : null, choices: choices.length ? choices : null, many: o.many === true, mine: o.mine === true, gone: o.gone === true }
+}
 
-/** The posting's questions (its newest resume's questions.md) and yours, each once, with your answers. */
+type Row = { id: number; key: string; text: string; source: string; required: number; options: string | null; removed_at: string | null; answer: string | null; version: string | null; updated_at: string | null }
+
+/** The posting's questions (its newest resume's questions.md), its form's and yours, each once, with your answers. answers/questions.py reads the same list. */
 export function readQuestions(jobId: string, sections: QuestionSection[]): AppQuestion[] {
   const rows = db()
     .prepare(
-      `SELECT q.id, q.key, q.text, q.source, q.required, q.removed_at, e.text AS answer, e.version, e.updated_at
+      `SELECT q.id, q.key, q.text, q.source, q.required, q.options, q.removed_at, e.text AS answer, e.version, e.updated_at
        FROM application_questions q LEFT JOIN answer_edits e ON e.question_id = q.id WHERE q.job_id = ? ORDER BY q.id`,
     )
     .all(Number(jobId)) as Row[]
@@ -101,31 +115,70 @@ export function readQuestions(jobId: string, sections: QuestionSection[]): AppQu
   const view = (key: string, text: string, r: Row | undefined, posting: boolean): AppQuestion => ({
     key,
     text,
-    source: posting || r?.source === "posting" ? "posting" : "pasted",
-    removable: !posting,
+    ...optionsOf(r?.options ?? null),
+    ...(posting && { gone: false }),
+    source: posting ? "posting" : isSource(r?.source) ? r.source : "pasted",
+    removable: !posting && (r?.source !== "form" || optionsOf(r.options).gone),
     required: !!r?.required,
     answer: r?.answer ? { text: r.answer, version: r.version!, on: localDay(r.updated_at!) } : null,
   })
+  // One that has left the form stays only with your answer.
+  const form = rows.filter((r) => r.source === "form" && !r.removed_at && (r.answer || !optionsOf(r.options).gone))
   const out = new Map<string, AppQuestion>()
   for (const s of sections.filter(isBlocking))
     for (const item of s.items) {
       const key = questionKey(item)
+      // The form asks it in its own words: those are the ones to answer, unless you've answered these.
+      if (!byKey.has(key) && form.some((f) => sameQuestion(item, f.text, optionsOf(f.options).help ?? ""))) continue
       if (key && !out.has(key)) out.set(key, view(key, questionText(item), byKey.get(key), true))
     }
   for (const r of rows) {
     if (out.has(r.key) || r.removed_at) continue
     // Tailoring again worded the posting's questions differently: keep the one you answered.
     if (r.source === "posting" && !r.answer) continue
+    if (r.source === "form" && !form.includes(r)) continue
     out.set(r.key, view(r.key, r.text, r, false))
   }
   return [...out.values()]
 }
 
+type FormEntry = { state?: unknown; read_at?: unknown; rule?: unknown }
+function formEntry(jobId: string): FormEntry | undefined {
+  const row = db().prepare("SELECT value FROM app_settings WHERE key = 'greenhouse_forms'").get() as { value: string } | undefined
+  try {
+    return (JSON.parse(row?.value ?? "{}") as Record<string, FormEntry> | null)?.[jobId]
+  } catch {
+    return undefined // unreadable: as if it was never read
+  }
+}
+
+/** A rule about AI anywhere on its form, in its own words (answers/form.py rule_in). */
+export function formRule(jobId: string): string {
+  const rule = formEntry(jobId)?.rule
+  return typeof rule === "string" ? rule : ""
+}
+
+/** A saved Greenhouse job's form, as last read (answers/form.py), or null when it has none to read. */
+export function readForm(jobId: string): FormRead | null {
+  const job = db()
+    .prepare("SELECT j.ats, j.external_id, j.url, j.apply_url, c.slug FROM jobs j LEFT JOIN companies c ON c.id = j.company_id AND c.ats = 'greenhouse' WHERE j.id = ? AND j.status = 'saved'")
+    .get(Number(jobId)) as { ats: string | null; external_id: string; url: string | null; apply_url: string | null; slug: string | null } | undefined
+  const onBoard = (url: string | null) => /^https?:\/\/(?:job-)?boards\.greenhouse\.io\/(?:[^/?#]+\/jobs\/\d+|embed\/job_app\?)/i.test(url ?? "")
+  if (!job || !(onBoard(job.url) || onBoard(job.apply_url) || (job.ats === "greenhouse" && job.slug && /^\d+$/.test(job.external_id)))) return null
+  const read = formEntry(jobId)
+  const state = read?.state === "read" || read?.state === "gone" || read?.state === "failed" ? read.state : "unread"
+  return { state, on: typeof read?.read_at === "string" ? localDay(read.read_at) : null }
+}
+
+/** The jobs in To apply: the ones whose forms you're about to fill in. */
+export const savedJobIds = (): string[] => (db().prepare("SELECT id FROM jobs WHERE status = 'saved' ORDER BY id").all() as { id: number }[]).map((r) => String(r.id))
+
+const isSource = (v: unknown): v is QuestionSource => (QUESTION_SOURCES as readonly unknown[]).includes(v)
 const isText = (v: unknown, max: number): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= max
 const job = (v: unknown): v is string => isJobId(v) && jobExists(v)
 
 /** The stored question for a wording, added if it isn't there yet (a posting's question gets its row when you first touch it). */
-function questionId(conn: ReturnType<typeof db>, jobId: string, text: string, source: "posting" | "pasted"): number {
+function questionId(conn: ReturnType<typeof db>, jobId: string, text: string, source: QuestionSource): number {
   conn
     .prepare("INSERT INTO application_questions (job_id, key, text, source, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(job_id, key) DO NOTHING")
     .run(Number(jobId), questionKey(text), questionText(text), source, utcNow())
@@ -138,11 +191,16 @@ export function addQuestions(jobId: unknown, items: unknown): AnswersResult {
   if (!items.every((i) => isText(i?.text, QUESTION_MAX) && questionKey(i.text) && typeof i.required === "boolean")) return no("a question wasn't valid")
   let added = 0
   inTransaction((conn) => {
+    const all = conn.prepare("SELECT key, text, source, options, removed_at FROM application_questions WHERE job_id = ?").all(Number(jobId)) as Pick<Row, "key" | "text" | "source" | "options" | "removed_at">[]
+    const shown = all.filter((r) => r.source === "form" && !r.removed_at && !optionsOf(r.options).gone)
     for (const { text, required } of items as { text: string; required: boolean }[]) {
+      // The form's question in nearly the same words is the same one.
+      if (!all.some((r) => r.key === questionKey(text)) && shown.some((f) => sameQuestion(text, f.text, optionsOf(f.options).help ?? ""))) continue
       const before = conn.prepare("SELECT id, removed_at FROM application_questions WHERE job_id = ? AND key = ?").get(Number(jobId), questionKey(text)) as { removed_at: string | null } | undefined
       const id = questionId(conn, jobId, text, "pasted")
       if (!before || before.removed_at) added++
-      conn.prepare("UPDATE application_questions SET source = 'pasted', removed_at = NULL, required = max(required, ?) WHERE id = ?").run(required ? 1 : 0, id)
+      // The form's own question stays the form's.
+      conn.prepare("UPDATE application_questions SET source = CASE source WHEN 'form' THEN 'form' ELSE 'pasted' END, removed_at = NULL, required = max(required, ?) WHERE id = ?").run(required ? 1 : 0, id)
     }
   })
   return { ok: true, added, already: items.length - added }
@@ -154,7 +212,7 @@ export function addQuestions(jobId: unknown, items: unknown): AnswersResult {
  */
 export function saveAnswer(jobId: unknown, input: { question?: unknown; source?: unknown; text?: unknown; version?: unknown }): AnswersResult {
   const { question, source, text, version } = input
-  if (!job(jobId) || !isText(question, QUESTION_MAX) || !questionKey(question) || (source !== "posting" && source !== "pasted")) return no("that question wasn't valid")
+  if (!job(jobId) || !isText(question, QUESTION_MAX) || !questionKey(question) || !isSource(source)) return no("that question wasn't valid")
   if (typeof text !== "string" || text.length > ANSWER_MAX) return no(`an answer can be up to ${ANSWER_MAX.toLocaleString("en-US")} characters`)
   if (version !== null && typeof version !== "string") return no("that answer wasn't valid")
   const answer = text.trim()
@@ -191,7 +249,7 @@ export const draftQuestionIds = (jobId: string, questions: Pick<AppQuestion, "te
 
 /** Whether the form requires this one (a salary is only filled in then). */
 export function setRequired(jobId: unknown, question: unknown, source: unknown, required: unknown): AnswersResult {
-  if (!job(jobId) || !isText(question, QUESTION_MAX) || !questionKey(question) || (source !== "posting" && source !== "pasted") || typeof required !== "boolean") return no("that question wasn't valid")
+  if (!job(jobId) || !isText(question, QUESTION_MAX) || !questionKey(question) || !isSource(source) || typeof required !== "boolean") return no("that question wasn't valid")
   inTransaction((conn) => conn.prepare("UPDATE application_questions SET required = ? WHERE id = ?").run(required ? 1 : 0, questionId(conn, jobId, question, source)))
   return { ok: true }
 }

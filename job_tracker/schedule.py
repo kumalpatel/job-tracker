@@ -30,6 +30,7 @@ to, so a Homebrew upgrade doesn't break it.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import plistlib
 import shutil
@@ -156,16 +157,30 @@ def _db_of(path: Path) -> Path | None:
 
 
 def _going(db_file: Path) -> bool:
-    """A check or a tailor run is going against this database (read from their progress files)."""
+    """A check, a tailor run or drafting by itself is going against this database."""
     from . import runlock
 
     if runlock.running(db_file):
         return True
-    p = runlock.read_progress(Path(db_file).resolve().parent / "tailor-progress.json") or {}
-    return p.get("state") == "running" and runlock.pid_alive(p.get("pid"))
+    folder = Path(db_file).resolve().parent
+    p = runlock.read_progress(folder / "tailor-progress.json") or {}
+    if p.get("state") == "running" and runlock.pid_alive(p.get("pid")):
+        return True
+    # The 7:00 run ends with drafting answers (answers/auto.py), which holds this lock.
+    try:
+        fd = os.open(folder / "answers-queue.lock", os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
 
 
-BUSY_MESSAGE = "a check or overnight tailoring is going, and changing the daily run now would stop it; try again once it's done"
+BUSY_MESSAGE = "a check, overnight tailoring or drafting answers is going, and changing the daily run now would stop it; try again once it's done"
 
 
 def status(*, launchctl: Launchctl | None = None) -> Status:

@@ -1,0 +1,13 @@
+[
+ ["Do you require a visa sponsorship", "Do you require visa sponsorship?", "", true],
+ ["Are you open to relocation for this role", "Are you open to relocation for the role? (required)", "", true],
+ ["Why do you want to work at Acme?", "Why Acme?", "Why do you want to work at Acme? (Great answers are 200 words.)", true],
+ ["Why Acme?", "Why do you want to work at Acme?", "", false],
+ ["Can you travel up to 25% of the time?", "Can you travel up to 50% of the time?", "", false],
+ ["Can you work here with a visa sponsorship now?", "Can you work here without a visa sponsorship now?", "", false],
+ ["Do you have experience with Python in production?", "Do you have experience with React in production?", "", false],
+ ["Gender", "Race", "", false],
+ ["How many years of professional experience do you have building production web applications with React?", "How many years of professional experience do you have building production web applications with Angular?", "", false],
+ ["How many years of professional experience do you have building production web applications with React?", "How many years of professional experience do you have building production web applications with React Native?", "", false],
+ ["Do you know C++ well?", "Do you know C# well?", "", false]
+]

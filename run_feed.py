@@ -134,10 +134,12 @@ def main(
     confirm: Callable[[str], bool] | None = None,
     tailor_fn: Callable[[str], int] | None = None,
     email_fn: Callable[[str], int] | None = None,
+    answers_fn: Callable[[str], int] | None = None,
 ) -> int:
     args = parse_args(argv)
     tailor_fn = tailor_fn or _start_tailor_batch
     email_fn = email_fn or _start_email_check
+    answers_fn = answers_fn or _start_answers
     if args.schedule:
         return _schedule(args.schedule, args.db)
     if args.dry_run and (args.score_only or args.report):
@@ -171,6 +173,7 @@ def main(
     if args.daily:
         _check_email(args, log, email_fn)
         _tailor_overnight(args, code, log, tailor_fn)
+        _answers(args, log, answers_fn)
     return code
 
 
@@ -239,6 +242,34 @@ def _tailor_overnight(args: argparse.Namespace, code: int, log: logging.Logger, 
     result = tailor_fn(args.db)
     if result != 0:
         log.warning("tailoring To apply ended with exit code %d (see above)", result)
+
+
+ANSWERS_LIMIT_S = 3600
+
+
+def _start_answers(db_path: str) -> int:
+    """`python -m answers --waiting --forms` as its own process, output in this run's log."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    return subprocess.run(
+        [sys.executable, "-m", "answers", "--waiting", "--forms", "--db", str(db_path)],
+        cwd=Path(__file__).resolve().parent,
+        check=False,
+        timeout=ANSWERS_LIMIT_S,
+    ).returncode
+
+
+def _answers(args: argparse.Namespace, log: logging.Logger, answers_fn: Callable[[str], int]) -> None:
+    """Last of all, when nothing waits for it: read the saved Greenhouse jobs' forms again, then draft the
+    answers in line after tailoring (answers/auto.py). Never changes the run's exit code."""
+    try:
+        log.info("answers: reading saved jobs' forms, then drafting what's in line")
+        result = answers_fn(args.db)
+    except Exception as exc:  # never stop the daily run
+        log.error("answers: didn't finish (%s)", type(exc).__name__)
+        return
+    if result != 0:
+        log.warning("answers ended with exit code %d (each job's page says how its drafting went)", result)
 
 
 def _locked(args: argparse.Namespace, log: logging.Logger, kind: runlock.Kind, body: Callable[[runlock.Progress], int]) -> int:

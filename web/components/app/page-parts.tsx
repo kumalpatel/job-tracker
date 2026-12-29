@@ -11,23 +11,29 @@ export function PageHeader({
   title,
   children,
   aside,
+  beside,
   eyebrow,
   className,
 }: {
   title: string
   children?: React.ReactNode
   aside?: React.ReactNode
+  /** On the title's own line, at the right, on every width. */
+  beside?: React.ReactNode
   eyebrow?: React.ReactNode
   /** Pass "pb-0" when the page already spaces its sections with a gap. */
   className?: string
 }) {
   return (
     <header className={cn("flex flex-wrap items-end justify-between gap-4 pb-6 md:pb-8", className)}>
-      <div className="min-w-0">
+      <div className={cn("min-w-0", !!beside && "w-full")}>
         {eyebrow && <p className="mb-1 text-sm text-muted-foreground">{eyebrow}</p>}
-        <h1 tabIndex={-1} className={cn(typeScale.pageHeading, "outline-none")}>
-          {title}
-        </h1>
+        <div className="flex items-center justify-between gap-4">
+          <h1 tabIndex={-1} className={cn(typeScale.pageHeading, "outline-none")}>
+            {title}
+          </h1>
+          {beside}
+        </div>
         {children && <div className={cn("mt-2 max-w-3xl", typeScale.lead)}>{children}</div>}
       </div>
       {aside}

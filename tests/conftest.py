@@ -1,12 +1,25 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def no_real_drafting(monkeypatch):
+    """Tailoring starts drafting in its own process when it's over: never for real in a test. Returns the starts."""
+    from answers import auto
+
+    started: list[list[str]] = []
+    fake = SimpleNamespace(DEVNULL=subprocess.DEVNULL, Popen=lambda command, **kwargs: started.append(command))
+    monkeypatch.setattr(auto, "subprocess", fake)
+    return started
 
 
 def load_fixture(name: str) -> Any:

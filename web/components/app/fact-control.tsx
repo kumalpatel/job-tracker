@@ -19,7 +19,7 @@ import { busyButton, focusRing, press } from "./styles"
 
 const ON_A_DATE = "date"
 /** A choice, like the places in Settings. */
-const choiceChip = "rounded-full px-3 text-muted-foreground aria-pressed:border-brand aria-pressed:bg-brand/10 aria-pressed:text-brand aria-pressed:hover:bg-brand/12 dark:aria-pressed:border-brand dark:aria-pressed:bg-brand/10 dark:aria-pressed:hover:bg-brand/12"
+export const choiceChip = "rounded-full px-3 text-muted-foreground aria-pressed:border-brand aria-pressed:bg-brand/10 aria-pressed:text-brand aria-pressed:hover:bg-brand/12 dark:aria-pressed:border-brand dark:aria-pressed:bg-brand/10 dark:aria-pressed:hover:bg-brand/12"
 
 export function FactControl({ factKey, value, today, busy, onSave, labelledBy, under }: { factKey: FactKey; value: string | null; today: string; busy: boolean; onSave: (value: string) => void; labelledBy: string; under?: React.ReactNode }) {
   const def = factDef(factKey)

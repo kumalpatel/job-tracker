@@ -41,8 +41,11 @@ Records: each time the worker gets the lock and finds work is a `tailor_batches`
 save, daily or manual), with a `tailor_batch_jobs` row per job it tried. A daily or manual run
 with nothing to do is recorded as done with 0, so Settings can say when it last ran.
 
-Settings (`app_settings` key `tailor_batch`): {"on": bool, "count": 0..15}; missing or unreadable
-means on and 5. "on" decides whether a save queues its job and whether the 7:00 run catches up;
+After a job's resume is recorded, its written answers are put in line for drafting (answers/auto.py), which
+starts once this run is over. Nothing about that can fail or slow a job here.
+
+Settings (`app_settings` key `tailor_batch`): {"on": bool, "count": 0..15, "draft": bool}; missing or
+unreadable means on, 5 and on. "draft" is the drafting after tailoring. "on" decides whether a save queues its job and whether the 7:00 run catches up;
 "Tailor my To apply list now" (--trigger manual) works either way. "count" is how many To apply
 jobs a catch-up adds.
 
@@ -98,6 +101,8 @@ ERRORS_IN_A_ROW = 2
 class Settings:
     on: bool = DEFAULT_ON
     count: int = DEFAULT_COUNT
+    draft: bool = True
+    """Draft a saved job's written answers once its first resume is ready."""
 
 
 def load_settings(conn: sqlite3.Connection) -> Settings:
@@ -110,7 +115,8 @@ def load_settings(conn: sqlite3.Connection) -> Settings:
         count = int(count)
     if not (isinstance(count, int) and not isinstance(count, bool)):
         count = DEFAULT_COUNT
-    return Settings(on=on if isinstance(on, bool) else DEFAULT_ON, count=max(0, min(MAX_COUNT, count)))
+    draft = value.get("draft")
+    return Settings(on=on if isinstance(on, bool) else DEFAULT_ON, count=max(0, min(MAX_COUNT, count)), draft=draft if isinstance(draft, bool) else True)
 
 
 @dataclass(frozen=True)
@@ -208,6 +214,16 @@ def _finish(conn, batch_id: int, state: str, stop_reason: str | None = None) -> 
             "UPDATE tailor_batches SET state = ?, finished_at = ?, stop_reason = ? WHERE id = ?",
             (state, utc_now(), stop_reason, batch_id),
         )
+
+
+def queue_drafts(conn: sqlite3.Connection, job_id: int, say: Callable[[str], None]) -> None:
+    """Its resume is ready whatever happens here."""
+    try:
+        from answers import auto  # it reads this module's settings and queue
+
+        auto.enqueue(conn, job_id)
+    except Exception as exc:
+        say(f"tailor: couldn't put job {job_id}'s answers in line for drafting ({type(exc).__name__})")
 
 
 def _failure(exc: Exception) -> dict:
@@ -453,6 +469,7 @@ def _tailor_each(prog, conn, batch_id, deps: _Deps) -> int:
             _record(conn, batch_id, c.job_id, index, outcome, folder=output.rel(result.folder))
             _dequeue(conn, c.job_id)
             counts[outcome] += 1
+            queue_drafts(conn, c.job_id, say)
         prog.between_jobs()
     _set_total(conn, batch_id, index)
     _finish(conn, batch_id, "done")

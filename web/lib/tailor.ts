@@ -18,6 +18,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync 
 import path from "node:path"
 
 import { db, dbPath, localDay, localTime, utcNow } from "./db"
+import { kickDrafts, waitingDrafts } from "./drafting-queue"
 import { draftingJob } from "./drafting-run"
 import { isAlive, projectDir, uvCommand } from "./run"
 import { putBackRestart, readBatch, readBatchSettings, readPause, readQueuedCount, readUntailoredCount, takeRestart } from "./tailor-batch"
@@ -119,13 +120,15 @@ function previousOf(raw: unknown): PreviousRun | null {
   return { jobId: idOf(p.job_id), company: str(p.company), title: str(p.title), startedAt: str(p.started_at), exitCode, failure: failureOf(p.error, exitCode) }
 }
 
+const resumesWait = () => readBatchSettings().on && readQueuedCount() > 0
+
 /** Where tailoring stands: a run going (with its step), or how the last one ended, and the usage-limit pause. */
 export function readTailorState(): TailorRunState {
   const state = readRun()
   const { pause, over } = readPause()
   if (pause) return { ...state, pause }
   // With the switch off nothing is tailored on its own, what a run started by hand left included.
-  return over && !state.running && readBatchSettings().on && readQueuedCount() > 0 ? { ...state, restart: true } : state
+  return over && !state.running && (resumesWait() || (readBatchSettings().draft && waitingDrafts() > 0)) ? { ...state, restart: true } : state
 }
 
 function readRun(): TailorRunState {
@@ -281,19 +284,22 @@ export function kickTailorQueue(onFailed: () => void = () => {}): void {
 }
 
 /**
- * The usage-limit pause is over and jobs still wait: start the queue again. Whichever tab asks
+ * The usage-limit pause is over and jobs still wait, for a resume or for drafts: start again. Whichever tab asks
  * first takes the record of the pause with it, so the queue is started once however many are open.
  */
 export function restartQueue(): void {
-  if (readTailorState().restart && takeRestart()) kickTailorQueue(putBackRestart)
+  if (!readTailorState().restart || !takeRestart()) return
+  // The queue goes on to the drafts by itself.
+  if (resumesWait()) kickTailorQueue(putBackRestart)
+  else kickDrafts(putBackRestart)
 }
 
 async function spawnTailor(jobId: string | null): Promise<StartTailorResult> {
   const before = readTailorState()
   if (before.running) return { ok: false, busy: true, state: before }
-  // Drafting answers holds the same lock. The queue waits its turn for it; one job's run would only stop.
+  // Drafting answers holds the same lock. The queue waits its turn for it; so does one job's run, when the drafting is by itself.
   const drafting = jobId === null ? null : draftingJob()
-  if (drafting) return { ok: false, busy: false, error: `answers for ${drafting.company} are being drafted; try again in a minute` }
+  if (drafting && !drafting.auto) return { ok: false, busy: false, error: `answers for ${drafting.company} are being drafted; try again in a minute` }
   const fileStamp = stampOf(readJson(tailorProgressFile()))
   const project = projectDir()
   const batch = jobId === null

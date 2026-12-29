@@ -144,8 +144,8 @@ export type ResumeStatus = "ready" | "needs_answers" | "waiting" | "failed" | "n
 export type ToApplyResume = { status: ResumeStatus; /** The newest resume's applications row, when its PDF is there to open. */ pdfId: number | null }
 
 /** The Settings that drive it: `app_settings` key `tailor_batch`. */
-export type TailorBatchSettings = { on: boolean; count: number }
-export const BATCH_DEFAULT: TailorBatchSettings = { on: true, count: 5 }
+export type TailorBatchSettings = { on: boolean; count: number; /** Draft a saved job's written answers once its first resume is ready. */ draft: boolean }
+export const BATCH_DEFAULT: TailorBatchSettings = { on: true, count: 5, draft: true }
 export const BATCH_MAX = 15
 export const clampBatchCount = (n: number) => Math.min(BATCH_MAX, Math.max(0, Math.round(n)))
 

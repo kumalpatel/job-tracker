@@ -705,7 +705,7 @@ CREATE TABLE answer_facts (
 
 -- A question on a job's application. posting: read from its questions.md, stored once you answer it (or
 -- mark it), so your answer outlives tailoring again; pasted: you pasted it from the form; form: read from the
--- job system's public form (step 9), with its choices in options (a JSON list). key is the wording without
+-- job system's public form (step 9), with its choices in options (JSON: answers/form.py). key is the wording without
 -- case or end punctuation. required: the form won't go without it (only then is a salary filled in). removed_at: you removed it; its answer is kept for Undo.
 CREATE TABLE application_questions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

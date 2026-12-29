@@ -101,7 +101,9 @@ export type JobName = { jobId: string; title: string; company: string }
 export type DraftingState = {
   running: { step: DraftStep; rewrite: number; startedTime: string } | null
   /** This job's last run, once it's over. `made`: drafts it wrote; `none`: questions it left without one. */
-  last: { error: RunError | null; made: number; none: number } | null
+  last: { error: RunError | null; made: number; none: number; /** It stopped because you moved the job out of To apply. */ left?: boolean } | null
+  /** In line to be drafted by itself: a resume, another job or the usage limit comes first. */
+  waiting?: boolean
   /** Another job's drafts are being written. */
   other: JobName | null
   /** The company whose resume is being tailored ("" when it isn't clear which). */

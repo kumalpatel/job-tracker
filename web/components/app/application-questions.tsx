@@ -1,19 +1,20 @@
 "use client"
 
 /**
- * The job page's Application questions (DESIGN.md, Job page: Application questions): what the posting asks
- * and what you pasted from its form, each with an answer to write, edit and copy. The one place for
+ * The job page's Application questions (DESIGN.md, Job page: Application questions): what the posting asks,
+ * its public Greenhouse form's questions and what you pasted, each with an answer to write, edit and copy. The one place for
  * questions. About you fills in facts, Draft answers writes the rest (answer-drafts.tsx), and legal and
  * personal questions are always yours. Nothing is sent to an employer.
  */
-import { ClipboardPaste, Copy, Lock, Pencil, Trash2 } from "lucide-react"
+import { Circle, CircleCheck, ClipboardPaste, Copy, Lock, Pencil, Trash2 } from "lucide-react"
 import Link from "next/link"
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { ANSWER_MAX, answerFromFacts, askOf, canDraft, factDef, parsePasted, PASTE_MAX, QUESTION_MAX, type Application, type AppQuestion, type FactKey, type Facts } from "@/lib/answers-shared"
+import { ANSWER_MAX, answerOf, askFor, canDraft, factDef, parsePasted, PASTE_MAX, QUESTION_MAX, type Application, type AppQuestion, type FactKey, type Facts } from "@/lib/answers-shared"
 import { formatDate } from "@/lib/format"
 import { reachesOut } from "@/lib/outreach-shared"
 import { ROUTES } from "@/lib/routes"
@@ -21,9 +22,9 @@ import type { Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 import { useSaveFact } from "./about-you"
-import { CompanyFacts, DraftBar, DraftView } from "./answer-drafts"
+import { CompanyFacts, DraftButton, DraftStatus, DraftView, FormLine, pointsOnly, RuleNote, useDrafting, type Drafts } from "./answer-drafts"
 import { focusBack, useAnswerSave, useRowFocus } from "./answers-client"
-import { FactControl } from "./fact-control"
+import { choiceChip, FactControl } from "./fact-control"
 import { useLifecycle } from "./lifecycle-provider"
 import { keepFocusAfter } from "./page-parts"
 import { openAboutYou } from "./settings-spot"
@@ -50,10 +51,34 @@ export function ApplicationQuestions({ job, application, tailored }: { job: Job;
   const listed = application.questions
   const orphans = open.filter((o) => !listed.some((q) => q.key === o.key)).map((o) => ({ ...o, removable: false, answer: null }))
   const questions = [...listed, ...orphans].filter((q) => !hidden.includes(q.key))
-  const answered = questions.filter((q) => q.answer || answerFromFacts(askOf(q.text).facts, facts, q.required, L.today).text).length
+  const filled = questions.filter((q) => !q.answer && answerOf(q, facts, L.today).text)
+  // A choice you haven't picked is only a suggestion.
+  const suggested = filled.filter((q) => q.choices).length
+  const answered = questions.filter((q) => q.answer).length + filled.length - suggested
   // Yours to draft: written questions with no answer of yours, that sorting didn't leave to you.
-  const draftable = listed.filter((q) => !hidden.includes(q.key) && !q.answer && canDraft(q.text) && !(q.draft?.kind === "none" && (q.draft.why === "personal" || q.draft.why === "fact")))
+  const draftable = listed.filter((q) => !hidden.includes(q.key) && !q.answer && canDraft(q) && !(q.draft?.kind === "none" && (q.draft.why === "personal" || q.draft.why === "fact")))
   const drafted = draftable.filter((q) => q.draft && q.draft.kind !== "none").length
+  const toDraft = draftable.length - drafted
+  const drafts: Drafts = { ...useDrafting(job, drafting), rule: drafting?.rule ?? null, toDraft, drafted }
+  // Beside Paste questions while there's something to draft, below the questions once it's all drafted. It never moves while it works.
+  const place = toDraft ? "top" : drafted ? "bottom" : null
+  const [held, setHeld] = useState(place)
+  /** The button went below while you were here: a line stands where it was. */
+  const [moved, setMoved] = useState(false)
+  if (held !== place && !drafts.going) {
+    setHeld(place)
+    setMoved(held === "top" && place === "bottom")
+  }
+  // What a run took up above the questions stays that tall when it ends, so they never move by themselves.
+  const above = useRef<HTMLDivElement>(null)
+  const tall = useRef(0)
+  useLayoutEffect(() => {
+    const el = above.current
+    if (!el) return
+    if (!moved) tall.current = drafts.going ? Math.max(tall.current, el.offsetHeight) : el.offsetHeight
+    if (drafts.going || moved) el.style.minHeight = `${tall.current}px`
+  })
+  const draftAt = drafting ? held : null
   if (!questions.length && !reachesOut(job.status)) return null
   return (
     <section id="questions" aria-labelledby="questions-title" className="scroll-mt-20 rounded-3xl border bg-card p-5 md:p-6">
@@ -63,20 +88,22 @@ export function ApplicationQuestions({ job, application, tailored }: { job: Job;
       </h2>
       <p className="mt-1 text-sm text-muted-foreground">
         {questions.length
-          ? "What the posting asks, and what you paste from the form. Copy each answer into the form yourself."
+          ? `What the posting asks${application.form ? ", its form's questions," : ","} and what you paste. Copy each answer into the form yourself.${questions.some((q) => askFor(q).kind === "mine") ? " Legal and personal questions are yours; they're never filled in." : ""}`
           : tailored
             ? "The posting asks nothing directly. Paste questions from the application form to keep your answers here."
             : "Questions in the posting show here once its resume is tailored. You can paste the form's questions now."}
       </p>
       {questions.length > 0 && (
         <p className="mt-1 text-sm text-muted-foreground">
-          <span className="font-semibold text-foreground tabular-nums">{answered}</span> of {questions.length} {questions.length === 1 ? "has" : "have"} an answer.{drafted > 0 && !drafting?.rule ? ` ${drafted} ${drafted === 1 ? "draft" : "drafts"} to read and make yours.` : ""}
+          <span className="font-semibold text-foreground tabular-nums">{answered}</span> of {questions.length} answered{suggested > 0 && ` · ${suggested} suggested`}{drafted > 0 && (pointsOnly(drafting?.rule) ? ` · ${drafted} with points` : ` · ${drafted} ${drafted === 1 ? "draft" : "drafts"} to read`)}
         </p>
       )}
-      <PasteQuestions job={job} onAdded={() => setHidden([])} />
-      {drafting && (
-        <div className="mt-4 empty:hidden">
-          <DraftBar job={job} drafting={drafting} toDraft={draftable.length - drafted} drafted={drafted} />
+      {application.form && <FormLine job={job} form={application.form} />}
+      {drafting?.rule && draftAt && <RuleNote company={job.company} rule={drafting.rule} />}
+      <PasteQuestions job={job} onAdded={() => setHidden([])} beside={draftAt === "top" && <DraftButton d={drafts} className="grow sm:grow-0" />} />
+      {(draftAt === "top" || (draftAt === "bottom" && moved)) && (
+        <div ref={above} className="mt-3">
+          {draftAt === "top" ? <DraftStatus job={job} d={drafts} /> : <p className="text-sm text-muted-foreground">Nothing left to draft. Draft again is below the questions.</p>}
         </div>
       )}
       {drafting && <CompanyFacts job={job} company={drafting.company} asked={draftable.some((q) => q.draft?.kind === "none" && q.draft.why === "no_site")} />}
@@ -94,11 +121,17 @@ export function ApplicationQuestions({ job, application, tailored }: { job: Job;
           ))}
         </ul>
       )}
+      {draftAt === "bottom" && (
+        <div className="flex flex-col gap-3 border-t pt-4">
+          <DraftButton d={drafts} className="sm:self-start" />
+          <DraftStatus job={job} d={drafts} />
+        </div>
+      )}
     </section>
   )
 }
 
-function PasteQuestions({ job, onAdded }: { job: Job; onAdded: () => void }) {
+function PasteQuestions({ job, onAdded, beside }: { job: Job; onAdded: () => void; beside: React.ReactNode }) {
   const L = useLifecycle()
   const save = useAnswerSave()
   const [open, setOpen] = useState(false)
@@ -130,11 +163,14 @@ function PasteQuestions({ job, onAdded }: { job: Job; onAdded: () => void }) {
     close()
   }
   return (
-    <div className="mt-3">
-      <Button ref={button} variant="outline" size="lg" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls={id} className={cn("w-full sm:w-auto", press)}>
-        <ClipboardPaste aria-hidden />
-        Paste questions
-      </Button>
+    <div className="mt-4">
+      <div className="flex flex-wrap gap-2">
+        <Button ref={button} variant="outline" size="lg" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls={id} className={cn("grow sm:grow-0", press)}>
+          <ClipboardPaste aria-hidden />
+          Paste questions
+        </Button>
+        {beside}
+      </div>
       <div id={id} hidden={!open} className="mt-3">
         {open && (
           <div className="flex flex-col gap-2 rounded-2xl border p-4">
@@ -247,8 +283,8 @@ function Question({ job, q, facts, onOpen, onHide }: { job: Job; q: AppQuestion;
   }
   /** The answer was saved in another tab after this edit started. */
   const newer = editing && editing.from !== (mine?.version ?? null) ? { text: mine?.text ?? "", version: mine?.version ?? null } : null
-  const ask = askOf(q.text)
-  const filled = answerFromFacts(ask.facts, facts, q.required, L.today)
+  const ask = askFor(q)
+  const filled = answerOf(q, facts, L.today)
   const answer = mine?.text ?? filled.text
   /** Drafted and not yet yours. Notes (an employer with an AI rule) are never put in the box or copied. */
   const draft = answer ? null : (q.draft ?? null)
@@ -269,6 +305,8 @@ function Question({ job, q, facts, onOpen, onHide }: { job: Job; q: AppQuestion;
     setEditing({ text: written ?? "", from: mine?.version ?? null })
     onOpen(true)
   }
+  /** Picking one of the form's choices saves it, like a fact. */
+  const pick = (text: string) => void saveText({ text, from: mine?.version ?? null })
   const stopEditing = () => {
     typing.write(kept, null)
     arm()
@@ -341,6 +379,12 @@ function Question({ job, q, facts, onOpen, onHide }: { job: Job; q: AppQuestion;
       Copy
     </Button>
   )
+  const removeButton = (
+    <Button variant="ghost" onClick={remove} aria-describedby={id} aria-disabled={busy || undefined} className={cn("text-muted-foreground", press, busyButton)}>
+      <Trash2 aria-hidden />
+      Remove
+    </Button>
+  )
   const unchanged = editing !== null && !newer && editing.text.trim() === (mine?.text ?? "")
   return (
     <li ref={row} data-hold={`question:${q.key}`} className="flex flex-col gap-2 py-4">
@@ -348,8 +392,9 @@ function Question({ job, q, facts, onOpen, onHide }: { job: Job; q: AppQuestion;
         <h3 ref={home} id={id} tabIndex={-1} className="w-full font-bold wrap-anywhere outline-none">
           {q.text}
         </h3>
-        <span className="text-xs text-muted-foreground">{q.source === "posting" ? "From the posting" : "Pasted by you"}</span>
+        <span className="text-xs text-muted-foreground">{q.source === "posting" ? "From the posting" : q.source === "form" ? "From the form" : "Pasted by you"}</span>
         {q.required && <span className={cn(chip, "bg-muted text-foreground")}>Required</span>}
+        {q.gone && <span className={cn(chip, "bg-muted text-foreground")}>No longer on the form</span>}
         {ask.kind === "mine" && (
           <span className={cn(chip, "gap-1 bg-muted text-foreground")}>
             <Lock className="size-3.5" aria-hidden />
@@ -357,11 +402,49 @@ function Question({ job, q, facts, onOpen, onHide }: { job: Job; q: AppQuestion;
           </span>
         )}
         {draft?.kind === "draft" && <span className={cn(chip, "bg-muted text-foreground")}>Draft</span>}
-        {draft?.kind === "points" && <span className={cn(chip, "bg-muted text-foreground")}>Facts and points</span>}
+        {draft?.kind === "points" && <span className={cn(chip, "bg-muted text-foreground")}>Points</span>}
         {ask.kind === "resume" && <span className={cn(chip, "bg-warning/10 text-warning")}>Could change your resume</span>}
       </div>
+      {q.help && <p className="text-sm wrap-anywhere text-muted-foreground">{q.help}</p>}
 
-      {editing !== null ? (
+      {q.choices && editing === null ? (
+        <>
+          <Choices choices={q.choices} many={!!q.many} answer={answer} suggested={!mine} busy={busy} labelledBy={id} onPick={pick} />
+          {(mine || filled.text || filled.says || filled.missing.length > 0) && (
+          <p className="text-xs wrap-anywhere text-muted-foreground">
+            {mine ? (
+              `Your answer, saved ${formatDate(mine.on)}`
+            ) : filled.text ? (
+              <>
+                Suggested. <FromAboutYou used={filled.used} facts={facts} />. Pick it to confirm.
+              </>
+            ) : filled.says ? (
+              <>
+                <FromAboutYou used={filled.used} facts={facts} />: “{filled.says}” Pick the one that fits.
+              </>
+            ) : (
+              <>
+                Set this in{" "}
+                <Link href={ROUTES.aboutYou} onClick={openAboutYou} data-about-you className={linkClass}>
+                  About you
+                </Link>{" "}
+                to have it suggested on every job.
+              </>
+            )}
+          </p>
+          )}
+          {(mine || q.removable) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {mine && (
+                <Button variant="ghost" onClick={() => pick("")} aria-describedby={id} aria-disabled={busy || undefined} className={cn("text-muted-foreground", press, busyButton)}>
+                  Clear
+                </Button>
+              )}
+              {q.removable && removeButton}
+            </div>
+          )}
+        </>
+      ) : editing !== null ? (
         <div className="flex flex-col gap-2">
           {newer && (
             <div role="alert" className="rounded-xl bg-warning/10 px-4 py-3 text-sm">
@@ -401,7 +484,6 @@ function Question({ job, q, facts, onOpen, onHide }: { job: Job; q: AppQuestion;
             </div>
           )}
           {draft && <DraftView draft={draft} />}
-          {!mine && ask.kind === "mine" && <p className="text-sm text-muted-foreground">Legal and personal questions are never filled in for you.</p>}
           {!mine && ask.kind === "resume" && <p className="text-sm text-muted-foreground">If you have this, add it to your library, then tailor again.</p>}
           {!mine && filled.salaryHeld && <p className="text-sm text-muted-foreground">Leave salary blank unless the form requires it.</p>}
           {!mine &&
@@ -415,12 +497,7 @@ function Question({ job, q, facts, onOpen, onHide }: { job: Job; q: AppQuestion;
               {written ? "Edit" : filled.missing.length ? "Write my own instead" : "Write an answer"}
             </Button>
             {changeFirst && copyButton}
-            {q.removable && (
-              <Button variant="ghost" onClick={remove} aria-describedby={id} aria-disabled={busy || undefined} className={cn("text-muted-foreground", press, busyButton)}>
-                <Trash2 aria-hidden />
-                Remove
-              </Button>
-            )}
+            {q.removable && removeButton}
             {!mine && ask.facts.includes("salary") && (
               <label className="flex min-h-9 items-center gap-2 text-sm">
                 <Switch checked={q.required} onCheckedChange={(on) => void setRequired(on)} />
@@ -434,12 +511,53 @@ function Question({ job, q, facts, onOpen, onHide }: { job: Job; q: AppQuestion;
   )
 }
 
+/** More than this and one choice is a menu. */
+const CHIPS = 6
+/** The form's set choices: yours, or the one About you supports, is marked. An answer in other words shows above them. */
+function Choices({ choices, many, answer, suggested, busy, labelledBy, onPick }: { choices: string[]; many: boolean; answer: string | null; /** From About you, not picked yet. */ suggested: boolean; busy: boolean; labelledBy: string; onPick: (text: string) => void }) {
+  const chosen = (many ? (answer ?? "").split("\n") : [answer ?? ""]).filter((c) => choices.includes(c))
+  const toggle = (c: string) => {
+    if (busy) return
+    if (many) onPick(choices.filter((x) => (x === c ? suggested || !chosen.includes(c) : !suggested && chosen.includes(x))).join("\n"))
+    else onPick(c)
+  }
+  return (
+    <>
+      {answer && !chosen.length && <p className="text-sm whitespace-pre-line wrap-anywhere">{answer}</p>}
+      {many || choices.length <= CHIPS ? (
+        <div role="group" aria-labelledby={labelledBy} className="flex flex-wrap gap-2">
+          {choices.map((c) => (
+            <Button key={c} variant="outline" onClick={() => toggle(c)} aria-pressed={!suggested && chosen.includes(c)} aria-disabled={busy || undefined} className={cn(choiceChip, "h-auto min-h-9 max-w-full rounded-2xl py-1.5 text-left whitespace-normal wrap-anywhere", suggested && chosen.includes(c) && "border-brand text-brand dark:border-brand", press)}>
+              {!suggested && chosen.includes(c) ? <CircleCheck aria-hidden /> : <Circle aria-hidden />}
+              {c}
+              {suggested && chosen.includes(c) && <span className="sr-only">, suggested</span>}
+            </Button>
+          ))}
+        </div>
+      ) : (
+        <Select value={chosen[0] ?? null} onValueChange={(c: string | null) => c && toggle(c)}>
+          <SelectTrigger aria-labelledby={labelledBy} aria-disabled={busy || undefined} className={cn("w-full bg-card sm:w-96", focusRing)}>
+            <SelectValue>{(c: string | null) => <span className="truncate">{c ?? <span className="text-muted-foreground">Choose from {choices.length}…</span>}</span>}</SelectValue>
+          </SelectTrigger>
+          <SelectContent align="start" alignItemWithTrigger={false} className="max-h-80">
+            {choices.map((c) => (
+              <SelectItem key={c} value={c} className="wrap-anywhere">
+                {c}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </>
+  )
+}
+
 function FromAboutYou({ used, facts }: { used: FactKey[]; facts: Facts }) {
   const days = [...new Set(used.map((k) => facts[k]?.setOn).filter((d): d is string => !!d))].sort()
   return (
     <>
       From{" "}
-      <Link href={ROUTES.aboutYou} onClick={openAboutYou} className={linkClass}>
+      <Link href={ROUTES.aboutYou} onClick={openAboutYou} data-about-you className={linkClass}>
         About you
       </Link>
       , set {days.map((d) => formatDate(d)).join(" and ")}

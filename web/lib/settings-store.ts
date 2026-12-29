@@ -6,6 +6,7 @@ import "server-only"
  * bumps the write counter.
  */
 import { bumpWriteCounter, inTransaction, utcNow } from "./db"
+import { clearLine } from "./drafting-queue"
 import { isFiltersInput, parseFilters, storedFilters, withPlacesFrom } from "./filters"
 import { clampAging, clampCutoff } from "./lifecycle"
 import { clearQueue, parseBatchSettings } from "./tailor-batch"
@@ -68,15 +69,15 @@ export function storeLists(input: unknown): StoreResult {
 
 /**
  * Tailoring the To apply list (`tailor_batch`): its switch and how many a morning catch-up adds (0
- * to 15). Either may be left out; the other keeps its saved value. Turning it off empties the queue
+ * to 15), and drafting answers after a resume. Any may be left out; the rest keep their saved values. Turning it off empties the queue
  * (nothing is tailored on its own); a job being tailored right now finishes. Throws if the
  * database can't be written.
  */
 export function storeTailorBatch(input: unknown): StoreResult {
-  const { on, count } = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as { on?: unknown; count?: unknown }
-  if (on !== undefined && typeof on !== "boolean") return { ok: false, error: "the switch wasn't valid" }
+  const { on, count, draft } = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as { on?: unknown; count?: unknown; draft?: unknown }
+  if ((on !== undefined && typeof on !== "boolean") || (draft !== undefined && typeof draft !== "boolean")) return { ok: false, error: "the switch wasn't valid" }
   if (count !== undefined && !isNum(count)) return { ok: false, error: "the number wasn't valid" }
-  if (on === undefined && count === undefined) return { ok: false, error: "nothing to save" }
+  if (on === undefined && count === undefined && draft === undefined) return { ok: false, error: "nothing to save" }
   inTransaction((conn) => {
     const row = conn.prepare("SELECT value FROM app_settings WHERE key = 'tailor_batch'").get() as { value: string } | undefined
     let stored: unknown
@@ -86,11 +87,12 @@ export function storeTailorBatch(input: unknown): StoreResult {
       stored = undefined // unreadable: the defaults, as Python reads it
     }
     const current = parseBatchSettings(stored)
-    const next = { on: on === undefined ? current.on : on, count: count === undefined ? current.count : clampBatchCount(count as number) }
+    const next = { on: on === undefined ? current.on : on, count: count === undefined ? current.count : clampBatchCount(count as number), draft: draft === undefined ? current.draft : draft }
     conn
       .prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('tailor_batch', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
       .run(JSON.stringify(next), utcNow())
     if (!next.on) clearQueue(conn)
+    if (!next.draft) clearLine(conn)
     bumpWriteCounter(conn)
   })
   return { ok: true }

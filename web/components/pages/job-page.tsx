@@ -14,6 +14,7 @@ import { OpenedReminder } from "@/components/app/check-in"
 import { MarkAppliedButton, MoveChip, PostingButton, RepostChip } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { usePreviousPage } from "@/components/app/nav-history"
+import { useReturnSpot } from "@/components/app/settings-spot"
 import { NotFoundView } from "@/components/app/not-found-view"
 import { DoneState, StepBar, useKeys, useStepper, type Stepper } from "@/components/app/stepper"
 import { LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/status"
@@ -53,6 +54,7 @@ export function JobPage({ id, about, tailored, emails = [], outreach, applicatio
   const pathname = usePathname()
   const search = params.toString()
   const previous = usePreviousPage(search ? `${pathname}?${search}` : pathname)
+  useReturnSpot()
   const back = fromRaw === "home" ? HOME_BACK : backTo(previous, (other) => (other === id ? null : L.get(other)?.title))
 
   if (done) return <DoneState stepper={stepper} />

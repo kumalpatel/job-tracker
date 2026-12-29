@@ -1,4 +1,6 @@
 """`python -m answers --job <id> --questions <id,id> [--db PATH]`: draft a job's written questions.
+`--waiting [--forms]`: draft for the jobs in line after tailoring (auto.py). `--form <id>`: read one job's
+Greenhouse form (form.py), which nothing is ever sent to.
 
 It holds tailor.lock the whole time, so it never runs beside tailoring or another drafting run: a busy lock is
 exit 5, and the tailor queue waits for this one. The run is a row in `answer_runs`, whose `error` is a kind from
@@ -18,16 +20,21 @@ import sqlite3
 import sys
 import tempfile
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 from job_tracker import db
+from job_tracker.fetch import feed_fetcher
 from research import facts as research
 from tailor import library, pause
 from tailor.claude import ClaudeUnavailable, Runner, TailorError, claude_runner
 from tailor.progress import lock_path
 
 from . import ai_rule, drafts
+from .form import stored_rule
+from .questions import asked as listed
+from .questions import from_row
 
 PROGRESS_NAME = "answers-progress.json"
 BUSY_TIMEOUT_MS = 120_000
@@ -37,19 +44,26 @@ ERRORS = ("limit", "signed_out", "claude", "timeout", "answer", "error")
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m answers", description="Draft a job's written application questions (nothing is sent).")
-    p.add_argument("--job", required=True, type=int, help="the job's id in the database")
-    p.add_argument("--questions", required=True, type=lambda v: [int(x) for x in v.split(",")], help="application_questions ids, with commas")
+    what = p.add_mutually_exclusive_group(required=True)
+    what.add_argument("--job", type=int, help="the job's id in the database")
+    what.add_argument("--waiting", action="store_true", help="draft for the jobs in line after tailoring, and read forms not read yet")
+    what.add_argument("--form", type=int, metavar="JOB", help="read this job's public Greenhouse form (0 read, 3 closed, 4 failed)")
+    p.add_argument("--forms", action="store_true", help="with --waiting: read every saved Greenhouse job's form again first")
+    p.add_argument("--questions", type=lambda v: [int(x) for x in v.split(",")], help="application_questions ids, with commas")
     p.add_argument("--db", default=str(db.DEFAULT_DB_PATH), help="the database file")
     p.add_argument("--resume-dir", default=str(library.DEFAULT_RESUME_DIR), help="the resume project (its library/)")
     p.add_argument("--model", default=None)
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if (args.job is None) != (args.questions is None):
+        p.error("--job and --questions go together")
+    return args
 
 
-def _say(job_id: int, what: str) -> None:
+def say(job_id: int, what: str) -> None:
     print(f"answers: job {job_id}: {what}", flush=True)
 
 
-def _error_kind(exc: Exception) -> str:
+def error_kind(exc: Exception) -> str:
     if isinstance(exc, ClaudeUnavailable):
         return "limit" if exc.is_limit else "signed_out" if "signed in" in exc.reason else "claude"
     if isinstance(exc, TailorError):
@@ -66,6 +80,15 @@ def _progress(path: Path, run_id: int, job_id: int, step: str, rewrite: int = 0)
         os.replace(tmp, path)
     except OSError:
         pass
+
+
+def show_step(db_path: Path, run_id: int, job_id: int, step: str, rewrite: int) -> None:
+    _progress(db_path.resolve().parent / PROGRESS_NAME, run_id, job_id, step, rewrite)
+    say(job_id, step + (f" (rewrite {rewrite})" if rewrite else ""))
+
+
+def load_job(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT id, company, title, description, url, apply_url FROM jobs WHERE id = ?", (job_id,)).fetchone()
 
 
 def store(conn: sqlite3.Connection, run_id: int, question_id: int, answer: drafts.Answer) -> None:
@@ -86,11 +109,11 @@ def store(conn: sqlite3.Connection, run_id: int, question_id: int, answer: draft
 def draft(conn: sqlite3.Connection, run_id: int, job: sqlite3.Row, question_ids: list[int], lib: library.Library, runner: Runner, step: Callable[[str, int], None], research_facts=research.ensure) -> int:
     marks = ",".join("?" * len(question_ids))
     rows = conn.execute(
-        f"SELECT q.id, q.text FROM application_questions q LEFT JOIN answer_edits e ON e.question_id = q.id "
+        f"SELECT q.id, q.text, q.source, q.options FROM application_questions q LEFT JOIN answer_edits e ON e.question_id = q.id "
         f"WHERE q.job_id = ? AND q.id IN ({marks}) AND q.removed_at IS NULL AND e.question_id IS NULL ORDER BY q.id",
         (job["id"], *question_ids),
     ).fetchall()
-    questions = [drafts.Question(r["id"], r["text"]) for r in rows]
+    questions = [drafts.Question(r["id"], from_row(r).for_claude) for r in rows]
     if not questions:
         return 0
     company, title, posting = job["company"] or "the company", job["title"] or "this role", job["description"] or ""
@@ -112,10 +135,11 @@ def draft(conn: sqlite3.Connection, run_id: int, job: sqlite3.Row, question_ids:
                 store(conn, run_id, q.id, drafts.Answer(reason="no_facts" if known.site else "no_site"))
             questions = [q for q in questions if q not in about]
     if questions:
-        asked = [r["text"] for r in conn.execute("SELECT text FROM application_questions WHERE job_id = ? AND removed_at IS NULL", (job["id"],))]
+        # Every question the page shows, the posting's too, and a rule found anywhere on the form.
+        asked = [q.for_claude for q in listed(conn, job["id"])] + [stored_rule(conn, job["id"]) or ""]
         drafts.write(
             runner, questions, kinds, company=company, title=title, posting=posting, facts=known.facts, lib=lib,
-            points=ai_rule.has_rule(job["company"], posting, asked), done=lambda q, a: store(conn, run_id, q, a), on_step=step,
+            points=ai_rule.points_only(job["company"], posting, asked), done=lambda q, a: store(conn, run_id, q, a), on_step=step,
         )  # fmt: skip
     return len(rows)
 
@@ -124,40 +148,38 @@ def run(job_id: int, question_ids: list[int], db_path: Path, resume_dir: Path, r
     try:
         lock = os.open(lock_path(db_path), os.O_RDWR | os.O_CREAT, 0o644)
     except OSError as exc:
-        _say(job_id, f"stopped: {type(exc).__name__}")
+        say(job_id, f"stopped: {type(exc).__name__}")
         return 1
     conn = run_id = None
     try:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            _say(job_id, "stopped: busy")
+            say(job_id, "stopped: busy")
             return 5
         conn = db.connect(db_path)
         conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-        job = conn.execute("SELECT id, company, title, description, url, apply_url FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        job = load_job(conn, job_id)
         if not job:
-            _say(job_id, "stopped: no such job")
+            say(job_id, "stopped: no such job")
             return 1
         now = db.utc_now()
         with conn:
             run_id = conn.execute("INSERT INTO answer_runs (job_id, state, pid, queued_at, started_at) VALUES (?, 'running', ?, ?, ?)", (job_id, os.getpid(), now, now)).lastrowid
         if pause.active(conn, datetime.now(UTC)):
             raise ClaudeUnavailable("usage limit")
-        path = db_path.resolve().parent / PROGRESS_NAME
 
         def step(what: str, rewrite: int) -> None:
-            _progress(path, run_id, job_id, what, rewrite)
-            _say(job_id, what + (f" (rewrite {rewrite})" if rewrite else ""))
+            show_step(db_path, run_id, job_id, what, rewrite)
 
         n = draft(conn, run_id, job, question_ids, library.load(resume_dir), runner, step, research_facts)
         with conn:
             conn.execute("UPDATE answer_runs SET state = 'done', finished_at = ? WHERE id = ?", (db.utc_now(), run_id))
-        _say(job_id, f"done, {n} question(s)")
+        say(job_id, f"done, {n} question(s)")
         return 0
     except Exception as exc:  # noqa: BLE001 (its message may quote a question or an answer: only its type is said)
-        kind = _error_kind(exc)
-        _say(job_id, f"stopped: {type(exc).__name__} ({kind})")
+        kind = error_kind(exc)
+        say(job_id, f"stopped: {type(exc).__name__} ({kind})")
         if conn is not None and run_id is not None:
             now = datetime.now(UTC)
             if kind == "limit" and not pause.active(conn, now):
@@ -171,10 +193,36 @@ def run(job_id: int, question_ids: list[int], db_path: Path, resume_dir: Path, r
         os.close(lock)
 
 
+def read_form(job_id: int, db_path: Path, fetcher_factory=feed_fetcher) -> int:
+    from . import form
+
+    try:
+        with closing(db.connect(db_path)) as conn:
+            job = next((j for j in form.saved_jobs(conn) if j["id"] == job_id), None)
+            if job is None:
+                say(job_id, "form: not a saved Greenhouse job")
+                return 4
+            with fetcher_factory() as fetcher:
+                state = form.read(conn, job, fetcher)
+    except Exception as exc:  # noqa: BLE001 (its message may quote the form: only its type is said)
+        say(job_id, f"form not read: {type(exc).__name__}")
+        return 4
+    say(job_id, f"form {state}")
+    return {"read": 0, "gone": 3}.get(state, 4)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     os.umask(0o077)  # what this makes is Kumal's alone
-    return run(args.job, args.questions, Path(args.db), Path(args.resume_dir).expanduser(), claude_runner(args.model, CALL_TIMEOUT_S))
+    db_path, resume_dir = Path(args.db), Path(args.resume_dir).expanduser()
+    if args.form is not None:
+        return read_form(args.form, db_path)
+    runner = claude_runner(args.model, CALL_TIMEOUT_S)
+    if args.waiting:
+        from . import auto  # it drafts with this module
+
+        return auto.run(db_path, resume_dir, runner, every_form=args.forms)
+    return run(args.job, args.questions, db_path, resume_dir, runner)
 
 
 if __name__ == "__main__":

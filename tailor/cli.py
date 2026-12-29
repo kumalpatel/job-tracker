@@ -23,8 +23,11 @@ The whole run holds `tailor.lock` next to the database and keeps `tailor-progres
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sqlite3
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -110,7 +113,10 @@ def main(argv: list[str] | None = None) -> int:
         _say("tailor: error: --blocking-only goes with --questions")
         return 2
     if args.batch or args.queue:
-        return _batch(args, resume_dir, db_path)
+        code = _batch(args, resume_dir, db_path)
+        if args.trigger != "daily":  # the 7:00 run does it itself, last (run_feed.py)
+            _draft_next(args, db_path, resume_dir)
+        return code
     if args.questions:
         try:
             print(questions.run(db_path, resume_dir, say=_say, blocking_only=args.blocking_only), end="")
@@ -119,16 +125,47 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     try:
-        with progress.hold(db_path, args.job) as prog:
+        with _turn(db_path, args.job) as prog:
             code, folder, error = _run(args, resume_dir, db_path, prog)
             prog.finish(code, folder=folder, error=error)
-            return code
+        _draft_next(args, db_path, resume_dir)
+        return code
     except progress.TailorBusy as exc:
         _say(f"tailor: {exc}")
         return 5
     except progress.LockError as exc:
         _say(f"tailor: error: {exc}")
         return 1
+
+
+@contextmanager
+def _turn(db_path: Path, job: str) -> Iterator[progress.Progress]:
+    """The tailor lock. Answers being drafted by themselves step aside for it; anything else that has it means busy."""
+    from answers import auto
+
+    with contextlib.ExitStack() as asking:
+        wait = False
+        try:
+            with contextlib.closing(db.connect(db_path)) as conn:
+                wait = auto.drafting(conn, db_path)
+            if wait:
+                asking.enter_context(auto.ahead(db_path))
+                _say("tailor: waiting for the answers being drafted to step aside")
+        except (db.SchemaMismatch, sqlite3.Error, OSError):
+            wait = False  # the run itself says what's wrong
+        with progress.hold(db_path, job, wait=wait) as prog:
+            asking.close()
+            yield prog
+
+
+def _draft_next(args, db_path: Path, resume_dir: Path) -> None:
+    """Tailoring is over and its lock is free: start drafting what's in line, in its own process (answers/auto.py)."""
+    try:
+        from answers import auto
+
+        auto.start(db_path, resume_dir, args.model)
+    except Exception as exc:
+        _say(f"tailor: drafting didn't start ({type(exc).__name__})")
 
 
 def _batch(args, resume_dir: Path, db_path: Path) -> int:
@@ -175,6 +212,8 @@ def _run(args, resume_dir: Path, db_path: Path, prog: progress.Progress) -> tupl
         lib = library.load(resume_dir)
         job = load_job(args.job, conn)
         prog.job_found(job.job_id, job.company, job.title)
+        # Drafting by itself is for a job you just saved, not one you tailor again.
+        first = job.job_id is not None and bool(conn.execute("SELECT 1 FROM jobs WHERE id = ? AND status = 'saved' AND id NOT IN (SELECT job_id FROM applications WHERE job_id IS NOT NULL)", (job.job_id,)).fetchone())
         _say(f"tailoring for {job.title or 'the job'}{f' at {job.company}' if job.company else ''} ({job.source})")
         result = pipeline.tailor(
             job,
@@ -202,6 +241,8 @@ def _run(args, resume_dir: Path, db_path: Path, prog: progress.Progress) -> tupl
         _say(f"tailor: error: {exc}")
         return 1, None, {"kind": "error", "message": str(exc)}
     _pause(lambda: pause.lift(conn, datetime.now(UTC)))
+    if first:
+        batch.queue_drafts(conn, job.job_id, _say)
     print(report(result))
     return 0, output.rel(result.folder), None
 

@@ -44,6 +44,7 @@ test.beforeAll(() => {
 test.afterAll(() => {
   // Only what this file changed.
   withDb((db) => {
+    db.prepare("DELETE FROM application_questions WHERE key = 'back-link-test'").run()
     db.prepare("DELETE FROM tailor_batches WHERE id = ?").run(batchId)
     db.prepare("UPDATE jobs SET status = 'new' WHERE id = ?").run(Number(jobId))
   })
@@ -120,4 +121,17 @@ test("From a list, Back goes to that list and the nav shows it", async ({ page }
   await page.waitForURL((u) => u.pathname === "/new")
   await expect(current(page)).toHaveText("New matches")
   expect(errors).toEqual([])
+})
+
+test("The browser's Back from About you leaves the job's own Back link as it was", async ({ page }) => {
+  const text = "Are you open to relocation for this role?"
+  withDb((db) => db.prepare("INSERT INTO application_questions (job_id, key, text, source, options, created_at) VALUES (?, 'back-link-test', ?, 'form', ?, '2026-12-28T00:00:00+00:00')").run(Number(jobId), text, JSON.stringify({ choices: ["Yes", "No"] })))
+  await open(page, "/settings")
+  await open(page, `/job/${jobId}`)
+  await expect(backLink(page)).toHaveText("Back to Settings")
+  await page.locator("a[data-about-you]").first().click()
+  await expect(page).toHaveURL(/about-you$/)
+  await page.goBack()
+  await expect(page).toHaveURL(new RegExp(`/job/${jobId}$`))
+  await expect(backLink(page)).toHaveText("Back to Settings")
 })

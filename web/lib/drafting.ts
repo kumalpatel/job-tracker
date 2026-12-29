@@ -11,7 +11,7 @@ import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs"
 import path from "node:path"
 
 import { aiRule } from "./ai-rule"
-import { draftQuestionIds, readQuestions } from "./answers"
+import { draftQuestionIds, formRule, readForm, readQuestions } from "./answers"
 import { canDraft, type AppQuestion } from "./answers-shared"
 import { db, dbPath, inTransaction, jobExists, localDay, localTime, utcNow } from "./db"
 import { draftingJob, holder, isDrafting, latestRunId, type Spawned } from "./drafting-run"
@@ -53,7 +53,7 @@ function sourcesOf(raw: string): { sources: Source[]; tryFirst: string | null; p
 
 const NO_DRAFT: readonly string[] = ["personal", "fact", "no_site", "no_facts", "fact_check"] satisfies NoDraft[]
 
-/** Each question's draft, by its key. With an AI rule, only points: a first draft from before is never shown. */
+/** Each question's draft, by its key. With an AI rule about applying, only points: a first draft from before is never shown. */
 export function readDrafts(jobId: string, pointsOnly: boolean): Map<string, Draft> {
   const rows = db()
     .prepare("SELECT q.key, d.text, d.reason, d.sources, d.created_at FROM answer_drafts d JOIN application_questions q ON q.id = d.question_id WHERE q.job_id = ?")
@@ -93,18 +93,18 @@ const jobRow = (jobId: string) => db().prepare("SELECT title, company, descripti
 export function withDrafts(jobId: string, questions: AppQuestion[]): { questions: AppQuestion[]; drafting: Drafting | null } {
   const job = jobRow(jobId)
   if (!job) return { questions, drafting: null }
-  const rule = aiRule(job.company, job.description ?? "", safeUrl(job.url) ?? safeUrl(job.apply_url), questions.map((q) => q.text))
-  const drafts = readDrafts(jobId, !!rule)
+  const rule = aiRule(job.company, job.description ?? "", safeUrl(job.url) ?? safeUrl(job.apply_url), [...questions.map((q) => [q.text, q.help].filter(Boolean).join(" ")), formRule(jobId)])
+  const drafts = readDrafts(jobId, !!rule && !rule.interviewsOnly)
   return {
     // A draft shows only for a question that may have one, whatever is stored.
-    questions: questions.map((q) => ({ ...q, draft: canDraft(q.text) ? (drafts.get(q.key) ?? null) : null })),
+    questions: questions.map((q) => ({ ...q, draft: canDraft(q) ? (drafts.get(q.key) ?? null) : null })),
     drafting: { ...readDraftingState(jobId), rule, company: readCompany(job.company) },
   }
 }
 
 /* ---------------- The run ---------------- */
 
-const ERRORS: readonly string[] = ["limit", "signed_out", "claude", "timeout", "answer", "error"] satisfies RunError[]
+const ERRORS: readonly string[] = ["limit", "signed_out", "claude", "timeout", "answer", "error", "crashed"] satisfies RunError[]
 const STEPS: readonly string[] = ["sort", "read", "draft", "check"] satisfies DraftStep[]
 
 function stepOf(runId: number): { step: DraftStep; rewrite: number } {
@@ -129,17 +129,20 @@ export function readDraftingState(jobId: string): DraftingState {
   }
   const none = { made: 0, none: 0 }
   const spawned = holder.__jobTrackerAnswers
-  if (spawned && spawned.jobId === jobId && latestRunId() === spawned.lastRunId) {
+  // The worker drafting by itself reuses this job's row, so a live or waiting one comes before the last press.
+  const row = conn.prepare("SELECT id, state, pid, started_at, error FROM answer_runs WHERE job_id = ? ORDER BY id DESC LIMIT 1").get(Number(jobId)) as { id: number; state: string; pid: number | null; started_at: string | null; error: string | null } | undefined
+  if (row?.state === "running" && isDrafting(row.pid)) return { ...around, running: { ...stepOf(row.id), startedTime: row.started_at ? localTime(row.started_at) : "" }, last: null }
+  const inLine = row?.state === "queued" && conn.prepare("SELECT 1 FROM jobs WHERE id = ? AND status = 'saved'").get(Number(jobId)) !== undefined
+  if (spawned && spawned.jobId === jobId && latestRunId() === spawned.lastRunId && !(inLine && spawned.exited)) {
     if (!spawned.exited && isAlive(spawned.pid)) return { ...around, running: { step: "starting", rewrite: 0, startedTime: localTime(spawned.at) }, last: null }
     // It ended before Python wrote its row.
     if (spawned.exited) return { ...around, running: null, last: { ...none, error: spawned.code === 5 ? "busy" : "not_started" } }
   }
-  const row = conn.prepare("SELECT id, state, pid, started_at, error FROM answer_runs WHERE job_id = ? ORDER BY id DESC LIMIT 1").get(Number(jobId)) as { id: number; state: string; pid: number | null; started_at: string | null; error: string | null } | undefined
   if (!row) return { ...around, running: null, last: null }
-  if (row.state === "running" && isDrafting(row.pid)) return { ...around, running: { ...stepOf(row.id), startedTime: row.started_at ? localTime(row.started_at) : "" }, last: null }
+  if (row.state === "queued") return { ...around, running: null, last: null, waiting: inLine }
   const wrote = conn.prepare("SELECT count(text) AS made, count(*) - count(text) AS none FROM answer_drafts WHERE run_id = ? AND question_id NOT IN (SELECT question_id FROM answer_edits)").get(row.id) as { made: number; none: number }
   const error: RunError | null = row.state === "running" ? "crashed" : row.state === "failed" ? (ERRORS.includes(row.error ?? "") ? (row.error as RunError) : "error") : null
-  return { ...around, running: null, last: { made: wrote.made, none: wrote.none, error } }
+  return { ...around, running: null, last: { made: wrote.made, none: wrote.none, error, left: row.state === "stopped" && row.error === "left" } }
 }
 
 export type StartResult = { ok: true } | { ok: false; error: string }
@@ -162,7 +165,7 @@ async function spawnDrafting(jobId: unknown): Promise<StartResult> {
   if (readTailorState().running) return no("a resume is being tailored; try again when it's done")
   const { pause } = readPause()
   if (pause) return no(`Claude's usage limit was reached; try again after ${pause.at}`)
-  const all = withDrafts(jobId, readQuestions(jobId, readTailored(jobId).latest?.questions ?? [])).questions.filter((q) => canDraft(q.text) && !q.answer && !(q.draft?.kind === "none" && (q.draft.why === "personal" || q.draft.why === "fact")))
+  const all = withDrafts(jobId, readQuestions(jobId, readTailored(jobId).latest?.questions ?? [])).questions.filter((q) => canDraft(q) && !q.answer && !(q.draft?.kind === "none" && (q.draft.why === "personal" || q.draft.why === "fact")))
   const without = all.filter((q) => !q.draft || q.draft.kind === "none")
   const wanted = (without.length ? without : all).slice(0, DRAFT_AT_ONCE)
   if (!wanted.length) return no("there's no question here to draft")
@@ -201,6 +204,25 @@ async function spawnDrafting(jobId: unknown): Promise<StartResult> {
   } finally {
     closeSync(out)
   }
+}
+
+/* ---------------- The form ---------------- */
+
+const FORM_LIMIT_MS = 90_000
+let reading: Promise<StartResult> | null = null
+/** Reads a saved Greenhouse job's public form again (`python -m answers --form`), and waits for it. Nothing is sent. */
+export function readFormNow(jobId: unknown): Promise<StartResult> {
+  if (!isJobId(jobId) || !readForm(jobId)) return Promise.resolve(no("this isn't a saved Greenhouse job"))
+  if (reading) return Promise.resolve(no("a form is being read already"))
+  const project = projectDir()
+  reading = new Promise<StartResult>((resolve) => {
+    const child = spawn(/*turbopackIgnore: true*/ uvCommand(), ["run", "--project", project, "python", "-m", "answers", "--form", jobId, "--db", dbPath()], { cwd: project, stdio: "ignore", env: process.env, timeout: FORM_LIMIT_MS })
+    child.once("error", () => resolve(no("it didn't start")))
+    child.once("exit", (code) => resolve(code === 0 ? { ok: true } : no(code === 3 ? "the posting is no longer on Greenhouse" : "Greenhouse didn't give its questions")))
+  }).finally(() => {
+    reading = null
+  })
+  return reading
 }
 
 /* ---------------- The company's site ---------------- */

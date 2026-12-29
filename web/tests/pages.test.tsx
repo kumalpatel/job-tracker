@@ -684,7 +684,7 @@ describe("Settings", () => {
   it("remembers a beaconed tailoring count for the reload, and saves it the normal way", async () => {
     const sendBeacon = vi.fn<(url: string, body: Blob) => boolean>(() => true)
     Object.defineProperty(navigator, "sendBeacon", { value: sendBeacon, configurable: true })
-    const info = { settings: { on: true, count: 5 }, latest: null, untailored: 3, queued: 0 }
+    const info = { settings: { on: true, count: 5, draft: true }, latest: null, untailored: 3, queued: 0 }
     const page = (saveTailorBatch = vi.fn(ok)) => (
       <SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} tailorBatch={info}
         writes={{ saveFilters: vi.fn(ok), saveSource: vi.fn(ok), saveTailorBatch }} />

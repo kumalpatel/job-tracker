@@ -3,7 +3,7 @@
  * kind of question is, what a fact says, that your answers outlast tailoring again, and that nothing
  * personal reaches a log. Every fact here is made up.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { POST } from "@/app/api/answers/route"
 import { librarySuggestions, readFacts, readQuestions, saveAnswer, saveFact } from "@/lib/answers"
-import { answerFromFacts, askOf, cleanFact, FACT_KEYS, factSentence, parsePasted, questionKey, type Facts } from "@/lib/answers-shared"
+import { answerFromFacts, answerOf, askOf, choiceFor, cleanFact, FACT_KEYS, factSentence, parsePasted, questionKey, sameQuestion, type Facts } from "@/lib/answers-shared"
 import { closeDb, db } from "@/lib/db"
 
 import { buildFixtureDb, type FixtureDb } from "./fixtures/db"
@@ -19,6 +19,69 @@ import { buildFixtureDb, type FixtureDb } from "./fixtures/db"
 const TODAY = "2026-12-28"
 const facts = (o: Record<string, string>): Facts => Object.fromEntries(Object.entries(o).map(([k, value]) => [k, { value, setOn: TODAY, setAt: `${TODAY}T12:00:00+00:00` }]))
 const says = (q: string, known: Record<string, string>, required = false) => answerFromFacts(askOf(q).facts, facts(known), required, TODAY)
+
+const fixture = (name: string) => JSON.parse(readFileSync(path.resolve(process.cwd(), "../tests/fixtures", name), "utf8")) as unknown[][]
+describe("the same as Python (tests/test_ask.py, tests/test_form.py)", () => {
+  it.each(fixture("asks.json") as [string, string, string[]][])("%s", (q, kind, keys) => expect(askOf(q)).toEqual({ kind, facts: keys }))
+  it.each(fixture("same_questions.json") as [string, string, string, boolean][])("%s = %s", (a, b, hint, same) => expect(sameQuestion(a, b, hint)).toBe(same))
+})
+
+describe("a form's choices: one is suggested only when your facts plainly say which", () => {
+  const pick = (q: string, known: Record<string, string>, choices = ["Yes", "No"], help?: string) => choiceFor(q, choices, facts(known), help)
+  it.each([
+    ["Do you require visa sponsorship?", { sponsorship: "no" }, "No"],
+    ["Do you require visa sponsorship?", { sponsorship: "now" }, "Yes"],
+    ["Do you require visa sponsorship?", { sponsorship: "later" }, null],
+    ["Will you now or in the future require sponsorship?", { sponsorship: "later" }, "Yes"],
+    ["Will you now or in the future not require sponsorship?", { sponsorship: "no" }, null],
+    ["Can you work here without visa sponsorship?", { sponsorship: "no", work_authorization: "citizen" }, null],
+    ["Are you authorized to work in the US without sponsorship?", { sponsorship: "no", work_authorization: "citizen" }, "Yes"],
+    ["Are you authorized to work in the US without sponsorship?", { sponsorship: "now", work_authorization: "visa" }, "No"],
+    ["Are you authorized to work in the US without sponsorship?", { sponsorship: "later", work_authorization: "visa" }, null],
+    ["Are you authorized to work in the US?", { work_authorization: "none" }, "No"],
+    ["Are you a U.S. citizen?", { work_authorization: "resident" }, "No"],
+    ...(
+      [
+        ["Are you a U.S. citizen or otherwise authorized to work in the United States?", { work_authorization: "resident" }],
+        ["Are you a U.S. citizen or green card holder?", { work_authorization: "resident" }],
+        ["Candidates who need visa sponsorship cannot be considered. Do you meet this requirement?", { work_authorization: "citizen", sponsorship: "no" }],
+        ["We are unable to hire candidates who require visa sponsorship. Do you meet this requirement?", { sponsorship: "no" }],
+        ["Are you able to work in the U.S. with no need for visa sponsorship?", { work_authorization: "citizen", sponsorship: "no" }],
+        ["Is it correct that you require no visa sponsorship?", { sponsorship: "no" }],
+        ["Is your right to work in the United States time-limited?", { work_authorization: "citizen" }],
+        ["Are you authorized to work in the U.S. under OPT or CPT?", { work_authorization: "citizen" }],
+        ["Are you authorized to work in the U.S. indefinitely?", { work_authorization: "permit" }],
+        ["Are you willing to travel 25% to 50% of the time?", { travel: "25" }],
+        ["Are you willing to travel more than 25% of the time?", { travel: "25" }],
+        ["Are you local to San Francisco or willing to relocate?", { relocation: "no" }],
+      ] as const
+    ).map(([q, known]): [string, Record<string, string>, null] => [q, { ...known } as Record<string, string>, null]),
+    ["Are you authorized to work in the U.S.?", { work_authorization: "permit" }, "Yes"],
+    ["Are you legally authorized to work in the United States for any employer?", { work_authorization: "permit" }, null],
+    ["Are you open to relocation for this role?", { relocation: "yes" }, "Yes"],
+    ["Aren't you willing to relocate?", { relocation: "yes" }, null],
+    ["Can you travel up to 25% of the time?", { travel: "50" }, "Yes"],
+    ["Can you travel up to 25% of the time?", { travel: "10" }, "No"],
+    ["Are you willing to travel?", { travel: "10" }, null],
+  ])("%s %j → %s", (q, known, choice) => expect(pick(q, known as unknown as Record<string, string>)).toBe(choice))
+  it("nothing for choices that aren't a plain Yes and No, or with no fact", () => {
+    expect(pick("Do you require visa sponsorship?", { sponsorship: "no" }, ["Yes", "No, but later", "No"])).toBeNull()
+    expect(pick("Are you authorized to work in the United States?", { work_authorization: "permit" }, ["Yes", "No"], "Answer No if you will need sponsorship.")).toBeNull()
+    expect(pick("Do you require visa sponsorship?", { sponsorship: "no" }, ["Yes, now", "No, never"])).toBeNull()
+    expect(pick("Do you require visa sponsorship?", {})).toBeNull()
+    const q = { text: "Do you require visa sponsorship?", required: true, choices: ["H-1B", "None"] }
+    expect(answerOf(q, facts({ sponsorship: "no" }), TODAY)).toMatchObject({ text: null, says: expect.any(String) })
+  })
+  it("Anthropic's own form: what a citizen's facts fill", () => {
+    const form = JSON.parse(readFileSync(path.resolve(process.cwd(), "../tests/fixtures/greenhouse_form_anthropic.json"), "utf8")) as { questions: { label: string; fields: { values: { label: string }[] }[] }[] }
+    const filled = form.questions.flatMap((q) => {
+      const choices = q.fields[0].values.map((v) => v.label)
+      const { text } = answerOf({ text: q.label, required: true, choices: choices.length ? choices : null }, facts({ sponsorship: "no", work_authorization: "citizen" }), TODAY)
+      return text ? [[q.label.slice(0, 30), text]] : []
+    })
+    expect(filled).toEqual([["Do you require visa sponsorshi", "No"], ["Will you now or will you in th", "No"]])
+  })
+})
 
 describe("what a question is", () => {
   it.each([

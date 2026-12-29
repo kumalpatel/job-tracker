@@ -2,7 +2,7 @@
 
 /**
  * Settings: What to look for (filters + score cutoff), Untouched jobs (aging), Where jobs come
- * from, Your resume, and a row that opens About you (/settings/about-you). Each shows a live "Right now: …" count where it changes the lists.
+ * from, and Your resume, with a link to About you (/about-you) beside the title. Each shows a live "Right now: …" count where it changes the lists.
  *
  * The cutoff and aging rule change the lists live and are saved to the database. The filters
  * (most years a job can require, places, remote) are saved too and read by every run: a change
@@ -11,7 +11,7 @@
  * decide what the next check reads. "Where jobs come from" shows how each source did on the last
  * check and the daily 7:00 switch. A check is started from Refresh in the top bar.
  */
-import { CircleCheck, CircleDashed, CirclePause, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
+import { ArrowRight, CircleCheck, CircleDashed, CirclePause, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
 import Link from "next/link"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 
@@ -19,19 +19,18 @@ import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { EmailSettings } from "@/components/app/email-settings"
 import { PageHeader } from "@/components/app/page-parts"
 import { useRun } from "@/components/app/run-provider"
-import { leaveSettings, useSettingsSpot } from "@/components/app/settings-spot"
+import { openAboutYou, useReturnSpot } from "@/components/app/settings-spot"
 import { batchWhen } from "@/components/app/tailored-batch"
 import { useTailor } from "@/components/app/tailor-provider"
 import { WhereChip } from "@/components/app/where-chip"
 import { busyButton, focusRing, press, shell, TIER_STYLE, typeScale } from "@/components/app/styles"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import type { WriteResult } from "@/lib/actions"
-import { FACTS } from "@/lib/answers-shared"
 import { isFiltersInput, PLACE_KEYS, PLACE_LABEL, REMOTE_LABEL, sameFilters, withPlacesFrom, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
 import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
@@ -46,7 +45,7 @@ export type SettingsWrites = {
   saveFilters: (input: { filters: Filters }) => Promise<WriteResult>
   saveSource: (input: { source: SourceKey; on: boolean }) => Promise<WriteResult>
   resumeCompany?: (input: { id: number }) => Promise<WriteResult>
-  saveTailorBatch?: (input: { on?: boolean; count?: number }) => Promise<WriteResult>
+  saveTailorBatch?: (input: { on?: boolean; count?: number; draft?: boolean }) => Promise<WriteResult>
 }
 
 /** Filter changes are saved (and re-scored) once the controls have been still this long. */
@@ -61,7 +60,7 @@ export function SettingsPage({
   sources,
   resume,
   tailorBatch,
-  factsSet,
+  factNeeded,
   writes,
 }: {
   filters: Filters
@@ -77,8 +76,8 @@ export function SettingsPage({
   resume: Resume
   /** Resume tailoring; without it (the styleguide) the card isn't shown. */
   tailorBatch?: TailorBatchInfo
-  /** How many facts About you are set; without it (the styleguide) the row isn't shown. */
-  factsSet?: number
+  /** A job in To apply asks for a fact About you doesn't have; undefined (the styleguide) leaves the link out. */
+  factNeeded?: boolean
   writes?: SettingsWrites
 }) {
   const { cutoff, counts } = useLifecycle()
@@ -90,10 +89,12 @@ export function SettingsPage({
     const id = window.location.hash.slice(1)
     if (id) document.getElementById(id)?.scrollIntoView({ block: "start" })
   }, [])
-  useSettingsSpot()
+  useReturnSpot()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="Settings">What to look for, how long untouched jobs stay, where jobs come from, resume tailoring, email, your resume, and the facts forms ask about you.</PageHeader>
+      <PageHeader title="Settings" beside={factNeeded !== undefined && <AboutYouLink needed={factNeeded} />}>
+        What to look for, your resume, email, tailoring, where jobs come from and how long untouched jobs stay.
+      </PageHeader>
 
       {/* grid-cols-1 (minmax(0, 1fr)): a long line inside can't widen the page on phones. */}
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
@@ -117,17 +118,16 @@ export function SettingsPage({
           <Card id="resume" title="Your resume" note="The score on every job comes from this.">
             <ResumePanel resume={resume} />
           </Card>
-          {factsSet !== undefined && <AboutYouRow set={factsSet} />}
           <Card id="email" title="Email" note="Catches hiring emails in your Gmail, so you never miss an interview. Read-only: it never sends, deletes or changes mail.">
             <EmailSettings />
           </Card>
         </div>
         <div className="flex flex-col gap-6 md:gap-8">
-          <Untouched />
+          {tailorBatch && <Tailoring info={tailorBatch} save={writes?.saveTailorBatch} />}
           <Card id="sources" title="Where jobs come from" note="Each check reads these job boards.">
             <SourcesList initial={sources} save={writes?.saveSource} resume={writes?.resumeCompany} />
           </Card>
-          {tailorBatch && <Tailoring info={tailorBatch} save={writes?.saveTailorBatch} />}
+          <Untouched />
         </div>
       </div>
     </main>
@@ -190,22 +190,15 @@ function Card({ id, title, note, children }: { id: string; title: string; note: 
   )
 }
 
-/** The facts application forms ask for have their own page. */
-function AboutYouRow({ set }: { set: number }) {
+/** About you is its own page. The dot: a job in To apply asks for a fact it doesn't have yet. */
+function AboutYouLink({ needed }: { needed: boolean }) {
   return (
-    <section id="about-you" aria-labelledby="about-you-h" className="flex scroll-mt-20 items-center justify-between gap-4 rounded-3xl border bg-card p-5 md:p-6">
-      <div className="min-w-0">
-        <h2 id="about-you-h" className="text-2xl font-black tracking-tight">
-          About you
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          <span className="font-semibold text-foreground tabular-nums">{set}</span> of {FACTS.length} set
-        </p>
-      </div>
-      <Link href={ROUTES.aboutYou} onClick={leaveSettings} aria-label={`${set ? "Edit" : "Set up"} About you`} className={cn(buttonVariants({ variant: "outline" }), "shrink-0", press)}>
-        {set ? "Edit" : "Set up"}
-      </Link>
-    </section>
+    <Link href={ROUTES.aboutYou} onClick={openAboutYou} data-about-you className={cn("inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-sm text-sm font-semibold text-brand underline-offset-4 hover:underline", focusRing)}>
+      {needed && <span className="size-2 rounded-full bg-warning" title="A saved job needs a fact that isn't set" aria-hidden />}
+      About you
+      {needed && <span className="sr-only">, a saved job needs a fact that isn&apos;t set</span>}
+      <ArrowRight className="size-4" aria-hidden />
+    </Link>
   )
 }
 
@@ -759,7 +752,10 @@ function Tailoring({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
   const { state, startBatch, batchStarting, batchStartError } = useTailor()
   const switchId = useId()
   const reasonId = useId()
+  const draftId = useId()
   const [on, setOn] = useState(info.settings.on)
+  const [draft, setDraft] = useState(info.settings.draft)
+  const [draftBusy, setDraftBusy] = useState(false)
   const [count, setCount] = useState(info.settings.count)
   const [switchBusy, setSwitchBusy] = useState(false)
   const savedCount = useRef(info.settings.count)
@@ -847,6 +843,30 @@ function Tailoring({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
       .finally(() => setSwitchBusy(false))
   }
 
+  const toggleDraft = (next: boolean) => {
+    setDraft(next)
+    if (!save) return
+    setDraftBusy(true)
+    const failed = (why: string) => {
+      setDraft(!next)
+      notify({ kind: "failed", headline: `Couldn't turn drafting ${next ? "on" : "off"}`, where: why, detail: `It's still ${next ? "off" : "on"}` })
+    }
+    save({ draft: next })
+      .then(
+        (r) => {
+          if (!r.ok) return failed(r.error)
+          notify({
+            kind: "refreshed",
+            headline: next ? "Drafting answers on" : "Drafting answers off",
+            where: next ? "written questions are drafted after each new resume" : "answers are drafted only when you ask",
+            detail: next ? "Jobs tailored from now on" : "Draft answers on a job's page still works",
+          })
+        },
+        () => failed("the app didn't answer"),
+      )
+      .finally(() => setDraftBusy(false))
+  }
+
   // What a catch-up picks from (tailor/batch.py catch_up): To apply jobs with no resume that can be tailored.
   const waiting = info.untailored
   // A catch-up tailors every queued job plus up to "How many" more (tailor/batch.py catch_up).
@@ -892,6 +912,17 @@ function Tailoring({ info, save }: { info: TailorBatchInfo; save?: SettingsWrite
             )}
           </div>
           <Switch checked={on} readOnly={switchBusy} onCheckedChange={toggle} aria-labelledby={switchId} className="data-checked:bg-brand" />
+        </div>
+        <div className="flex items-center gap-4 rounded-xl border px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <p id={draftId} className="text-sm font-semibold">
+              Draft answers after tailoring
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {draft ? "On: once a job you save has its first resume, its written questions are drafted for you to read. Your answers and drafts are never replaced." : "Off: answers are drafted only when you press Draft answers on a job's page."}
+            </p>
+          </div>
+          <Switch checked={draft} readOnly={draftBusy} onCheckedChange={toggleDraft} aria-labelledby={draftId} className="data-checked:bg-brand" />
         </div>
         <DaysField
           label="Morning catch-up"

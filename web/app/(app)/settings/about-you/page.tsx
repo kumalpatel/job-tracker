@@ -1,20 +1,8 @@
-import type { Metadata } from "next"
-import { Suspense } from "react"
+import { redirect } from "next/navigation"
 
-import { AboutYouPage } from "@/components/pages/about-you"
-import { getAboutYou } from "@/lib/data"
+import { ROUTES } from "@/lib/routes"
 
-export const metadata: Metadata = { title: "About you" }
-
+/** Where About you used to be: old links still open it. */
 export default function Page() {
-  // Read per request from the database, so inside Suspense.
-  return (
-    <Suspense>
-      <WithData />
-    </Suspense>
-  )
-}
-
-async function WithData() {
-  return <AboutYouPage {...await getAboutYou()} />
+  redirect(ROUTES.aboutYou)
 }

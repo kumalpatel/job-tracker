@@ -9,7 +9,7 @@ export const ROUTES = {
   toApply: "/to-apply",
   applications: "/applications",
   settings: "/settings",
-  aboutYou: "/settings/about-you",
+  aboutYou: "/about-you",
   styleguide: "/styleguide",
 } as const
 

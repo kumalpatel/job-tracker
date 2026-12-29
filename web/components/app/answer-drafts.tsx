@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { AiRule } from "@/lib/ai-rule"
+import type { FormRead } from "@/lib/answers-shared"
 import type { StartResult } from "@/lib/drafting"
 import { ERROR_WORDS, hostOf, siteLine, stepWords, type Company, type Draft, type Drafting, type DraftingState, type NoDraft, type Source } from "@/lib/drafting-shared"
 import { formatDate } from "@/lib/format"
@@ -41,8 +42,11 @@ async function post(body: Record<string, unknown>): Promise<StartResult> {
   }
 }
 
+const IDLE: Drafting = { running: null, last: null, other: null, tailoring: null, pause: null, rule: null, company: null }
+
 /** Follows this job's drafting while it goes (or while something else is in its way), says how it ended, and reloads in place. */
-function useDrafting(job: Job, initial: Drafting) {
+export function useDrafting(job: Job, given: Drafting | null) {
+  const initial = given ?? IDLE
   const L = useLifecycle()
   const { refresh } = useRefreshInPlace()
   const [state, setState] = useState<DraftingState>(initial)
@@ -57,7 +61,8 @@ function useDrafting(job: Job, initial: Drafting) {
   }
   const asking = starting === "asking"
   const going = starting !== null || !!state.running
-  const waiting = !going && (state.other !== null || state.tailoring !== null)
+  const waiting = !going && (state.other !== null || state.tailoring !== null || (!!state.waiting && state.pause === null))
+  const inLine = !!state.waiting
   const paused = !going && !waiting && state.pause !== null
   useEffect(() => {
     if (asking || (!going && !waiting && !paused)) return
@@ -83,7 +88,10 @@ function useDrafting(job: Job, initial: Drafting) {
       }
       lost = 0
       setState(next)
+      // Its turn came and went between two looks, or there was nothing left to draft.
+      if (!going && inLine && !next.waiting && !next.running) return refresh()
       if (!going || next.running) return
+      if (next.waiting) return setStarting(null)
       setStarting(null)
       const { last } = next
       const where = `${job.title} at ${job.company}`
@@ -97,7 +105,7 @@ function useDrafting(job: Job, initial: Drafting) {
       stop = true
       window.clearInterval(timer)
     }
-  }, [asking, going, waiting, paused, job.id, job.title, job.company, L, refresh])
+  }, [asking, going, waiting, paused, inLine, job.id, job.title, job.company, L, refresh])
 
   const start = useCallback(async () => {
     setStarting("asking")
@@ -121,56 +129,65 @@ function useDrafting(job: Job, initial: Drafting) {
   return { state, going, error, start }
 }
 
-/** The button, its progress, and why it can't start. `toDraft`: questions without a draft; `drafted`: with one. */
-export function DraftBar({ job, drafting, toDraft, drafted }: { job: Job; drafting: Drafting; toDraft: number; drafted: number }) {
-  const { state, going, error, start } = useDrafting(job, drafting)
-  const { running, last, other, tailoring, pause } = state
-  const { rule } = drafting
-  const bar = useRef<HTMLDivElement>(null)
-  const shown = toDraft > 0 || drafted > 0 || going
+export type Drafts = ReturnType<typeof useDrafting> & { rule: Drafting["rule"]; /** Questions without a draft, and with one. */ toDraft: number; drafted: number }
+/** Notes instead of a first draft: the employer's rule covers applying, or doesn't say. */
+export const pointsOnly = (rule: AiRule | null | undefined) => !!rule && !rule.interviewsOnly
+
+export function DraftButton({ d, className }: { d: Drafts; className?: string }) {
+  const { state, going, start, toDraft } = d
+  const points = pointsOnly(d.rule)
+  const wrap = useRef<HTMLDivElement>(null)
   // Focus on the button goes to the card's title when the button goes.
   useLayoutEffect(() => {
-    const el = bar.current
-    if (!shown || !el) return
+    const el = wrap.current
     return () => {
-      if (el.contains(document.activeElement)) requestAnimationFrame(() => document.getElementById("questions-title")?.focus({ preventScroll: true }))
+      if (el?.contains(document.activeElement)) requestAnimationFrame(() => document.getElementById("questions-title")?.focus({ preventScroll: true }))
     }
-  }, [shown])
-  const blocked = going || !!other || tailoring !== null || !!pause
-  const failed = !going && last?.error ? last.error : null
-  if (!shown) return null
-  const label = going ? "Working…" : rule ? (toDraft ? "Get facts and points" : "Get them again") : toDraft ? "Draft answers" : "Draft again"
+  }, [])
+  const blocked = going || !!state.other || state.tailoring !== null || !!state.pause
+  const labels = points ? ["Get points", "Get points again"] : ["Draft answers", "Draft again"]
   return (
-    <div ref={bar} className="flex flex-col gap-2">
-      {rule && <RuleNote company={job.company} rule={rule} />}
-      <div>
-        <Button variant="outline" size="lg" onClick={() => !blocked && void start()} aria-disabled={blocked || undefined} className={cn("w-full sm:w-auto", press, busyButton)}>
-          {/* Always as wide as the widest label, so it keeps its width when it changes. */}
-          <span className="grid place-items-center">
-            {[...(rule ? ["Get facts and points", "Get them again"] : ["Draft answers", "Draft again"]), "Working…"].map((l) => (
-              <span key={l} className="invisible col-start-1 row-start-1 inline-flex items-center gap-2" aria-hidden>
-                <PenLine />
-                {l}
-              </span>
-            ))}
-            <span className="col-start-1 row-start-1 inline-flex items-center gap-2">
-              <PenLine aria-hidden />
-              {label}
+    <div ref={wrap} className={cn("flex", className)}>
+      <Button variant="outline" size="lg" onClick={() => !blocked && void start()} aria-disabled={blocked || undefined} className={cn("flex-1", press, busyButton)}>
+        {/* Always as wide as the label it changes to, so it keeps its width. */}
+        <span className="grid place-items-center">
+          {[labels[toDraft ? 0 : 1], "Working…"].map((l) => (
+            <span key={l} className="invisible col-start-1 row-start-1 inline-flex items-center gap-2" aria-hidden>
+              <PenLine />
+              {l}
             </span>
+          ))}
+          <span className="col-start-1 row-start-1 inline-flex items-center gap-2">
+            <PenLine aria-hidden />
+            {going ? "Working…" : labels[toDraft ? 0 : 1]}
           </span>
-        </Button>
-      </div>
+        </span>
+      </Button>
+    </div>
+  )
+}
+
+/** What the button does, its progress, how the last run ended, and what's in its way. */
+export function DraftStatus({ job, d }: { job: Job; d: Drafts }) {
+  const { state, going, error, toDraft } = d
+  const { running, last, other, tailoring, pause } = state
+  const points = pointsOnly(d.rule)
+  const failed = !going && !state.waiting && last?.error ? last.error : null
+  const kept = last?.made ? "What it finished is below." : "Nothing below was changed."
+  return (
+    <div className="flex flex-col gap-2">
       <p className="text-sm text-muted-foreground">
         {toDraft
-          ? `${rule ? "Notes" : "Drafts"} for ${toDraft} ${toDraft === 1 ? "question" : "questions"}, from your library and the company's website, fact-checked. Usually under a minute.`
-          : `${rule ? "Gets" : "Writes"} them all again. Answers you've saved stay as they are.`}
+          ? `${points ? "Points" : "Drafts"} for ${toDraft} ${toDraft === 1 ? "question" : "questions"}, from your library and the company's website, fact-checked. Usually under a minute.`
+          : `${points ? "Gets" : "Writes"} them all again. Answers you've saved stay as they are.`}
       </p>
-      <div aria-live="polite" className="flex flex-col gap-1 empty:hidden">
+      <div aria-live="polite" className={cn("flex flex-col gap-1 empty:hidden", state.waiting && !going && "min-h-17 sm:min-h-12")}>
+        {/* In line, it's already as tall as when it starts, so the questions don't move by themselves. */}
         {going && (
           <>
             <p className="flex items-center gap-2 font-bold">
               <LoaderCircle className="size-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden />
-              {stepWords(running?.step ?? "starting", running?.rewrite ?? 0, !!rule)}
+              {stepWords(running?.step ?? "starting", running?.rewrite ?? 0, points)}
             </p>
             <p className="text-sm text-muted-foreground">{running?.startedTime ? `Started at ${running.startedTime}. ` : ""}You can leave this page; it keeps going.</p>
           </>
@@ -184,7 +201,13 @@ export function DraftBar({ job, drafting, toDraft, drafted }: { job: Job; drafti
           </p>
         )}
         {!going && tailoring !== null && <p className="text-sm wrap-anywhere text-muted-foreground">One at a time: tailoring a resume{tailoring ? ` for ${tailoring}` : ""}. You can draft once it&apos;s done.</p>}
-        {!going && pause && <p className="text-sm text-muted-foreground">Claude&apos;s usage limit was reached. You can draft again after {pause.at}.</p>}
+        {!going && state.waiting && (
+          <p className="text-sm text-muted-foreground">
+            {pause ? `In line to be drafted by itself. Claude's usage limit was reached, so it goes on after ${pause.at}.` : other || tailoring !== null ? "This job is in line to be drafted by itself after that." : "In line to be drafted by itself. You can also start it now."}
+          </p>
+        )}
+        {!going && pause && !state.waiting && <p className="text-sm text-muted-foreground">Claude&apos;s usage limit was reached. You can draft again after {pause.at}.</p>}
+        {!going && !state.waiting && last?.left && toDraft > 0 && job.status !== "saved" && <p className="text-sm text-muted-foreground">Drafting stopped when you moved this job out of To apply. {kept}</p>}
         {error && <Warning>{error}</Warning>}
       </div>
       {failed && !error && !(failed === "limit" && !pause) && (
@@ -194,10 +217,41 @@ export function DraftBar({ job, drafting, toDraft, drafted }: { job: Job; drafti
             Drafting didn&apos;t finish
           </p>
           <p className="mt-1">
-            {ERROR_WORDS[failed]} {last!.made ? "What it finished is below." : "Nothing below was changed."}
+            {ERROR_WORDS[failed]} {kept}
           </p>
         </div>
       )}
+    </div>
+  )
+}
+
+/** A saved Greenhouse job's form: when it was read, and reading it again. */
+export function FormLine({ job, form }: { job: Job; form: FormRead }) {
+  const L = useLifecycle()
+  const { refresh } = useRefreshInPlace()
+  const [busy, setBusy] = useState(false)
+  const read = async () => {
+    if (busy) return
+    setBusy(true)
+    const r = await post({ do: "form", jobId: job.id })
+    setBusy(false)
+    if (r.ok) L.notify({ kind: "refreshed", headline: "Form read", where: "its questions are up to date", detail: `${job.title} at ${job.company}`, link: null })
+    else L.notify({ kind: "failed", headline: "Couldn't read the form", where: r.error, detail: "Nothing was changed", link: null })
+    refresh()
+  }
+  const trouble = form.state === "gone" ? "The posting is no longer on Greenhouse." : form.state === "failed" ? "The Greenhouse form couldn't be read." : null
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+      {trouble && (
+        <p className="flex items-center gap-2 font-semibold text-warning">
+          <AlertTriangle className="size-4 shrink-0" aria-hidden />
+          {trouble}
+        </p>
+      )}
+      <p>{form.state === "read" ? `Greenhouse form read ${formatDate(form.on!)}.` : form.state === "unread" ? "Its Greenhouse form hasn't been read yet." : form.on ? `The questions are from ${formatDate(form.on)}.` : "Paste its questions instead."}</p>
+      <button type="button" onClick={() => void read()} aria-disabled={busy || undefined} className={cn(linkClass, busyButton, "inline-flex min-h-9 items-center")}>
+        {busy ? "Reading…" : form.state === "unread" ? "Read it now" : "Check again"}
+      </button>
     </div>
   )
 }
@@ -221,16 +275,16 @@ function Out({ href, quiet = false, children }: { href: string; quiet?: boolean;
   )
 }
 
-function RuleNote({ company, rule }: { company: string; rule: AiRule }) {
+export function RuleNote({ company, rule }: { company: string; rule: AiRule }) {
   return (
-    <div className="mb-2 rounded-2xl border p-4">
+    <div className="mt-4 rounded-2xl border p-4">
       <h3 className="flex items-center gap-2 font-bold">
         <ScrollText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         {company} has a rule about using AI
       </h3>
       <blockquote className="mt-1 text-sm wrap-anywhere">“{rule.quote}”</blockquote>
       <p className="mt-1 text-sm text-muted-foreground">
-        So you get facts and points here, not a first draft. {rule.url && <Out href={rule.url}>{rule.link}</Out>}
+        {rule.interviewsOnly ? "It covers interviews, not your application, so drafts are fine here." : "So you get facts and points here, not a first draft."} {rule.url && <Out href={rule.url}>{rule.link}</Out>}
       </p>
     </div>
   )
@@ -441,7 +495,7 @@ function Sources({ draft }: { draft: Extract<Draft, { sources: Source[] }> }) {
   return (
     <div>
       <p className="text-xs text-muted-foreground wrap-anywhere">
-        {draft.kind === "points" ? "Notes" : "Draft"} from {formatDate(draft.on)}, fact-checked. From: {names.join(" · ")}
+        {draft.kind === "points" ? "Points" : "Draft"} from {formatDate(draft.on)}, fact-checked. From: {names.join(" · ")}
       </p>
       <Button variant="ghost" size="sm" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls={id} className={cn("mt-1 -ml-2.5 text-muted-foreground", press)}>
         {open ? "Hide sources" : `Show ${draft.sources.length} ${draft.sources.length === 1 ? "source" : "sources"}`}

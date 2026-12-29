@@ -199,15 +199,17 @@ describe("the Settings", () => {
   const stored = () => JSON.parse((raw.prepare("SELECT value FROM app_settings WHERE key = 'tailor_batch'").get() as { value: string }).value)
 
   it("default on and 5; reads like Python does", () => {
-    expect(batch.readBatchSettings()).toEqual({ on: true, count: 5 })
-    expect(batch.parseBatchSettings({ on: "yes", count: 99 })).toEqual({ on: true, count: 15 })
-    expect(batch.parseBatchSettings({ on: false, count: 2.5 })).toEqual({ on: false, count: 5 })
+    expect(batch.readBatchSettings()).toEqual({ on: true, count: 5, draft: true })
+    expect(batch.parseBatchSettings({ on: "yes", count: 99 })).toEqual({ on: true, count: 15, draft: true })
+    expect(batch.parseBatchSettings({ on: false, count: 2.5, draft: false })).toEqual({ on: false, count: 5, draft: false })
   })
 
   it("saves the switch and the count separately, each keeping the other; the count stays 0 to 15", () => {
     expect(store.storeTailorBatch({ count: 9 })).toEqual({ ok: true })
     expect(store.storeTailorBatch({ on: false })).toEqual({ ok: true })
-    expect(stored()).toEqual({ on: false, count: 9 })
+    expect(store.storeTailorBatch({ draft: false })).toEqual({ ok: true })
+    expect(stored()).toEqual({ on: false, count: 9, draft: false })
+    expect(store.storeTailorBatch({ draft: "no" })).toMatchObject({ ok: false })
     store.storeTailorBatch({ count: 40 })
     expect(stored().count).toBe(15)
     store.storeTailorBatch({ count: -3 })
@@ -218,7 +220,7 @@ describe("the Settings", () => {
 
   it("the page-unload beacon path (storeLists) takes it too", () => {
     expect(store.storeLists({ tailor: { count: 7 } })).toEqual({ ok: true })
-    expect(stored()).toEqual({ on: true, count: 7 })
+    expect(stored()).toEqual({ on: true, count: 7, draft: true })
   })
 })
 
@@ -263,6 +265,15 @@ describe("the usage-limit pause", () => {
     expect(batch.takeRestart()).toBe(true)
     batch.putBackRestart()
     expect(batch.readPause(new Date(Date.now() + 2000)).over).toBe(true)
+  })
+
+  it("over with only drafts waiting: restarts for them, unless drafting is off", () => {
+    setPause(inMinutes(-1))
+    raw.exec("INSERT INTO answer_runs (job_id, state, queued_at, error) SELECT id, 'queued', 't', 'limit' FROM jobs LIMIT 1")
+    expect(tailor.readTailorState()).toMatchObject({ restart: true })
+    raw.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('tailor_batch', ?, 't')").run(JSON.stringify({ draft: false }))
+    expect(tailor.readTailorState().restart).toBeUndefined()
+    raw.exec("DELETE FROM app_settings WHERE key = 'tailor_batch'; DELETE FROM answer_runs")
   })
 
   it("over with nothing waiting: nothing to restart", () => {

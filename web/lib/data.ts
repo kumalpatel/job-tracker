@@ -18,8 +18,8 @@ import { cacheLife, cacheTag } from "next/cache"
 import { headers } from "next/headers"
 import { connection } from "next/server"
 
-import { librarySuggestions, readFacts, readQuestions } from "./answers"
-import type { Application, FactKey, Facts } from "./answers-shared"
+import { librarySuggestions, readFacts, readForm, readQuestions, savedJobIds } from "./answers"
+import { needsFact, type Application, type FactKey, type Facts } from "./answers-shared"
 import { withDrafts } from "./drafting"
 import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { parseFilters, parseSources } from "./filters"
@@ -100,13 +100,13 @@ export async function getOutreach(id: string): Promise<Outreach | null> {
 export async function getApplication(id: string): Promise<Application> {
   await connection()
   if (!isJobId(id) || !hostIsThisComputer(await headers())) return { questions: [], facts: {}, drafting: null }
-  return { ...withDrafts(id, readQuestions(id, readTailored(id).latest?.questions ?? [])), facts: readFacts() }
+  return { ...withDrafts(id, readQuestions(id, readTailored(id).latest?.questions ?? [])), facts: readFacts(), form: readForm(id) }
 }
 
-/** How many facts About you are set, for its row in Settings: the facts themselves stay on their page. */
-export async function getFactsSet(): Promise<number> {
+/** Whether a job in To apply asks for a fact About you doesn't have (or whose day has passed), for the dot in Settings. */
+export async function getFactNeeded(): Promise<boolean> {
   await connection()
-  return hostIsThisComputer(await headers()) ? Object.keys(readFacts()).length : 0
+  return hostIsThisComputer(await headers()) && savedJobIds().some((id) => needsFact(readQuestions(id, readTailored(id).latest?.questions ?? []), readFacts(), localDay(new Date())))
 }
 
 /** The About you page: what you've set, and what your resume library already says. */

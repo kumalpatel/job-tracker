@@ -1,37 +1,39 @@
 "use client"
 
 /**
- * About you is opened from a row in Settings, and its "Back to Settings" link brings that row back to where
- * it was on screen (kept in this tab, so a reload in between doesn't lose it).
+ * About you's way back: a link to it (in Settings, or beside an answer on a job page) remembers the page and
+ * where on the screen you were, and its back link puts you there again. Kept in this tab, so a reload in
+ * between doesn't lose it.
  */
 import { useLayoutEffect } from "react"
 
 import { markGoingBack } from "./nav-history"
 
-const KEY = "job-tracker:settings-spot"
-const ROW = "about-you"
+const KEY = "job-tracker:about-you-spot"
 /** A click counts for this long, so one you didn't follow through can't move a later page. */
 const CLICK_MS = 5000
 const recent = (at: number) => at > 0 && Date.now() - at < CLICK_MS
 
-/** "Back to Settings" was just used: only then does Settings go to the row. */
+/** The back link was just used: only then does the page go to the spot. */
 let returning = 0
 /** About you was just opened by a link: only then does it start at the top. */
 let opening = 0
 
-const newTab = (e: React.MouseEvent) => e.metaKey || e.ctrlKey || e.shiftKey || e.altKey
+/** `hold`: the row the link was in (its data-hold), and how far down the screen it was. */
+type Spot = { url: string; hold: string | null; top: number; y: number }
 
-function forgetSpot() {
-  try {
-    window.sessionStorage.removeItem(KEY)
-  } catch {}
-}
+const newTab = (e: React.MouseEvent) => e.metaKey || e.ctrlKey || e.shiftKey || e.altKey
+const here = () => window.location.pathname + window.location.search
 
 /** A link to About you was clicked. */
 export function openAboutYou(e: React.MouseEvent) {
   if (newTab(e)) return
   opening = Date.now()
-  forgetSpot()
+  const row = (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-hold]")
+  const spot: Spot = { url: here(), hold: row?.dataset.hold ?? null, top: row?.getBoundingClientRect().top ?? 0, y: window.scrollY }
+  try {
+    window.sessionStorage.setItem(KEY, JSON.stringify(spot))
+  } catch {}
 }
 
 /**
@@ -42,43 +44,39 @@ export function useOpenAtTop() {
   useLayoutEffect(() => {
     const go = recent(opening)
     opening = 0
-    if (!go) return
-    window.scrollTo({ top: 0, behavior: "instant" })
+    if (go) window.scrollTo({ top: 0, behavior: "instant" })
   }, [])
 }
 
-/** Edit was clicked: remembers how far down the screen the row is. */
-export function leaveSettings(e: React.MouseEvent) {
-  if (newTab(e)) return
-  openAboutYou(e)
-  const row = document.getElementById(ROW)
-  try {
-    if (row) window.sessionStorage.setItem(KEY, String(Math.round(row.getBoundingClientRect().top)))
-  } catch {}
-}
-
-export function backToSettings(e: React.MouseEvent) {
+/** About you's back link was clicked. */
+export function goBack(e: React.MouseEvent) {
   if (newTab(e)) return
   returning = Date.now()
   markGoingBack()
 }
 
-/** In Settings, before it's painted: back to the spot (or, opened some other way, with the row mid-screen), with focus on the row's button. */
-export function useSettingsSpot() {
+function takeSpot(): Spot | null {
+  try {
+    const s = JSON.parse(window.sessionStorage.getItem(KEY) ?? "null") as Spot | null
+    window.sessionStorage.removeItem(KEY)
+    return s && s.url === here() && Number.isFinite(s.top) && Number.isFinite(s.y) ? s : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * On a page with a link to About you, before it's painted: back to the spot (the row you left from at the same
+ * height, since what you set there can change what's above it), with focus on the link, or its row's heading.
+ */
+export function useReturnSpot() {
   useLayoutEffect(() => {
     const go = recent(returning)
     returning = 0
     if (!go) return
-    const row = document.getElementById(ROW)
-    if (!row) return
-    let was: string | null = null
-    try {
-      was = window.sessionStorage.getItem(KEY)
-    } catch {}
-    forgetSpot()
-    const at = row.getBoundingClientRect()
-    const want = was !== null && /^-?\d+$/.test(was) ? Math.min(Number(was), window.innerHeight - at.height) : (window.innerHeight - at.height) / 2
-    window.scrollTo({ top: window.scrollY + at.top - want, behavior: "instant" })
-    row.querySelector("a")?.focus({ preventScroll: true })
+    const spot = takeSpot()
+    const row = spot?.hold ? document.querySelector<HTMLElement>(`[data-hold="${CSS.escape(spot.hold)}"]`) : null
+    window.scrollTo({ top: row ? window.scrollY + row.getBoundingClientRect().top - spot!.top : (spot?.y ?? 0), behavior: "instant" })
+    if (spot) ((row ?? document).querySelector<HTMLElement>("a[data-about-you]") ?? row?.querySelector<HTMLElement>("h3"))?.focus({ preventScroll: true })
   }, [])
 }

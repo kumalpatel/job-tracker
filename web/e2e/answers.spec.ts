@@ -92,7 +92,7 @@ test("a missing fact answered on the job page is saved for every job, and the pa
   })
   await expect(q.getByText(/From About you, set/)).toBeVisible()
   await q.getByRole("link", { name: "About you" }).click()
-  await page.waitForURL("**/settings/about-you")
+  await page.waitForURL((u) => u.pathname === "/about-you")
   await expect(fact(page, "camera").getByRole("button", { name: "Yes" })).toHaveAttribute("aria-pressed", "true")
 })
 
@@ -109,7 +109,7 @@ test("saving an answer keeps the page where it was", async ({ page }) => {
 for (const width of [1280, 390]) {
   test(`About you at ${width}px: nothing set by itself, one click takes the library's answer, and it can be cleared`, async ({ page }) => {
     await page.setViewportSize({ width, height: 450 })
-    await page.goto("/settings/about-you", { waitUntil: "networkidle" })
+    await page.goto("/about-you", { waitUntil: "networkidle" })
     const r = fact(page, "relocation")
     const next = fact(page, "travel")
     await expect(r.getByText(/^Set /)).toHaveCount(0)
@@ -158,49 +158,61 @@ for (const width of [1280, 390]) {
     }
   })
 
-  test(`Settings has one row for About you at ${width}px, and Back to Settings returns to the same spot`, async ({ page }) => {
+  test(`Settings links to About you beside its title at ${width}px, and Back returns to where you came from`, async ({ page }) => {
     await page.setViewportSize({ width, height: 600 })
     await page.goto("/settings", { waitUntil: "networkidle" })
-    const settings = page.locator("section#about-you")
-    await expect(settings.getByText(/of 11 set/)).toBeVisible()
-    const count = async () => Number(/(\d+) of 11 set/.exec(await settings.innerText())![1])
-    const had = await count()
-    const edit = settings.getByRole("link", { name: had ? "Edit About you" : "Set up About you" })
-    await settings.evaluate((el) => window.scrollBy({ top: el.getBoundingClientRect().top - 150, behavior: "instant" }))
-    const y = await page.evaluate(() => window.scrollY)
-    expect(y).toBeGreaterThan(200)
-    await edit.press("Enter")
-    await page.waitForURL("**/settings/about-you")
+    const main = page.getByRole("main")
+    const link = main.getByRole("link", { name: /^About you/ })
+    await expect(link).toHaveCount(1)
+    const [title, at] = [(await main.getByRole("heading", { level: 1 }).boundingBox())!, (await link.boundingBox())!]
+    expect(at.x).toBeGreaterThan(title.x + title.width - 1)
+    expect(Math.abs(at.y + at.height / 2 - (title.y + title.height / 2))).toBeLessThan(title.height / 2)
+    await expect(link).toHaveAccessibleName(/a saved job needs a fact/)
+    await link.press("Enter")
+    await page.waitForURL((u) => u.pathname === "/about-you")
+    await expect(page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "About you" })).toHaveCount(0)
+    await page.getByRole("link", { name: "Back to Settings" }).click()
+    await page.waitForURL((u) => u.pathname === "/settings")
+    await expect(link).toBeFocused()
+    await noSideScroll(page)
+
+    // From a job's question: back to that question, even after a reload and a change.
+    await page.goto(jobUrl(), { waitUntil: "networkidle" })
+    const q = row(page, "less than 10%")
+    await q.getByRole("combobox").press("Enter")
+    await page.keyboard.type("Any")
+    await page.keyboard.press("Enter")
+    const from = q.getByRole("link", { name: "About you" })
+    await expect(from).toBeVisible()
+    await from.evaluate((el) => window.scrollBy({ top: el.getBoundingClientRect().top - 300, behavior: "instant" }))
+    const y = async () => (await from.boundingBox())!.y
+    const before = await y()
+    await from.press("Enter")
+    await page.waitForURL((u) => u.pathname === "/about-you")
     await expect(page.getByRole("heading", { level: 1, name: "About you" })).toBeVisible()
     expect(await page.evaluate(() => window.scrollY)).toBe(0)
-    await expect(page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "About you" })).toHaveCount(0)
-
-    // A reload in between, and a fact set there, change nothing about where Back goes.
     await page.reload({ waitUntil: "networkidle" })
     await fact(page, "airport").getByRole("button", { name: "Yes" }).click()
     await expect(toast(page, "Near an airport: Yes")).toBeVisible()
-    await page.getByRole("link", { name: "Back to Settings" }).click()
-    await page.waitForURL((u) => u.pathname === "/settings")
-    await expect.poll(count).toBe(had + 1)
-    expect(Math.abs((await page.evaluate(() => window.scrollY)) - y)).toBeLessThanOrEqual(2)
-    await expect(settings.getByRole("link", { name: "Edit About you" })).toBeFocused()
-    await noSideScroll(page)
+    await page.getByRole("link", { name: /^Back to/ }).click()
+    await page.waitForURL("**/job/**")
+    await expect(from).toBeFocused()
+    expect(Math.abs((await y()) - before)).toBeLessThanOrEqual(2)
 
-    // Edit opens the page at its top, even one opened before in this tab.
-    await settings.getByRole("link", { name: "Edit About you" }).click()
-    await page.waitForURL("**/settings/about-you")
-    await expect(page.getByRole("heading", { level: 1, name: "About you" })).toBeInViewport()
-    expect(await page.evaluate(() => window.scrollY)).toBe(0)
-
-    // Leaving it by the nav instead isn't a return: Settings doesn't go to the row or focus its button.
-    await fact(page, "airport").getByRole("button", { name: "Clear Near an airport" }).click()
-    await expect(toast(page, "Cleared")).toBeVisible()
-    await page.getByRole("link", { name: "Settings", exact: true }).click()
-    await page.waitForURL((u) => u.pathname === "/settings")
-    await expect.poll(count).toBe(had)
-    await expect(settings.getByRole("link")).not.toBeFocused()
+    // Put back for the next width.
+    await page.goto("/about-you", { waitUntil: "networkidle" })
+    for (const [key, label] of [["airport", "Near an airport"], ["travel", "Travel for work"]]) {
+      await fact(page, key).getByRole("button", { name: `Clear ${label}` }).click()
+      await expect(fact(page, key).getByText(/^Set /)).toHaveCount(0)
+    }
   })
 }
+
+test("the old address of About you still works", async ({ page }) => {
+  await page.goto("/settings/about-you")
+  await page.waitForURL((u) => u.pathname === "/about-you")
+  await expect(page.getByRole("heading", { level: 1, name: "About you" })).toBeVisible()
+})
 
 test("two tabs: an older edit never replaces a newer answer without showing it, even after a reload", async ({ page, context }) => {
   const q = "Do you have a disability?"

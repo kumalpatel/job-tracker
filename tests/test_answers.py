@@ -286,7 +286,7 @@ def test_a_name_that_looks_like_an_address_does_not_let_a_link_through():
 def test_an_ai_rule_in_another_question_counts():
     from answers import ai_rule
 
-    assert ai_rule.has_rule("Acme", "", ["Why us?", "Please do not use AI to answer these questions."])
+    assert ai_rule.points_only("Acme", "", ["Why us?", "Please do not use AI to answer these questions."])
 
 
 def test_a_title_cannot_leave_its_tags():

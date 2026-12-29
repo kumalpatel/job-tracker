@@ -452,9 +452,23 @@ def hooked(monkeypatch):
 
     def main(*flags, code=0):
         state["code"] = code
-        return run_feed.main([*flags], tailor_fn=lambda db_path: started.append(db_path) or 0)
+        return run_feed.main([*flags], tailor_fn=lambda db_path: started.append(db_path) or 0, answers_fn=lambda db_path: 0)
 
     return SimpleNamespace(main=main, started=started)
+
+
+def test_answers_come_last_and_never_change_how_the_run_went(monkeypatch, dbfile, conn):
+    monkeypatch.setattr(run_feed, "_locked", lambda args, log, kind, body: 0)
+    order: list[str] = []
+
+    def main(answers):
+        return run_feed.main(["--db", str(dbfile), "--daily"], tailor_fn=lambda p: order.append("tailor") or 0, email_fn=lambda p: 0, answers_fn=answers)
+
+    def late(p):
+        raise subprocess.TimeoutExpired("answers", 1)
+
+    assert main(lambda p: order.append("answers") or 1) == 0 and order == ["tailor", "answers"]
+    assert main(late) == 0
 
 
 def test_only_the_daily_run_tailors(hooked, dbfile, conn):

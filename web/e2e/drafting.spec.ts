@@ -49,7 +49,7 @@ test.afterAll(() =>
 test.beforeEach(() =>
   sql((c) => {
     for (const id of [job(), ruleJob()]) c.prepare("DELETE FROM application_questions WHERE job_id = ?").run(id)
-    c.exec("DELETE FROM answer_runs; DELETE FROM company_facts; DELETE FROM company_sites; DELETE FROM app_settings WHERE key = 'tailor_pause'")
+    c.exec("DELETE FROM answer_runs; DELETE FROM company_facts; DELETE FROM company_sites; DELETE FROM app_settings WHERE key IN ('tailor_pause', 'greenhouse_forms')")
   }),
 )
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
@@ -141,7 +141,7 @@ test("an employer with an AI rule: the rule and its link, and points with nothin
   await expect(c.getByText(/has a rule about using AI/)).toBeVisible()
   await expect(c.getByText(/refrain from using AI tools/)).toBeVisible()
   await expect(c.getByRole("link", { name: /The posting/ })).toHaveAttribute("href", /^https?:/)
-  await expect(c.getByRole("button", { name: "Get them again" })).toBeVisible()
+  await expect(c.getByRole("button", { name: "Get points again" })).toBeVisible()
   const q = row(page, "Why us?")
   await expect(q.getByText("Another fact")).toBeVisible()
   await expect(q.getByRole("button", { name: "Copy" })).toHaveCount(0)
@@ -191,4 +191,114 @@ test("two tabs: the second follows the run the first one started", async ({ page
   await expect(toast(other, "Ready to read")).toBeVisible({ timeout: 15_000 })
   await expect(row(other, "How do you learn?").getByText(/I haven't used it yet/)).toBeVisible()
   expect(sql((d) => d.prepare("SELECT count(*) AS n FROM answer_runs").get())).toMatchObject({ n: 1 })
+})
+
+for (const width of [1280, 390]) {
+  test(`Draft answers sits beside Paste questions, and Draft again below the questions, at ${width}px`, async ({ page }) => {
+    ask(job(), "How do you learn?", "What do you build?")
+    await page.setViewportSize({ width, height: 700 })
+    await page.goto(`/job/${job()}`, { waitUntil: "networkidle" })
+    const c = card(page)
+    const box = async (name: string) => (await c.getByRole("button", { name }).boundingBox())!
+    const [paste, draft] = [await box("Paste questions"), await box("Draft answers")]
+    expect(Math.abs(paste.y - draft.y)).toBeLessThanOrEqual(1)
+    expect(draft.x).toBeGreaterThan(paste.x + paste.width)
+    await noSideScroll(page)
+    const button = c.getByRole("button", { name: "Draft answers" })
+    await scrollTo(page, row(page, "What do you build?").getByRole("button", { name: "Write an answer" }))
+    // Everything gets a draft, so the button goes below: what you're looking at stays put.
+    await expectHeld(page, { control: row(page, "How do you learn?").getByRole("heading"), anchor: "screen", act: () => button.evaluate((b: HTMLElement) => b.click()), done: () => expect(toast(page, "Ready to read")).toBeVisible({ timeout: 15_000 }) })
+    const again = await box("Draft again")
+    const last = (await row(page, "What do you build?").boundingBox())!
+    expect(again.y).toBeGreaterThanOrEqual(last.y + last.height)
+    await noSideScroll(page)
+  })
+
+  test(`a Greenhouse form at ${width}px: read it, pick a choice, and what you don't get is a guess`, async ({ page }) => {
+    const was = sql((c) => c.prepare("SELECT url FROM jobs WHERE id = ?").get(job())) as { url: string | null }
+    sql((c) => {
+      c.prepare("UPDATE jobs SET url = 'https://job-boards.greenhouse.io/acme/jobs/12' WHERE id = ?").run(job())
+      bump(c)
+    })
+    try {
+      ask(job(), "How do you learn?")
+      await page.setViewportSize({ width, height: 700 })
+      await page.goto(`/job/${job()}`, { waitUntil: "networkidle" })
+      const c = card(page)
+      await c.getByRole("button", { name: "Read it now" }).click()
+      await expect(toast(page, "Form read")).toBeVisible()
+      await expect(c.getByText(/Greenhouse form read/)).toBeVisible()
+      const q = row(page, "Which office suits you?")
+      await expect(q.getByText("From the form")).toBeVisible()
+      await expect(q.getByText("Pick the closest one.")).toBeVisible()
+      await expect(q.locator("[aria-pressed=true]")).toHaveCount(0)
+      const boston = q.getByRole("button", { name: "Boston" })
+      await scrollTo(page, boston)
+      await expectHeld(page, { control: boston, anchor: "screen", act: () => boston.press("Enter"), done: () => expect(q.getByText(/Your answer, saved/)).toBeVisible() })
+      await expect(boston).toHaveAttribute("aria-pressed", "true")
+      await expect(boston).toBeFocused()
+      await q.getByRole("button", { name: "Clear" }).click()
+      await expect(q.locator("[aria-pressed=true]")).toHaveCount(0)
+      const veteran = row(page, "Veteran Status")
+      await expect(veteran.getByText("Yours to answer")).toBeVisible()
+      await veteran.getByRole("combobox").press("Enter")
+      await page.getByRole("option", { name: "Choice 3" }).press("Enter")
+      await expect(veteran.getByText(/Your answer, saved/)).toBeVisible()
+      await expect(veteran.getByRole("combobox")).toContainText("Choice 3")
+      await expect(c.getByText(/Drafts for 1 question,/)).toBeVisible()
+      await noSideScroll(page)
+    } finally {
+      sql((c) => {
+        c.prepare("UPDATE jobs SET url = ? WHERE id = ?").run(was.url, job())
+        bump(c)
+      })
+    }
+  })
+}
+
+test("in line after tailoring: skipping takes it out, and Undo puts it back and drafts it", async ({ page }) => {
+  ask(job(), "How do you learn?")
+  sql((c) => {
+    c.prepare("INSERT INTO status_history (job_id, status, changed_at) VALUES (?, 'saved', '2026-12-28T12:00:00+00:00')").run(job()) // what Undo goes back to
+    c.prepare("INSERT INTO answer_runs (job_id, state, queued_at) VALUES (?, 'queued', '2026-12-28T12:00:00+00:00')").run(job())
+  })
+  await page.goto(`/job/${job()}`, { waitUntil: "networkidle" })
+  await expect(card(page).getByText(/In line to be drafted by itself/)).toBeVisible()
+  const state = () => sql((c) => c.prepare("SELECT state, error FROM answer_runs ORDER BY id DESC LIMIT 1").get())
+  await page.getByRole("button", { name: "Not interested" }).first().click()
+  await expect.poll(state).toEqual({ state: "stopped", error: "left" })
+  await page.locator("[role=status]").getByRole("button", { name: /Undo/ }).first().click()
+  await expect(row(page, "How do you learn?").getByText(/Drafted in run/)).toBeVisible({ timeout: 15_000 })
+  expect(state()).toMatchObject({ state: "done" })
+})
+
+test("a rule only about interviews: it shows, and drafts are allowed", async ({ page }) => {
+  const was = sql((c) => c.prepare("SELECT description FROM jobs WHERE id = ?").get(ruleJob())) as { description: string }
+  sql((c) => {
+    c.prepare("UPDATE jobs SET description = 'The use of AI tools during interviews is not permitted.' WHERE id = ?").run(ruleJob())
+    bump(c)
+  })
+  ask(ruleJob(), "Why us?")
+  await page.goto(`/job/${ruleJob()}`, { waitUntil: "networkidle" })
+  const c = card(page)
+  await expect(c.getByText(/It covers interviews, not your application/)).toBeVisible()
+  await expect(c.getByRole("link", { name: /The posting/ })).toBeVisible()
+  await expect(c.getByRole("button", { name: "Draft answers" })).toBeVisible()
+  sql((d) => {
+    d.prepare("UPDATE jobs SET description = ? WHERE id = ?").run(was.description, ruleJob())
+    bump(d)
+  })
+})
+
+test("Draft answers after tailoring is a switch in Settings, on until you turn it off", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 360 }) // its card is high on the page: far enough down for a jump to show
+  await page.goto("/settings", { waitUntil: "networkidle" })
+  const control = page.getByRole("switch", { name: "Draft answers after tailoring" })
+  await expect(control).toHaveAttribute("aria-checked", "true")
+  await scrollTo(page, control)
+  await expectHeld(page, { control, anchor: "screen", act: () => control.press("Space"), done: () => expect(toast(page, "Drafting answers off")).toBeVisible() })
+  await page.reload({ waitUntil: "networkidle" })
+  await expect(control).toHaveAttribute("aria-checked", "false")
+  await control.press("Space")
+  await expect(toast(page, "Drafting answers on")).toBeVisible()
 })

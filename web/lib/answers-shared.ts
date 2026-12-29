@@ -180,7 +180,8 @@ const MINE = new RegExp(
     String.raw`\bbeen (?:fired|terminated|dismissed|let go|sued)\b|\basked to (?:resign|leave)\b|\blawsuits?\b|\b(?:smoke|smoker|nicotine|tobacco|tattoos?|piercings?)\b|\brelated to (?:any(?:one|body)?|some(?:one|body)|a current)\b|\badjustments?\b.{0,30}\b(?:interview|hiring|application|recruitment)\b`,
     String.raw`\b(?:veterans?|armed forces|military|selective service|(?:date|year|place) of birth|birth ?(?:date|year|day)|born|how old|your age|sex|(?:at least|over|are you) (?:18|21)|(?:18|21) (?:years|or older|or over))\b`,
     String.raw`\b(?:convict\w*|felon\w*|misdemeanou?rs?|criminal|crimes?|plea(?:d|ded)?|pled|guilty|arrested|background (?:checks?|investigations?|screening)|in your background|drugs?|marijuana|cannabis|polygraph|credit (?:checks?|history|report)|debar\w*|security clearances?|denied|revoked|renounced?|dual citizen\w*|citizens? of (?:any|another|a country)|(?:countries|other) (?:of )?citizenships?)\b`,
-    String.raw`\b(?:agree|acknowledge|attest|consent|permission|certify|signature|sign an?|e-?sign|bound by|terms (?:of|and)|privacy (?:policy|notice)|non-?compete|non-?disclosure|non-?solicit\w*|nda|arbitration|export controls?|itar|u\.?s\.? persons?|restrictive covenants?|conflicts? of interest|government officials?|true and (?:complete|accurate|correct))\b`,
+    String.raw`\b(?:agree(?:ments? to)?|acknowledge|attest|consent|permission|certify|signature|sign an?|e-?sign|bound by|terms (?:of|and)|privacy (?:policy|notice)|non-?compete|non-?disclosure|non-?solicit\w*|nda|arbitrat\w*|export controls?|itar|u\.?s\.? persons?|restrictive covenants?|conflicts? of interest|government officials?|true and (?:complete|accurate|correct))\b`,
+    String.raw`\b(?:home|street|mailing|postal|residential|permanent|the) address\b|\bwhat is your (?:current )?address\b`,
     String.raw`\bnot (?:be )?us(?:e|ing) (?:any )?(?:ai|chatgpt|generative)\b`,
     String.raw`\brecord(?:ed|ing)?\b.{0,40}\binterviews?\b|\binterviews?\b.{0,40}\brecord(?:ed|ing)?\b`,
     String.raw`\b(?:ai|a\.i\.|artificial intelligence|chatgpt|claude|copilot|generative|llms?)\b.{0,120}\b(?:polic\w+|guidelines?|rules?|assist\w*|interview\w*|(?:this|your|our|the|these) (?:application|hiring|recruiting|form|answers?|responses?|resume|cover letter)|(?:write|writing|complet\w+|answer\w*) (?:this|these|it))\b`,
@@ -238,6 +239,7 @@ const TOPICS: Record<FactKey, { asks: RegExp[]; not?: RegExp }> = {
       /^(?:what is )?your start date\b|^(?:date available|availability date)\b/i,
       /\b(?:when|how soon) (?:can|could|would|will|are) you (?:be )?(?:able to |available to )?(?:start|begin|join)\b/i,
       /\b(?:are you )?(?:available|able|ready) to (?:start|begin)(?: work)?(?: (?:immediately|right away|in|on|by|within)\b|$)/i,
+      /\bearliest (?:date |day )?(?:that )?you (?:can|could|would|will|are able to|want to|(?:would|'d) (?:like|want) to)(?: be able to)? (?:start|begin|join)\b/i,
       /\bcan you (?:start|begin) (?:immediately|right away|in|on|by|within)\b/i,
       /\bnotice period\b/i,
       /\band (?:your )?(?:(?:earliest|available|desired|expected) )?start date$/i,
@@ -267,12 +269,15 @@ const OPEN_ENDED = /^(?:why|how would|how do you|how did|describe|explain|tell (
 
 export type Ask = { kind: AskKind; facts: FactKey[] }
 
-export function askOf(question: string): Ask {
+/** The background check in a public trust question is the thing the fact is about. */
+const isMine = (text: string) => MINE.test(PUBLIC_TRUST.test(text) ? text.replace(/\bbackground (?:checks?|investigations?|screening)\b/gi, "") : text)
+
+/** `hint`: what a form says under the question. It can only make the question yours. answers/ask.py is the same check. */
+export function askOf(question: string, hint?: string | null): Ask {
   const text = questionText(question)
     .slice(0, QUESTION_MAX)
     .replace(/[\s?.!:*]+$/, "")
-  // The background check in a public trust question is the thing the fact is about.
-  if (MINE.test(PUBLIC_TRUST.test(text) ? text.replace(/\bbackground (?:checks?|investigations?|screening)\b/gi, "") : text)) return { kind: "mine", facts: [] }
+  if (isMine(text) || (hint && isMine(hint))) return { kind: "mine", facts: [] }
   if (questionKind(text) === "resume") return { kind: "resume", facts: [] }
   if (OPEN_ENDED.test(text) || NOT_NOW.test(text)) return { kind: "other", facts: [] }
   const elsewhere = namesElsewhere(text)
@@ -289,17 +294,89 @@ export function answerFromFacts(facts: FactKey[], known: Facts, required: boolea
   return { text: wanted.length && !missing.length ? said.map((s) => s.says).join(" ") : null, missing, used: wanted, salaryHeld }
 }
 
+/** What a question is, with what a form says about it. */
+export const askFor = (q: Pick<AppQuestion, "text" | "help" | "mine">): Ask => (q.mine ? { kind: "mine", facts: [] } : askOf(q.text, q.help))
+
+/**
+ * The answer About you gives a question. With set choices it's one of them, and only when your facts plainly
+ * say which: `says` is then why, or, with no `text`, what you said, to choose by.
+ */
+export function answerOf(q: Pick<AppQuestion, "text" | "help" | "mine" | "required" | "choices">, known: Facts, today: string): ReturnType<typeof answerFromFacts> & { says: string | null } {
+  const { facts } = askFor(q)
+  const filled = answerFromFacts(facts, known, q.required, today)
+  if (!q.choices?.length) return { ...filled, says: null }
+  return { ...filled, text: filled.text && choiceFor(q.text, q.choices, known, q.help), says: filled.text }
+}
+
+const IN_US = "(?:the )?(?:u\\.?s\\.?a?\\.?|united states(?: of america)?)"
+const whole = (pattern: string) => new RegExp(`^${pattern}$`, "i")
+const JOB = "(?: for (?:this|the) (?:role|position|job|opportunity))?"
+const SPONSORSHIP = whole(
+  String.raw`(?:do|will|would) you (?:(?:now|currently|presently)(?:,? or (?:will you )?in the future,?)? )?(?:require|need) (?:an? |any )?(?:(?:employment|work|immigration|employer|company|h-?1b) )*(?:visa )?sponsorship` +
+    String.raw`(?: for (?:an? )?(?:employment|work) visa(?: status)?)?(?: to (?:legally )?work (?:in ${IN_US}|for us|here|in the country in which the (?:job|role) (?:you['’]re|you are) applying for is located))?${JOB}(?: now(?:,? or in the future)?)?`,
+)
+const AUTHORIZED = whole(String.raw`are you (?:currently |legally )*(?:authorized|eligible|permitted|allowed) to (?:legally |lawfully )?work in ${IN_US}${JOB}`)
+const ANY_EMPLOYER = whole(String.raw`are you (?:currently |legally )*(?:authorized|eligible) to (?:legally |lawfully )?work in ${IN_US} for any employer`)
+const NO_SPONSOR = whole(String.raw`are you (?:currently |legally )*(?:authorized|eligible|able) to (?:legally |lawfully )?work in ${IN_US} without (?:(?:visa|employer|company|employment) )*sponsorship(?: now or in the future)?`)
+const CITIZEN = whole(String.raw`are you an? (?:${IN_US} citizen|citizen of ${IN_US})`)
+const RELOCATE = whole(String.raw`(?:are you|would you be) (?:willing|able|open|prepared) to (?:relocate|relocating|relocation)${JOB}`)
+const TRAVEL = whole(String.raw`(?:(?:are you|would you be) (?:willing|able|willing and able) to|can you) travel(?: up to (\d{1,3}) ?%(?: of the time)?)?(?: for work)?${JOB}`)
+const CAMERA = whole(String.raw`are you willing to be on camera(?: (?:during|in|for) (?:virtual |video )?interviews)?`)
+const TRUST_PROCESS = whole(String.raw`are you willing to (?:go through|undergo|complete) (?:a |the )?public trust (?:background )?(?:check|investigation|process)`)
+
+/**
+ * The one choice your facts plainly support, or null. These can be legal answers, so only whole questions known to
+ * mean one thing count, with exactly Yes and No to pick from and nothing more said under them. Anything else is yours.
+ */
+export function choiceFor(question: string, choices: string[], known: Facts, help?: string | null): string | null {
+  const [yes, no] = ["yes", "no"].map((w) => choices.find((c) => c.trim().toLowerCase() === w))
+  if (choices.length !== 2 || !yes || !no || help) return null
+  const q = question.trim().replace(/\s+/g, " ").replace(/ ?[?*. ]+$/, "")
+  const is = (k: FactKey) => known[k]?.value
+  const pick = (answer: boolean | null) => (answer === null ? null : answer ? yes : no)
+  const yesNo = (k: FactKey) => pick(is(k) === "yes" ? true : is(k) === "no" ? false : null)
+  const [work, sponsor] = [is("work_authorization"), is("sponsorship")]
+  const forAnyone = work === "citizen" || work === "resident"
+  if (SPONSORSHIP.test(q)) return pick(sponsor === "no" ? false : sponsor === "now" || (sponsor === "later" && /\bfuture\b/i.test(q)) ? true : null)
+  if (AUTHORIZED.test(q)) return pick(work === "none" ? false : work ? true : null)
+  if (ANY_EMPLOYER.test(q)) return pick(work === "none" ? false : forAnyone ? true : null)
+  if (NO_SPONSOR.test(q)) return pick(forAnyone && sponsor === "no" ? true : work === "none" || sponsor === "now" ? false : null)
+  if (CITIZEN.test(q)) return pick(work ? work === "citizen" : null)
+  if (RELOCATE.test(q)) return yesNo("relocation")
+  if (CAMERA.test(q)) return yesNo("camera")
+  if (TRUST_PROCESS.test(q)) return yesNo("public_trust")
+  const travel = TRAVEL.exec(q)
+  const most = Number(is("travel") ?? NaN)
+  if (travel && !Number.isNaN(most)) return pick(travel[1] ? most >= Number(travel[1]) : most === 100 ? true : most === 0 ? false : null)
+  return null
+}
+
+/** Whether a question with no answer of yours waits for a fact you haven't given. */
+export const needsFact = (questions: AppQuestion[], facts: Facts, today: string): boolean => questions.some((q) => !q.answer && answerOf(q, facts, today).missing.length > 0)
+
 /* ---------------- A job's questions ---------------- */
 
 export const QUESTION_MAX = 1000
 export const ANSWER_MAX = 5000
 export const PASTE_MAX = 50
 
+export const QUESTION_SOURCES = ["posting", "pasted", "form"] as const
+export type QuestionSource = (typeof QUESTION_SOURCES)[number]
 export type AppQuestion = {
   /** The wording without case or end punctuation: the same question asked twice is one. */
   key: string
   text: string
-  source: "posting" | "pasted"
+  source: QuestionSource
+  /** What the form says under it. */
+  help?: string | null
+  /** The form's set choices. */
+  choices?: string[] | null
+  /** It takes more than one of them. */
+  many?: boolean
+  /** The form asks it to know who you are: yours, whatever its wording. */
+  mine?: boolean
+  /** The form doesn't ask it any more; your answer is kept. */
+  gone?: boolean
   /** You pasted it, or the posting's newest resume no longer lists it: it can be taken off. */
   removable: boolean
   required: boolean
@@ -308,10 +385,21 @@ export type AppQuestion = {
   /** What drafting wrote for it, or why it didn't. Shown only while there's no answer of yours. */
   draft?: Draft | null
 }
-export type Application = { questions: AppQuestion[]; facts: Facts; drafting: Drafting | null }
+/** A saved Greenhouse job's public form, and how reading it last went. */
+export type FormRead = { state: "unread" | "read" | "gone" | "failed"; /** The day it was last read. */ on: string | null }
+export type Application = { questions: AppQuestion[]; facts: Facts; drafting: Drafting | null; form?: FormRead | null }
 
-/** Whether a question may be sent to Claude for a draft: never a legal or personal one, or one About you answers. */
-export const canDraft = (text: string) => askOf(text).kind === "other"
+/** Whether a question may be sent to Claude for a draft: never a legal or personal one, one About you answers, or one with set choices. */
+export const canDraft = (q: Pick<AppQuestion, "text" | "help" | "mine" | "choices">) => !q.choices?.length && askFor(q).kind === "other"
+
+const SMALL = new Set("a an the and or of to in on at for with is are do does you your we our us this that it please optional required role position job currently legally".split(" "))
+const wordsOf = (text: string) => new Set((text.toLowerCase().match(/[a-z0-9]+[+#]*/g) ?? []).filter((w) => !SMALL.has(w)))
+/** The same question but for small words: "React" and "Angular" are two (answers/questions.py `same`; both read tests/fixtures/same_questions.json). `hint`: what the form says under `b`. */
+export function sameQuestion(a: string, b: string, hint = ""): boolean {
+  if (hint && [hint, hint.split(/(?<=[?.!])\s/)[0]].some((h) => questionKey(h) === questionKey(a))) return true
+  const [x, y] = [wordsOf(a), wordsOf(b)]
+  return x.size >= 2 && x.size === y.size && [...x].every((w) => y.has(w))
+}
 
 export const questionKey = (text: string) =>
   questionText(text)

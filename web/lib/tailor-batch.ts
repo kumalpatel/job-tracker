@@ -71,10 +71,11 @@ function settingJsonOn(conn: DatabaseSync): unknown {
 /** `tailor_batch`, read the way Python reads it (tailor/batch.py load_settings): on and 5 by default. */
 export function parseBatchSettings(v: unknown): TailorBatchSettings {
   if (!v || typeof v !== "object" || Array.isArray(v)) return BATCH_DEFAULT
-  const { on, count } = v as { on?: unknown; count?: unknown }
+  const { on, count, draft } = v as { on?: unknown; count?: unknown; draft?: unknown }
   return {
     on: typeof on === "boolean" ? on : BATCH_DEFAULT.on,
     count: typeof count === "number" && Number.isInteger(count) ? clampBatchCount(count) : BATCH_DEFAULT.count,
+    draft: typeof draft === "boolean" ? draft : BATCH_DEFAULT.draft,
   }
 }
 

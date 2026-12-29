@@ -1,6 +1,6 @@
 import { connection } from "next/server"
 
-import { readDraftingState, saveSite, startDrafting } from "@/lib/drafting"
+import { readDraftingState, readFormNow, saveSite, startDrafting } from "@/lib/drafting"
 import { isJobId } from "@/lib/lifecycle"
 import { fromThisApp, jsonBody, onThisComputer } from "@/lib/same-origin"
 
@@ -13,12 +13,12 @@ export async function GET(req: Request) {
   return Response.json(readDraftingState(job), { headers: { "Cache-Control": "no-store" } })
 }
 
-/** Starts drafting, or saves the company's site. A route, like app/api/answers: `next dev` logs server actions' arguments. */
+/** Starts drafting, reads the job's public form, or saves the company's site. A route, like app/api/answers: `next dev` logs server actions' arguments. */
 export async function POST(req: Request) {
   if (!fromThisApp(req)) return Response.json({ ok: false, error: "not from this app" }, { status: 403 })
   const body = (await jsonBody(req)) as Record<string, unknown> | null
   try {
-    const result = body?.do === "start" ? await startDrafting(body.jobId) : body?.do === "site" ? saveSite(body.jobId, body.url) : { ok: false as const, error: "that wasn't valid" }
+    const result = body?.do === "start" ? await startDrafting(body.jobId) : body?.do === "site" ? saveSite(body.jobId, body.url) : body?.do === "form" ? await readFormNow(body.jobId) : { ok: false as const, error: "that wasn't valid" }
     return Response.json(result, { status: result.ok ? 200 : 400 })
   } catch (e) {
     const busy = e instanceof Error && /locked|busy/i.test(e.message)

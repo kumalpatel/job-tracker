@@ -173,6 +173,18 @@ async function answers(jobId, ids) {
   conn.close()
 }
 
+/** `-m answers --form <job>`: three of a form's questions, and when it was read (answers/form.py). */
+function form(jobId) {
+  const conn = new DatabaseSync(dbFile)
+  const put = (key, text, options) =>
+    conn.prepare("INSERT INTO application_questions (job_id, key, text, source, required, options, created_at) VALUES (?, ?, ?, 'form', 1, ?, ?) ON CONFLICT(job_id, key) DO UPDATE SET options = excluded.options").run(Number(jobId), key, text, JSON.stringify(options), now())
+  put("do you require visa sponsorship", "Do you require visa sponsorship?", { choices: ["Yes", "No"] })
+  put("which office suits you", "Which office suits you?", { choices: ["New York", "Boston", "Remote"], help: "Pick the closest one." })
+  put("veteran status", "Veteran Status", { mine: true, choices: Array.from({ length: 9 }, (_, i) => `Choice ${i + 1}`) })
+  conn.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('greenhouse_forms', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify({ [jobId]: { state: "read", at: now(), read_at: now() } }), now())
+  conn.close()
+}
+
 const runFeed = args.some((a) => a.endsWith("run_feed.py"))
 if (has("inbox") && has("--check")) await emailCheck()
 else if (has("inbox") && has("--schedule")) schedule("local.job-tracker.email", after("--schedule") === "on")
@@ -185,4 +197,16 @@ else if (has("tailor") && has("--job")) await tailor(after("--job"))
 // The queue worker a save starts: nothing to do here (the browser tests don't follow the queue).
 else if (has("tailor") && has("--queue")) process.exit(0)
 else if (has("outreach") && has("--job")) await outreach(after("--job"))
+// Drafting in line after tailoring, the way answers/auto.py takes it: here, only what a test put in line.
+else if (has("answers") && has("--waiting")) {
+  const conn = new DatabaseSync(dbFile)
+  const next = conn.prepare("SELECT id, job_id FROM answer_runs WHERE state = 'queued' ORDER BY id LIMIT 1").get()
+  if (next) {
+    const ids = conn.prepare("SELECT q.id FROM application_questions q WHERE q.job_id = ? AND q.id NOT IN (SELECT question_id FROM answer_drafts) AND q.id NOT IN (SELECT question_id FROM answer_edits) AND q.source = 'pasted'").all(next.job_id)
+    conn.prepare("DELETE FROM answer_runs WHERE id = ?").run(next.id)
+    await answers(next.job_id, ids.map((r) => r.id))
+  }
+  conn.close()
+}
+else if (has("answers") && has("--form")) form(after("--form"))
 else if (has("answers") && has("--job")) await answers(after("--job"), after("--questions").split(",").map(Number))

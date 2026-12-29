@@ -15,6 +15,7 @@ import { headers } from "next/headers"
 
 import { JOBS_TAG } from "./data"
 import { bumpWriteCounter, inTransaction, jobExists, localDay, utcNow } from "./db"
+import { kickDrafts, leaveLine, rejoinLine } from "./drafting-queue"
 import { isSourceKey, parseSources, SOURCE_KEYS } from "./filters"
 import { storeFilters, storeLists, storeTailorBatch } from "./settings-store"
 import { awaitsAnswer, isJobId, isStatus } from "./lifecycle"
@@ -78,7 +79,7 @@ export async function saveStatus(input: { jobId: string; from: Status; to: Statu
   const { jobId, from, to, actionId } = input ?? {}
   const reason = typeof input?.reason === "string" ? input.reason.trim().slice(0, 200) : ""
   if (!isJobId(jobId) || !isStatus(from) || !isStatus(to) || !isActionId(actionId) || from === to) return { ok: false, error: "the change wasn't valid" }
-  let queued = false
+  let queued: "resume" | "drafts" | null = null
   const result = write(() =>
     refusing(() =>
       inTransaction((conn) => {
@@ -96,21 +97,26 @@ export async function saveStatus(input: { jobId: string; from: Status; to: Statu
       }),
     ),
   )
-  if (result.ok && queued) startQueue()
+  if (result.ok && queued) startQueue(queued)
   return result
 }
 
-/** In To apply: queued (if the switch is on and it can be tailored). Anywhere else: out of the queue. */
-function queueFor(conn: DatabaseSync, jobId: number, status: Status): boolean {
-  if (status === "saved") return enqueue(conn, jobId)
+/** In To apply: queued for a resume (if the switch is on and it can be tailored), or for the drafts that stopped when it left. Anywhere else: out of both lines. */
+function queueFor(conn: DatabaseSync, jobId: number, status: Status): "resume" | "drafts" | null {
+  if (status === "saved") {
+    const drafts = rejoinLine(conn, jobId)
+    return enqueue(conn, jobId) ? "resume" : drafts ? "drafts" : null
+  }
   dequeue(conn, jobId)
-  return false
+  leaveLine(conn, jobId)
+  return null
 }
 
 /** Starts the queue worker after the write has committed, so it sees the job. Never fails the write. */
-function startQueue() {
+function startQueue(what: "resume" | "drafts") {
   try {
-    kickTailorQueue()
+    if (what === "resume") kickTailorQueue()
+    else kickDrafts()
   } catch (e) {
     console.error("[actions] the tailor queue didn't start:", e)
   }
@@ -141,7 +147,7 @@ export async function undoActions(input: {
     (opened !== undefined && (!isDay(opened?.date) || (opened.answer !== null && opened.answer !== "notYet")))
   )
     return { ok: false, error: "the undo wasn't valid" }
-  let queued = false
+  let queued: "resume" | "drafts" | null = null
   const result = write(() =>
     refusing(() =>
       inTransaction((conn) => {
@@ -168,7 +174,7 @@ export async function undoActions(input: {
       }),
     ),
   )
-  if (result.ok && queued) startQueue()
+  if (result.ok && queued) startQueue(queued)
   return result
 }
 
@@ -227,8 +233,8 @@ export async function saveNotYet(input: { jobId: string }): Promise<WriteResult>
   )
 }
 
-/** Tailoring the To apply list: the switch, or how many a morning catch-up adds (Settings). */
-export async function saveTailorBatch(input: { on?: boolean; count?: number }): Promise<WriteResult> {
+/** Tailoring the To apply list: the switch, how many a morning catch-up adds, or drafting answers after (Settings). */
+export async function saveTailorBatch(input: { on?: boolean; count?: number; draft?: boolean }): Promise<WriteResult> {
   return write(() => storeTailorBatch(input))
 }
 
