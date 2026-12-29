@@ -1,15 +1,22 @@
 import { NextResponse, type NextRequest } from "next/server"
 
 import { jobExists } from "@/lib/db"
+import { mayPass } from "@/lib/same-origin"
 
 /**
- * Unknown job links get a real 404 status. With Cache Components the page starts streaming (as
- * 200) before it can call notFound(), so the check runs here, before rendering. Next ignores a
- * status on a rewrite, so an unknown job is rewritten to a path with no route: that renders
- * app/not-found.tsx with a 404, and the address bar keeps the link you opened.
+ * Runs before every page, data route and action, with no matcher, so none can be left out of it. Only the
+ * developer tools `next dev` adds (/__nextjs…, no job data) answer before it, with Next's own checks.
+ *
+ * 1. Refuses anything that isn't the dashboard open on this computer (lib/same-origin.ts mayPass).
+ * 2. Unknown job links get a real 404 status. With Cache Components the page starts streaming (as
+ *    200) before it can call notFound(), so the check runs here, before rendering. Next ignores a
+ *    status on a rewrite, so an unknown job is rewritten to a path with no route: that renders
+ *    app/not-found.tsx with a 404, and the address bar keeps the link you opened.
  */
 export function proxy(request: NextRequest) {
-  const raw = request.nextUrl.pathname.slice("/job/".length)
+  if (!mayPass(request)) return new NextResponse("Not from this app. Open the dashboard at its own address on this computer.", { status: 403, headers: { "cache-control": "no-store" } })
+  const raw = /^\/job\/([^/]+)$/.exec(request.nextUrl.pathname)?.[1]
+  if (raw === undefined) return NextResponse.next()
   let id = raw
   try {
     id = decodeURIComponent(raw)
@@ -29,6 +36,3 @@ export function proxy(request: NextRequest) {
 
 /** No page lives here, so Next answers with app/not-found.tsx and a 404. */
 const NO_ROUTE = "/_job-not-found"
-
-// Prefetches skip the check (a link to every job on a page would each run a query); the real visit gets it.
-export const config = { matcher: [{ source: "/job/:id", missing: [{ type: "header", key: "next-router-prefetch" }] }] }

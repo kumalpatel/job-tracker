@@ -1,6 +1,12 @@
 import "server-only"
 
 /**
+ * Who may use the dashboard: only the dashboard itself, open on this computer. It's checked in three shared
+ * places: proxy.ts for every request (`mayPass`), lib/data.ts for every read (`here`) and lib/actions.ts for
+ * every write (`write`). The routes in app/api check for themselves too.
+ */
+
+/**
  * Is this request from the dashboard itself? For the beacon routes Settings uses as the page
  * unloads (app/api/settings/*), when a server action's request would be cancelled.
  *
@@ -49,11 +55,25 @@ export function onThisComputer(headers: Headers): boolean {
   return hostIsThisComputer(headers)
 }
 
-/** The Host alone: for a page that shows personal facts, which a link from anywhere may open. */
+/**
+ * The Host alone: for reading a page, which a link from anywhere may open. It has to be this computer's own
+ * name (any port), so a site whose name is pointed at 127.0.0.1 (DNS rebinding) is refused.
+ */
 export function hostIsThisComputer(headers: Headers): boolean {
-  try {
-    return LOOPBACK.has(new URL(`http://${headers.get("host") ?? ""}`).hostname)
-  } catch {
-    return false
-  }
+  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i.test(headers.get("host") ?? "")
+}
+
+/**
+ * The gate in front of every request (proxy.ts). Let through:
+ * - reading, from the dashboard itself, a typed address, a bookmark or the terminal;
+ * - opening a page in a tab from a link anywhere (an email, another site). Not framed, not fetched, and not a
+ *   data route: another site can send you here, but never see what comes back;
+ * - changing something, only from the dashboard's own pages (a request with no Origin is refused).
+ */
+export function mayPass(req: Request): boolean {
+  if (!hostIsThisComputer(req.headers)) return false
+  if (req.method !== "GET" && req.method !== "HEAD") return fromThisApp(req)
+  if (onThisComputer(req.headers)) return true
+  const opened = req.headers.get("sec-fetch-mode") === "navigate" && req.headers.get("sec-fetch-dest") === "document"
+  return opened && !new URL(req.url).pathname.startsWith("/api/")
 }

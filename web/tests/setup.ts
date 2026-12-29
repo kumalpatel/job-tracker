@@ -1,7 +1,10 @@
 import "@testing-library/jest-dom/vitest"
 
 import { cleanup } from "@testing-library/react"
-import { afterEach } from "vitest"
+import { afterEach, vi } from "vitest"
+
+// Reads and writes check who is asking: in tests, the dashboard itself.
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "127.0.0.1:3000" }) }))
 
 // Vitest runs without globals, so Testing Library can't clean up between tests by itself.
 afterEach(cleanup)
