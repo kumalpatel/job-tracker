@@ -13,10 +13,10 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from research.facts import Fact, fence, one_line
+from research.facts import Fact
 from tailor.claude import Runner, ask
 from tailor.library import Library, prompt_view
-from tailor.prompts import _TRUTH
+from tailor.prompts import _TRUTH, fence, one_line
 from tailor.schemas import FACT_CHECK
 
 from . import checks

@@ -17,6 +17,7 @@ from job_tracker.db import utc_now
 from job_tracker.dedupe import company_key
 from job_tracker.fetch import PoliteFetcher
 from tailor.claude import Runner, ask
+from tailor.prompts import fence, one_line
 
 from .pages import Page, Reading, fetcher_for, read_site
 from .site import clean_link, named_site, on_site, site_of
@@ -62,19 +63,6 @@ class Company:
     """None: nothing names its site, so Kumal is asked for the link."""
     state: str | None
     facts: list[Fact]
-
-
-def fence(tag: str, text: str) -> str:
-    """Text from outside between tags, with any tag of that name taken out of it first, so it can't close them early."""
-    pattern = re.compile(rf"<\s*/?\s*{tag}[^>]*>", re.IGNORECASE)
-    while (cleaned := pattern.sub("", text)) != text:
-        text = cleaned
-    return f"<{tag}>\n{text}\n</{tag}>"
-
-
-def one_line(text: str) -> str:
-    """A name or title from a posting: a posting can put anything there."""
-    return " ".join(text.split())[:150]
 
 
 def prompt(company: str, pages: list[Page]) -> str:
