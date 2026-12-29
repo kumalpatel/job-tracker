@@ -23,6 +23,16 @@ BOARD = f"https://jobs.lever.co/{SECRET}/{SECRET}"
 JOB_DATA = {"@type": "JobPosting", "title": "Data Analyst", "description": LONG, "hiringOrganization": {"name": "Acme"}, "jobLocation": {"address": {"addressLocality": "Tempe", "addressRegion": "AZ"}}}
 
 
+@pytest.fixture(autouse=True)
+def as_verbose():
+    """An earlier test may have run a command that turns httpx's lines off, as one without --verbose does."""
+    logger = logging.getLogger("httpx")
+    before = logger.level
+    logger.setLevel(logging.NOTSET)
+    yield
+    logger.setLevel(before)
+
+
 @pytest.fixture
 def path(tmp_path):
     (tmp_path / "resume.md").write_text((FIXTURES / "resume.md").read_text())
