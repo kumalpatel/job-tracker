@@ -133,7 +133,7 @@ export type Lifecycle = {
   setCutoff: (score: number) => void
   bucketOf: (j: Pick<Job, "foundOn">) => AgeBucket
   /** "Found 5 days ago · moved to Older". */
-  ageNote: (j: Pick<Job, "foundOn">) => string
+  ageNote: (j: Pick<Job, "foundOn" | "added">) => string
   /** "today", "yesterday", "3 days ago", "Oct 6". */
   relativeDay: (iso: string) => string
   search: (query: string) => Job[]
@@ -193,7 +193,7 @@ export function LifecycleProvider({
   useEffect(() => {
     baseRef.current = base
   }, [base])
-  const placeFor = useCallback((id: string, status: Status) => placeOf(status, !!baseRef.current.get(id)?.moveFor), [])
+  const placeFor = useCallback((id: string, status: Status) => placeOf(status, !!baseRef.current.get(id)?.moveFor, !!baseRef.current.get(id)?.added), [])
   const [state, setState] = useState<Record<string, JobState>>(() => Object.fromEntries(initialJobs.map((j) => [j.id, stateOf(j)])))
   const [log, setLog] = useState<Snapshot[]>([])
   const [toast, setToast] = useState<Action | null>(null)
@@ -365,7 +365,7 @@ export function LifecycleProvider({
       if (!before) return note(id, "blocked", "Not found", "this job isn't in the list")
       const from = before.status
       if (from === to) return note(id, "blocked", `Already ${STATUS_LABEL[to]}`, `it's in ${placeFor(id, to)}`)
-      const { headline, where } = wording(to, from, !!baseRef.current.get(id)?.moveFor)
+      const { headline, where } = wording(to, from, !!baseRef.current.get(id)?.moveFor, !!baseRef.current.get(id)?.added)
       const a: Action = { id: nextId.current++, kind, jobId: id, from, to, headline, where, detail: detailOf(id), undoable: true }
       const closedReason = to === "closed" ? (reason ?? "Closed by you") : undefined
       const after: JobState = { status: to, history: [...before.history, { status: to, date: today }], closedReason }
@@ -655,7 +655,7 @@ export function LifecycleProvider({
       cutoff,
       setCutoff,
       bucketOf: (j) => ageBucket(j.foundOn, aging, today),
-      ageNote: (j) => ageNoteOf(j.foundOn, aging, today),
+      ageNote: (j) => (j.added ? `Added by you ${relativeDayOf(j.added.on, today)}` : ageNoteOf(j.foundOn, aging, today)),
       relativeDay: (iso) => relativeDayOf(iso, today),
       search: (query) => searchJobs(jobs, query),
     }

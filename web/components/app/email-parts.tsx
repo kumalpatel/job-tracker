@@ -176,7 +176,7 @@ function useEmailActions() {
   const dismiss = useCallback(
     (e: EmailItem) => {
       const job = L.get(e.jobId)
-      putAway(e, "dismiss", [], { headline: "Dismissed", where: `${titleOf(job, e)} stays in ${job ? placeOf(job.status, !!job.moveFor) : "its list"}` })
+      putAway(e, "dismiss", [], { headline: "Dismissed", where: `${titleOf(job, e)} stays in ${job ? placeOf(job.status, !!job.moveFor, !!job.added) : "its list"}` })
     },
     [putAway, L],
   )
@@ -243,7 +243,7 @@ function useEmailActions() {
             return
           }
           const job = L.get(e.jobId)
-          L.notify({ kind: "refreshed", headline: "Moved back", where: `now in ${r.status ? placeOf(r.status, !!job?.moveFor) : "its list"}`, detail: job ? `${job.title} at ${job.company}` : e.subject, link: null })
+          L.notify({ kind: "refreshed", headline: "Moved back", where: `now in ${r.status ? placeOf(r.status, !!job?.moveFor, !!job?.added) : "its list"}`, detail: job ? `${job.title} at ${job.company}` : e.subject, link: null })
           refresh()
         },
         () => {

@@ -6,9 +6,10 @@
  */
 import { Bookmark } from "lucide-react"
 
+import { AddJob } from "@/components/app/add-job"
 import { OpenedReminder } from "@/components/app/check-in"
 import { ResumeButton, ResumeChip, useResumeStatus, WaitingWhy } from "@/components/app/resume-status"
-import { DegreeNote, justSavedLabel, MarkAppliedButton, MoveBackMenu, MoveChip, PostingButton, TitleLink, useSavedWhen } from "@/components/app/job-parts"
+import { ClosedPostingChip, DegreeNote, justSavedLabel, MarkAppliedButton, MoveBackMenu, MoveChip, PostingButton, TitleLink, useSavedWhen } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Empty, MoreLink, PageHeader } from "@/components/app/page-parts"
 import { useReturnSpot } from "@/components/app/settings-spot"
@@ -25,7 +26,7 @@ export function ToApply({ resumes }: { /** Each job's tailored resume, by job id
   const { lists, counts } = useLifecycle()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="To apply">
+      <PageHeader title="To apply" aside={<AddJob />}>
         {counts.saved
           ? `${counts.saved} ${counts.saved === 1 ? "job" : "jobs"} you saved and haven't sent yet, newest first. Apply on the company's site, then mark it here.`
           : "Jobs you save land here until you apply."}
@@ -72,19 +73,22 @@ function Card({ job, resume, known }: { job: Job; resume?: ToApplyResume; known:
           </p>
           <p className="text-sm text-muted-foreground">{salaryText(job.salary)}</p>
         </div>
-        <Score score={job.score} className="self-center" />
+        <Score score={job.score} unscored={job.unscored} className="self-center" />
         <MoveBackMenu job={job} notInterested className="-mr-2 self-center" />
       </div>
 
-      <p className="text-sm">
-        <span className="text-muted-foreground">Why it matched: </span>
-        {job.reasons[0]}
-      </p>
+      {job.reasons.length > 0 && (
+        <p className="text-sm">
+          <span className="text-muted-foreground">Why it matched: </span>
+          {job.reasons[0]}
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {just && <JustMoved label={just} />}
         <span>{savedWhen(job)}</span>
         {job.next && <span>· {job.next}</span>}
+        <ClosedPostingChip job={job} />
         <MoveChip job={job} />
         {(known || status === "tailoring") && <ResumeChip status={status} />}
         <WaitingWhy status={status} />

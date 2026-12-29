@@ -267,6 +267,7 @@ type JobRow = {
   remote: number
   source: string
   ats: string | null
+  external_id: string
   role_family: string | null
   first_seen_at: string
   salary_min: number | null
@@ -282,6 +283,10 @@ type JobRow = {
   score: number | null
   reasons: string | null
   red_flags: string | null
+  added_at: string | null
+  checkable: number | null
+  excluded_reason: string | null
+  listing_closed_at: string | null
 }
 
 type HistoryRow = { job_id: number; status: string; changed_at: string; note: string | null }
@@ -291,11 +296,11 @@ function readJobs(onlyId?: number): Job[] {
   const where = onlyId === undefined ? VISIBLE : `j.id = ? AND ${VISIBLE}`
   const rows = conn
     .prepare(
-      `SELECT j.id, j.title, j.company, j.locations, j.remote, j.source, j.ats, j.role_family, j.first_seen_at,
+      `SELECT j.id, j.title, j.company, j.locations, j.remote, j.source, j.ats, j.external_id, j.role_family, j.first_seen_at,
               j.salary_min, j.salary_max, j.salary_currency, j.salary_period, j.url, j.apply_url, j.status, j.repost_of, j.move_for,
               ${onlyId === undefined ? "NULL" : "j.description"} AS description,
-              s.score, s.reasons, s.red_flags
-       FROM jobs j LEFT JOIN job_scores s ON s.job_id = j.id
+              s.score, s.reasons, s.red_flags, a.added_at, a.checkable, j.excluded_reason, j.listing_closed_at
+       FROM jobs j LEFT JOIN job_scores s ON s.job_id = j.id LEFT JOIN added_jobs a ON a.job_id = j.id
        WHERE ${where}`,
     )
     .all(...(onlyId === undefined ? [] : [onlyId])) as JobRow[]
@@ -368,10 +373,14 @@ function toJob(r: JobRow, events: HistoryRow[], repost: { kind: RepostKind; on: 
     // somewhere else): don't call it "or remote" next to "Move to …".
     location: locationText(parseList(r.locations), !!r.remote && !r.move_for?.trim()),
     remote: !!r.remote,
-    source: SOURCE_NAME[r.ats ?? r.source] ?? "Indeed",
+    source: SOURCE_NAME[r.ats ?? r.source] ?? (r.source !== "added" ? "Indeed" : r.external_id.startsWith("text:") || !r.checkable ? "pasted text" : "a link"),
     // Every feed job has a family; one you acted on before the family rules changed may not.
     family: isFamily(r.role_family) ? (r.role_family as Family) : "software",
     score: r.score ?? 0,
+    ...(r.added_at && {
+      unscored: r.score === null,
+      added: { on: localDay(r.added_at), hidden: r.excluded_reason?.replace(/^level: /, "") || undefined, checkable: !!r.checkable, closed: r.listing_closed_at !== null },
+    }),
     foundOn: localDay(r.first_seen_at),
     salary: salaryOf(r),
     reasons: parseList(r.reasons),
@@ -489,7 +498,7 @@ function passingCounts(): { passing: number; movingPassing: number } {
     .prepare(
       `SELECT COALESCE(SUM(move_for IS NULL), 0) AS passing, COALESCE(SUM(move_for IS NOT NULL), 0) AS moving
        FROM jobs WHERE status = 'new' AND duplicate_of IS NULL AND excluded_reason IS NULL
-         AND listing_closed_at IS NULL AND role_family IS NOT NULL`,
+         AND listing_closed_at IS NULL AND role_family IS NOT NULL AND id NOT IN (SELECT job_id FROM added_jobs)`,
     )
     .get() as { passing: number; moving: number }
   return { passing: r.passing, movingPassing: r.moving }
@@ -504,6 +513,7 @@ function readSalesHidden(): HiddenJob[] {
     .prepare(
       `SELECT id, title, company FROM jobs
        WHERE status = 'new' AND duplicate_of IS NULL AND listing_closed_at IS NULL AND excluded_reason = ?
+         AND id NOT IN (SELECT job_id FROM added_jobs)
        ORDER BY title COLLATE NOCASE, company COLLATE NOCASE, id`,
     )
     .all(SALES_REASON) as { id: number; title: string; company: string }[]

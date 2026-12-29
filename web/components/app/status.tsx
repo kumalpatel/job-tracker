@@ -12,8 +12,21 @@ import { cn } from "@/lib/utils"
 import { chip, STATUS_STYLE, TIER_STYLE } from "./styles"
 
 /** Score as a number in its tier colour, with the tier's name for screen readers. */
-export function Score({ score, size = "md", className }: { score: number; size?: "sm" | "md" | "lg"; className?: string }) {
+export function Score({ score, unscored, size = "md", className }: { score: number; /** Just added: no score yet. */ unscored?: boolean; size?: "sm" | "md" | "lg"; className?: string }) {
   const tier = tierOf(score)
+  if (unscored)
+    return (
+      <span className={cn("inline-flex items-baseline text-xs font-semibold text-muted-foreground", className)}>
+        {size === "lg" ? (
+          <span className="text-sm">Not scored yet</span>
+        ) : (
+          <>
+            <span aria-hidden>–</span>
+            <span className="sr-only">Not scored yet</span>
+          </>
+        )}
+      </span>
+    )
   return (
     <span className={cn("inline-flex items-baseline", className)}>
       <span

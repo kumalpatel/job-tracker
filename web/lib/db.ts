@@ -13,8 +13,8 @@ import { DatabaseSync } from "node:sqlite"
 
 import { isJobId } from "./lifecycle"
 
-/** The schema version (PRAGMA user_version) this app needs: v6 added the dashboard's tables, v7 jobs.move_for, v8 applications (tailored resumes), v9 overnight tailoring's batches, v10 the email watcher, v11 networking (contacts, drafts, interviews, follow-ups), v12 the tailor queue, v14 Workday (paused companies, boards read in part), v15 application answers. */
-export const SCHEMA_VERSION = 15
+/** The schema version (PRAGMA user_version) this app needs: v6 added the dashboard's tables, v7 jobs.move_for, v8 applications (tailored resumes), v9 overnight tailoring's batches, v10 the email watcher, v11 networking (contacts, drafts, interviews, follow-ups), v12 the tailor queue, v14 Workday (paused companies, boards read in part), v15 application answers, v16 jobs you added yourself (added_jobs). */
+export const SCHEMA_VERSION = 16
 
 /** How long a save waits while a run or an email check is writing. */
 export const BUSY_WAIT_MS = 5000
@@ -116,8 +116,9 @@ export function dataVersion(): string {
  * Which jobs the app shows. Every job you acted on, whatever happened to its listing (closing never
  * changes your status). An untouched one only while it's a real, open, scored feed job: not a
  * duplicate, not filtered out, listing not closed. Reposts are open feed jobs too, shown with a label.
+ * One you added yourself always shows. (job_tracker/add_job.py has the same rule; a test compares them.)
  */
-export const VISIBLE = `(j.status != 'new' OR (j.duplicate_of IS NULL AND j.excluded_reason IS NULL AND j.listing_closed_at IS NULL
+export const VISIBLE = `(j.status != 'new' OR j.id IN (SELECT job_id FROM added_jobs) OR (j.duplicate_of IS NULL AND j.excluded_reason IS NULL AND j.listing_closed_at IS NULL
                 AND j.role_family IS NOT NULL AND s.score IS NOT NULL))`
 
 /** Whether a job page exists, for the 404 check in proxy.ts. Not cached: it runs before rendering. */

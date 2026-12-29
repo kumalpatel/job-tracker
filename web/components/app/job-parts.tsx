@@ -1,7 +1,7 @@
 "use client"
 
 /** The pieces a job is shown with in lists: meta line, title link, chips, rows and actions. */
-import { AlertTriangle, Bookmark, Check, EllipsisVertical, ExternalLink, History, MapPin, Undo2, X } from "lucide-react"
+import { AlertTriangle, Bookmark, Check, CircleSlash, EllipsisVertical, ExternalLink, History, MapPin, Undo2, X } from "lucide-react"
 import Link from "next/link"
 import { useRef } from "react"
 
@@ -91,6 +91,20 @@ export function MoveChip({ job, className }: { job: Pick<Job, "moveFor">; classN
   )
 }
 
+/** Why a job you added would have been hidden: "Your filters would hide this: title says 'senior'." */
+export const wouldHide = (reason: string) => `Your filters would hide this: ${reason}.`
+
+/** On a job you added whose posting is gone. It keeps its place and status. */
+export function ClosedPostingChip({ job }: { job: Pick<Job, "added"> }) {
+  if (!job.added?.closed) return null
+  return (
+    <span className={cn(chip, "gap-1 bg-muted text-foreground")}>
+      <CircleSlash className="size-3.5 text-muted-foreground" aria-hidden />
+      Posting closed
+    </span>
+  )
+}
+
 /** The first red flag in its actual words, with a count of the rest. */
 export function FlagNote({ job, className }: { job: Pick<Job, "flags">; className?: string }) {
   const flags = job.flags.filter((f) => f !== "No salary listed")
@@ -124,14 +138,15 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
       )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-4">
-        <Score score={job.score} className="w-9 shrink-0 justify-end" />
+        <Score score={job.score} unscored={job.unscored} className="w-9 shrink-0 justify-end" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 className="truncate leading-snug font-bold">
             <TitleLink job={job} from={from} filter={family} stretched />
           </h3>
           <Meta job={job} />
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <span className="text-xs text-muted-foreground">{ageNote(job)}</span>
+            <span className="text-xs text-muted-foreground">{from === "added" ? ageNote(job).replace("Added by you", "Added") : ageNote(job)}</span>
+            <ClosedPostingChip job={job} />
             <MoveChip job={job} />
             <RepostChip job={job} />
             {/* Above the row link, so its tooltip (every flag) still shows on hover. */}
@@ -139,6 +154,7 @@ export function MatchRow({ job, from, family }: { job: Job; from: From; family?:
             <OpenedReminder job={job} className={aboveRowLink} />
             {justBack && <JustMoved label="Back here" />}
           </div>
+          {job.added?.hidden && <p className="mt-1 text-xs text-muted-foreground">{wouldHide(job.added.hidden)}</p>}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2 pl-13 sm:pl-0">
@@ -262,10 +278,11 @@ export function ToApplyRow({ job, from, resume, known = false }: { job: Job; fro
         </div>
         <MoveBackMenu job={job} notInterested className="-mt-1 -mr-2" />
       </div>
-      {(just || job.next || showChip) && (
+      {(just || job.next || showChip || job.added?.closed) && (
         <div className="flex flex-wrap items-center gap-2">
           {just && <JustMoved label={just} />}
           {job.next && <span className="text-xs text-muted-foreground">{job.next}</span>}
+          <ClosedPostingChip job={job} />
           {showChip && <ResumeChip status={status} />}
           <WaitingWhy status={status} />
         </div>
@@ -303,7 +320,7 @@ export function MoveBackMenu({ job, notInterested, className }: { job: Job; notI
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={() => (keepFocusAfter(row()), moveTo(job.id, "new"))}>
             <Undo2 aria-hidden />
-            Move back to {placeOf("new", !!job.moveFor)}
+            Move back to {placeOf("new", !!job.moveFor, !!job.added)}
           </DropdownMenuItem>
           {notInterested && (
             <DropdownMenuItem onClick={() => (keepFocusAfter(row()), skip(job.id))}>

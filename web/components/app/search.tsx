@@ -93,7 +93,7 @@ export function SearchProvider({ children }: { children: React.ReactNode }) {
 function ResultItem({ job, onSelect }: { job: Job; onSelect: () => void }) {
   const { ageNote } = useLifecycle()
   // A Worth moving for job says so, so it's clear it isn't in New matches.
-  const where = job.status === "new" ? `${job.moveFor ? `${MOVING_PLACE} · ` : ""}${ageNote(job)}` : STATUS_LABEL[job.status]
+  const where = job.status === "new" ? `${job.moveFor && !job.added ? `${MOVING_PLACE} · ` : ""}${ageNote(job)}` : STATUS_LABEL[job.status]
   return (
     <CommandItem value={job.id} onSelect={onSelect} className="flex-col items-start gap-0.5 py-2">
       <span className="w-full truncate font-semibold">{job.title}</span>

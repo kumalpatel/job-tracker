@@ -178,13 +178,15 @@ export function freshPhrase(rule: Pick<AgingRule, "olderAfterDays">) {
 
 /** Where an untouched job lives: New matches, or Worth moving for when it needs a move (Job.moveFor). */
 export const MOVING_PLACE = "Worth moving for"
-export const placeOf = (status: Status, moving = false) => (moving && status === "new" ? MOVING_PLACE : PLACE[status])
+/** Where a job you added yourself waits while it's New: a small block at the top of New matches. */
+export const ADDED_PLACE = "Added by you"
+export const placeOf = (status: Status, moving = false, added = false) => (status !== "new" ? PLACE[status] : added ? ADDED_PLACE : moving ? MOVING_PLACE : PLACE.new)
 
 /**
  * "Saved" + "moved to To apply", "Skipped" + "hidden from New matches", and so on. `moving`: the job
  * is a Worth moving for one, so New is that list ("Skipped · hidden from Worth moving for").
  */
-export function wording(to: Status, from: Status, moving = false): { headline: string; where: string } {
+export function wording(to: Status, from: Status, moving = false, added = false): { headline: string; where: string } {
   switch (to) {
     case "saved":
       return isApplication(from) || from === "closed"
@@ -201,9 +203,9 @@ export function wording(to: Status, from: Status, moving = false): { headline: s
     case "closed":
       return { headline: "Closed", where: `moved to ${PLACE.closed}` }
     case "skipped":
-      return { headline: "Skipped", where: from === "new" ? `hidden from ${placeOf("new", moving)}` : `moved to ${PLACE.skipped}` }
+      return { headline: "Skipped", where: from === "new" ? `${added ? "out of" : "hidden from"} ${placeOf("new", moving, added)}` : `moved to ${PLACE.skipped}` }
     case "new":
-      return { headline: "Moved back", where: `now in ${placeOf("new", moving)}` }
+      return { headline: "Moved back", where: `now in ${placeOf("new", moving, added)}` }
   }
 }
 
@@ -249,6 +251,8 @@ export type Lists = {
   newMatches: Job[]
   /** Untouched new jobs past "older after" but before "hide after", at or above the cutoff. Best match first. */
   older: Job[]
+  /** Jobs you added yourself and kept for later, newest first: in no other New list, whatever their score or age. */
+  added: Job[]
   /** Untouched new jobs past "hide after". Only search shows them. */
   hidden: Job[]
   /** Untouched, not hidden, scoring below the cutoff. Best match first. */
@@ -298,12 +302,13 @@ export function buildLists(jobs: Job[], { aging, cutoff, today, opened = {}, rec
   const latest = (j: Job) => lastEvent(j.history).date
   const byScore = (a: Job, b: Job) => b.score - a.score
   const byLatest = (a: Job, b: Job) => latest(b).localeCompare(latest(a)) || (recency.get(b.id) ?? -1) - (recency.get(a.id) ?? -1)
-  const untouched = jobs.filter((j) => j.status === "new")
+  const untouched = jobs.filter((j) => j.status === "new" && !j.added)
   const bucket = (j: Job) => ageBucket(j.foundOn, aging, today)
   const near = untouched.filter((j) => !j.moveFor)
   const away = untouched.filter((j) => !!j.moveFor)
   const skipped = jobs.filter((j) => j.status === "skipped").sort(byLatest)
   return {
+    added: jobs.filter((j) => j.status === "new" && j.added).sort((a, b) => b.added!.on.localeCompare(a.added!.on) || Number(b.id) - Number(a.id)),
     newMatches: near.filter((j) => bucket(j) === "fresh" && j.score >= cutoff).sort(byScore),
     older: near.filter((j) => bucket(j) === "older" && j.score >= cutoff).sort(byScore),
     belowCutoff: near.filter((j) => bucket(j) !== "hidden" && j.score < cutoff).sort(byScore),
@@ -357,6 +362,7 @@ export function searchJobs(jobs: Job[], query: string): Job[] {
 /** The list a job page was opened from. Carried in the URL (?from=new). */
 export type From =
   | "new"
+  | "added"
   | "older"
   | "below"
   | "skipped"
@@ -367,7 +373,7 @@ export type From =
   | "to-apply"
   | "applications"
   | "closed"
-export const FROMS: From[] = ["new", "older", "below", "skipped", "moving", "moving-older", "moving-below", "moving-skipped", "to-apply", "applications", "closed"]
+export const FROMS: From[] = ["new", "added", "older", "below", "skipped", "moving", "moving-older", "moving-below", "moving-skipped", "to-apply", "applications", "closed"]
 /** The Worth moving for page's lists (its main list and side column). */
 export const MOVING_FROMS: From[] = ["moving", "moving-older", "moving-below", "moving-skipped"]
 export const isFrom = (v: string | null | undefined): v is From => !!v && (FROMS as string[]).includes(v)
@@ -392,6 +398,7 @@ export function filterFor(from: From, filter: string | null | undefined): ListFi
 export function statusesOf(from: From, filter?: ListFilter | null): Status[] {
   switch (from) {
     case "new":
+    case "added":
     case "older":
     case "below":
     case "moving":
@@ -422,6 +429,8 @@ export function listFor(from: From, lists: Lists, filter?: ListFilter | null): J
   switch (from) {
     case "new":
       return lists.newMatches.filter(inFamily)
+    case "added":
+      return lists.added
     case "older":
       return lists.older.filter(inFamily)
     case "below":

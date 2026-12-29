@@ -14,6 +14,7 @@ import { ThemeToggle } from "@/components/theme-toggle"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ScoreAdded } from "./add-job"
 import { homeOf, isCurrentPage, ROUTES } from "@/lib/routes"
 import { cn } from "@/lib/utils"
 
@@ -59,6 +60,7 @@ export function Shell({ children, moving = true, factNeeded }: { children: React
   return (
     <StepMemoryProvider>
       <HistoryTracker />
+      <ScoreAdded />
       <SearchProvider>
         <TopBar moving={moving} factNeeded={factNeeded} />
         <div className={cn(shell, "empty:hidden")}>
@@ -92,7 +94,7 @@ function Toast({ pathname }: { pathname: string }) {
         // Only after a real move: an Undo puts the job back where you just saw it.
         // Notices (an email put away…) aren't about a job: no Open link.
         if (!a.undoable || !a.jobId) return null
-        const to = homeOf(a.to, !!get(a.jobId)?.moveFor)
+        const to = homeOf(a.to, !!get(a.jobId)?.moveFor, !!get(a.jobId)?.added)
         return isCurrentPage(to.href, pathname) ? null : { label: `Open ${to.label}`, href: to.href }
       }}
     />

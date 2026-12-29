@@ -24,6 +24,8 @@ export type Family =
   | "ux_writing"
   | "product_platform"
 export type Source = "Greenhouse" | "Lever" | "Ashby" | "Workable" | "Workday" | "Indeed"
+/** Where an added job was read, when it wasn't one of those. */
+export type AddedSource = "a link" | "pasted text"
 
 /** A dated status change. Dates are ISO days ("2026-12-18"), with no time or time zone. */
 export type RepostKind = "applied" | "saved" | "dismissed"
@@ -36,10 +38,14 @@ export type Job = {
   company: string
   location: string
   remote: boolean
-  source: Source
+  source: Source | AddedSource
   family: Family
   /** 0–100 match to the resume. */
   score: number
+  /** Added a moment ago: its score isn't there yet (`score` is 0). */
+  unscored?: boolean
+  /** You added it yourself (docs/ADD_JOB_PLAN.md): it always shows, whatever the filters, the cutoff and its age say. */
+  added?: AddedInfo
   /** ISO date the daily run first found it. Aging counts from here. */
   foundOn: string
   /** Yearly salary range in thousands of dollars, if the posting lists one. */
@@ -75,6 +81,17 @@ export type Job = {
   moveFor?: string
   /** The company's own posting page (http/https only; null when the source gave none or an unsafe one). */
   url: string | null
+}
+
+export type AddedInfo = {
+  /** ISO date you added it. */
+  on: string
+  /** Why your filters would hide it ("title says 'senior'"), if they would. */
+  hidden?: string
+  /** The tracker can ask whether the posting is still open (never for pasted text, LinkedIn or Indeed). */
+  checkable: boolean
+  /** The posting is gone. Your status stays as it is. */
+  closed: boolean
 }
 
 /** Untouched new jobs move to Older after `olderAfterDays`, and are hidden after `hideAfterDays`. */

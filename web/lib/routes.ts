@@ -1,5 +1,5 @@
 /** Every route in the app, in one place. Each home block drills into one of these pages. */
-import { FAMILY_LABEL, filterFor, isFamily, isStage, MOVING_PLACE, STATUS_LABEL, type ApplicationStage, type From, type ListFilter } from "./lifecycle"
+import { ADDED_PLACE, FAMILY_LABEL, filterFor, isFamily, isStage, MOVING_PLACE, STATUS_LABEL, type ApplicationStage, type From, type ListFilter } from "./lifecycle"
 import type { Family, Status } from "./types"
 
 export const ROUTES = {
@@ -44,6 +44,8 @@ export function readListFilter(from: From | null, params: { get(name: string): s
   return from ? filterFor(from, params.get(from === "applications" ? "stage" : "family")) : null
 }
 
+const ADDED_HOME = { label: ADDED_PLACE, href: newMatchesHref(null, "added") }
+
 /** Where a list lives, with its name. The filter is part of the name, so you know what you're stepping through. */
 export function fromLink(from: From, filter?: ListFilter | null): { label: string; href: string } {
   const lf = filterFor(from, filter)
@@ -52,6 +54,8 @@ export function fromLink(from: From, filter?: ListFilter | null): { label: strin
   switch (from) {
     case "new":
       return { label: `New matches${suffix}`, href: newMatchesHref(f) }
+    case "added":
+      return ADDED_HOME
     case "older":
       return { label: `Older${suffix}`, href: newMatchesHref(f, "older") }
     case "below":
@@ -81,9 +85,10 @@ export function fromLink(from: From, filter?: ListFilter | null): { label: strin
  * The page a job lives on for a status, with the words for a link to it. `moving`: a Worth moving
  * for job (Job.moveFor), whose New and Skipped are on /moving.
  */
-export function homeOf(status: Status, moving = false): { label: string; href: string } {
+export function homeOf(status: Status, moving = false, added = false): { label: string; href: string } {
   switch (status) {
     case "new":
+      if (added) return ADDED_HOME
       return moving ? { label: MOVING_PLACE, href: ROUTES.moving } : { label: "New matches", href: ROUTES.newMatches }
     case "saved":
       return { label: "To apply", href: ROUTES.toApply }

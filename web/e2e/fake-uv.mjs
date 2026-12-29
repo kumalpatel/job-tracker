@@ -185,8 +185,55 @@ function form(jobId) {
   conn.close()
 }
 
+/** `-m job_tracker.add_job --stdin`: a look at a made-up posting, or saving and scoring it (job_tracker/add_job.py). */
+async function addJob() {
+  let raw = ""
+  for await (const chunk of process.stdin) raw += chunk
+  const req = JSON.parse(raw)
+  const say = (answer) => console.log(JSON.stringify(answer))
+  const conn = new DatabaseSync(dbFile)
+  conn.exec("PRAGMA foreign_keys = ON")
+  const known = (link) => conn.prepare("SELECT job_id FROM added_jobs WHERE link = ?").get(link)?.job_id
+  await sleep(STEP_MS / 5)
+  if (req.do === "look") {
+    const link = req.link
+    const why = { "linkedin.com": "linkedin", "indeed.com": "indeed", "blocked.example": "refused", "empty.example": "no_data", "gone.example": "gone", "down.example": "no_answer" }
+    const cant = Object.entries(why).find(([host]) => link.includes(host))
+    if (req.text === undefined && known(link)) return say({ state: "have", id: known(link) })
+    if (req.text === undefined && cant) return say({ state: "cant", why: cant[1] })
+    if (req.text === undefined && !link.startsWith("http")) return say({ state: "cant", why: "not_a_link" })
+    if (req.text !== undefined && req.text.length < 200) return say({ state: "cant", why: "too_short" })
+    const senior = link.includes("senior")
+    const description = req.text ?? "Build dashboards in Python and SQL for the operations team. ".repeat(8)
+    const fields = { title: req.text ? "" : senior ? "Senior Data Analyst" : "Data Analyst", company: req.text ? "" : "Saguaro Labs", location: "Tempe, AZ", pay: "$85k–$105k", description }
+    const similar = link.includes("twin-b") ? known(link.replace("twin-b", "twin-a")) : null
+    return say({ state: "found", fields, flags: senior ? ["Asks for 5+ years of professional experience"] : [], hidden: senior ? "level: title says 'senior'" : null, guessed: [], similar, repost: false, draft: { link } })
+  }
+  const t = now()
+  if (req.do === "add") {
+    const { title, company, location, description, pay } = req.fields
+    if (/^a lot/.test(pay)) return say({ state: "invalid", field: "pay", message: "Write the pay like $85k–$105k or $40/hour, or leave it empty." })
+    if (company === "Busy Co") return say({ state: "busy" })
+    conn.exec("BEGIN IMMEDIATE")
+    const { lastInsertRowid } = conn
+      .prepare(`INSERT INTO jobs (source, external_id, company, title, role_family, locations, remote, employment_type, first_seen_at, last_seen_at, url, description, status, status_changed_at, excluded_reason, salary_min, salary_max, salary_currency, salary_period)
+                VALUES ('added', ?, ?, ?, 'data', ?, 0, 'full_time', ?, ?, ?, ?, 'new', ?, ?, ?, ?, 'USD', 'year')`)
+      .run(req.draft.link || `text:${t}`, company, title, JSON.stringify([location]), t, t, req.draft.link || null, description, t, /senior/i.test(title) ? "level: title says 'senior'" : null, pay ? 85000 : null, pay ? 105000 : null)
+    const id = Number(lastInsertRowid)
+    conn.prepare("INSERT INTO status_history (job_id, status, changed_at) VALUES (?, 'new', ?)").run(id, t)
+    conn.prepare("INSERT INTO added_jobs (job_id, added_at, link, how, edited, checkable) VALUES (?, ?, ?, 'page', '[]', 1)").run(id, t, req.draft.link || null)
+    bump(conn)
+    conn.exec("COMMIT")
+    return say({ state: "added", id })
+  }
+  await sleep(STEP_MS)
+  conn.prepare("INSERT INTO job_scores (job_id, score, reasons, red_flags, scored_at) VALUES (?, 41, ?, '[]', ?) ON CONFLICT(job_id) DO NOTHING").run(req.id, JSON.stringify(["Matches your Python and SQL"]), t)
+  say({ state: "scored", score: 41 })
+}
+
 const runFeed = args.some((a) => a.endsWith("run_feed.py"))
-if (has("inbox") && has("--check")) await emailCheck()
+if (has("job_tracker.add_job")) await addJob()
+else if (has("inbox") && has("--check")) await emailCheck()
 else if (has("inbox") && has("--schedule")) schedule("local.job-tracker.email", after("--schedule") === "on")
 // Check every morning (on/off); "upgrade" leaves the file as it is.
 else if (runFeed && has("--schedule")) {

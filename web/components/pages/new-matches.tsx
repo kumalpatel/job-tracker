@@ -24,7 +24,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { plural } from "@/lib/format"
-import { FAMILIES, FAMILY_LABEL, freshPhrase, isFamily, isLockedRepost, MOVING_PLACE, type From, type Lists } from "@/lib/lifecycle"
+import { ADDED_PLACE, FAMILIES, FAMILY_LABEL, freshPhrase, isFamily, isLockedRepost, MOVING_PLACE, type From, type Lists } from "@/lib/lifecycle"
 import { ROUTES } from "@/lib/routes"
 import type { Family, Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -132,6 +132,7 @@ function MatchesPage({ kind }: { kind: Kind }) {
   const fresh = lists.fresh.filter(inFamily)
   const older = lists.older.filter(inFamily)
   const below = lists.below.filter(inFamily)
+  const added = kind === "new" ? L.lists.added : []
   const visible = fresh.slice(0, count)
   const left = fresh.length - visible.length
   const filterNote = family ? ` ${FAMILY_LABEL[family]} roles only.` : ""
@@ -145,11 +146,13 @@ function MatchesPage({ kind }: { kind: Kind }) {
       </PageHeader>
 
       <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-12">
+        <div className="flex min-w-0 flex-col gap-6 md:gap-8 lg:col-span-8">
+        <AddedByYou jobs={added} />
         <Block
           id="fresh"
           title={family ? `${FAMILY_LABEL[family]} roles, best match first` : "Best match first"}
           note={fresh.length ? `Showing ${visible.length} of ${fresh.length} · Save moves a job to To apply, Skip hides it` : undefined}
-          className="min-w-0 lg:col-span-8"
+          className="min-w-0"
         >
           {fresh.length ? (
             <>
@@ -181,6 +184,7 @@ function MatchesPage({ kind }: { kind: Kind }) {
             </Empty>
           )}
         </Block>
+        </div>
 
         <div className="flex min-w-0 flex-col gap-6 lg:sticky lg:top-20 lg:col-span-4">
           <Collapsible
@@ -222,6 +226,32 @@ function MatchesPage({ kind }: { kind: Kind }) {
     </main>
   )
 }
+
+/** Jobs you added and kept for later (docs/ADD_JOB_PLAN.md). Only there while it has one. */
+function AddedByYou({ jobs }: { jobs: Job[] }) {
+  const [all, setAll] = useState(false)
+  if (!jobs.length) return null
+  const left = all ? 0 : jobs.length - ADDED_SHOWN
+  return (
+    <Block id="added" title={ADDED_PLACE} note="Kept for later. They stay until you save or skip them.">
+      <ol className="flex flex-col divide-y border-t">
+        {(left > 0 ? jobs.slice(0, ADDED_SHOWN) : jobs).map((j) => (
+          <MatchRow key={j.id} job={j} from="added" />
+        ))}
+      </ol>
+      {left > 0 && (
+        <div className="flex justify-center border-t px-5 py-4">
+          <Button variant="outline" onClick={() => setAll(true)} className={press}>
+            <ChevronDown aria-hidden />
+            Show {left} more
+          </Button>
+        </div>
+      )}
+    </Block>
+  )
+}
+
+const ADDED_SHOWN = 5
 
 /**
  * The Role filter: All roles plus the 15 families, each with its count of new matches. A family is

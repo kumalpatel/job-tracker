@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react"
 
 import { ApplicationQuestions } from "@/components/app/application-questions"
 import { OpenedReminder } from "@/components/app/check-in"
-import { MarkAppliedButton, MoveChip, PostingButton, RepostChip } from "@/components/app/job-parts"
+import { ClosedPostingChip, MarkAppliedButton, MoveChip, PostingButton, RepostChip, wouldHide } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { usePreviousPage } from "@/components/app/nav-history"
 import { useReturnSpot } from "@/components/app/settings-spot"
@@ -27,7 +27,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Kbd } from "@/components/ui/kbd"
 import type { Application } from "@/lib/answers-shared"
 import { formatDate, salaryText } from "@/lib/format"
-import { dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLACE, placeOf, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
+import { ADDED_PLACE, dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLACE, placeOf, reopenTo, STATUS_LABEL, STATUS_MEANING, statusesOf } from "@/lib/lifecycle"
 import { backTo, fromLink, HOME_BACK, homeOf, jobHref, readListFilter } from "@/lib/routes"
 import type { EmailItem } from "@/lib/email-shared"
 import { canMarkInterviewed, reachesOut, type Outreach } from "@/lib/outreach-shared"
@@ -62,7 +62,7 @@ export function JobPage({ id, about, tailored, emails = [], outreach, applicatio
   // The route already 404s for unknown ids; this covers a job the store doesn't have.
   if (!job) return <NotFoundView what="job" />
 
-  const home = homeOf(job.status, !!job.moveFor)
+  const home = homeOf(job.status, !!job.moveFor, !!job.added)
   const movedAway = !!from && !statusesOf(from, filter).includes(job.status)
   // Moved to another stage while stepping through one: name the stage it's in now.
   const nowIn = !movedAway ? null : from === "applications" && isApplication(job.status) ? fromLink("applications", job.status) : home
@@ -75,7 +75,8 @@ export function JobPage({ id, about, tailored, emails = [], outreach, applicatio
         <header className="flex flex-col gap-3 lg:col-span-8 lg:row-start-1">
           <div className="flex flex-wrap items-center gap-2">
             <StatusChip job={job} />
-            <TierChip score={job.score} />
+            {!job.unscored && <TierChip score={job.score} />}
+            <ClosedPostingChip job={job} />
             {job.status === "new" && <RepostChip job={job} />}
             <MoveChip job={job} />
             <DegreeChip job={job} />
@@ -86,8 +87,14 @@ export function JobPage({ id, about, tailored, emails = [], outreach, applicatio
             <span className="font-semibold text-foreground">{job.company}</span> · {job.location} · {salaryText(job.salary)}
           </p>
           <p className="text-sm text-muted-foreground">
-            {job.status === "new" ? L.ageNote(job) : `Found ${L.relativeDay(job.foundOn)}`} · via {job.source}
+            {job.status === "new" || job.added ? L.ageNote(job) : `Found ${L.relativeDay(job.foundOn)}`} · via {job.source}
           </p>
+          {job.added && (job.status === "new" || job.status === "saved") && (job.added.hidden || !job.added.checkable) && (
+            <p className="text-sm text-muted-foreground">
+              {job.added.hidden && `${wouldHide(job.added.hidden)} It stays because you added it. `}
+              {!job.added.checkable && `The tracker can't check if this posting is still open. ${job.status === "new" ? "Skip it" : "Choose Not interested"} when it's gone.`}
+            </p>
+          )}
           <OpenedReminder job={job} />
         </header>
 
@@ -108,6 +115,7 @@ export function JobPage({ id, about, tailored, emails = [], outreach, applicatio
             <h2 id="why" className="text-2xl font-black tracking-tight">
               Why it matched
             </h2>
+            {job.unscored && <p className="mt-2 text-sm text-muted-foreground">Not scored yet. It usually takes about 10 seconds; if not, the next morning check does it.</p>}
             <ol className="mt-3 grid gap-4 md:grid-cols-3">
               {job.reasons.map((r, i) => (
                 <li key={r} className="flex flex-col gap-1 border-t-2 border-brand pt-3">
@@ -285,14 +293,14 @@ function ActionPanel({ job, stepper, emails = [], outreach }: { job: Job; steppe
       <div className="flex items-end justify-between gap-4">
         <div>
           <p className={kicker}>Match score</p>
-          <Score score={job.score} size="lg" />
+          <Score score={job.score} unscored={job.unscored} size="lg" />
         </div>
-        <p className="text-right text-xs text-muted-foreground">out of 100, against your resume and filters</p>
+        {!job.unscored && <p className="text-right text-xs text-muted-foreground">out of 100, against your resume and filters</p>}
       </div>
 
       <div className="border-t pt-4">
         <p className={kicker}>Where it is</p>
-        <p className="mt-1 font-bold">{s === "new" && job.moveFor ? MOVING_PLACE : STATUS_LABEL[s]}</p>
+        <p className="mt-1 font-bold">{s === "new" && job.added ? ADDED_PLACE : s === "new" && job.moveFor ? MOVING_PLACE : STATUS_LABEL[s]}</p>
         <p className="text-sm text-muted-foreground">
           {s === "closed" && job.closedReason
             ? `${job.closedReason} · closed ${formatDate(dateOf(job.history, "closed") ?? today)}`
@@ -386,7 +394,7 @@ function ActionPanel({ job, stepper, emails = [], outreach }: { job: Job; steppe
               <div className="flex flex-wrap gap-1 pt-1">
                 <Button variant="ghost" size="sm" onClick={() => moveTo(job.id, "new")} className={press}>
                   <Undo2 aria-hidden />
-                  Move back to {placeOf("new", !!job.moveFor)}
+                  Move back to {placeOf("new", !!job.moveFor, !!job.added)}
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => skip(job.id)} className={press}>
                   <X aria-hidden />
@@ -424,7 +432,7 @@ function ActionPanel({ job, stepper, emails = [], outreach }: { job: Job; steppe
           {s === "skipped" && (
             <Button variant="outline" size="lg" onClick={() => moveTo(job.id, "new")} className={cn("w-full", press)}>
               <Undo2 aria-hidden />
-              Move back to {placeOf("new", !!job.moveFor)}
+              Move back to {placeOf("new", !!job.moveFor, !!job.added)}
             </Button>
           )}
         </div>
