@@ -5,25 +5,48 @@
  * stage (furthest along first; a stage with nothing in it is left out unless the page is filtered to it),
  * with Closed collapsed at the bottom. ?stage=interviewing shows one stage (and a job
  * opened from there steps through that stage only); ?stage=closed opens Closed.
+ * ?view=companies and ?view=people show the same applications by company, and everyone you've contacted.
  */
 import { ChartNoAxesGantt, ChevronDown } from "lucide-react"
 import { useRouter, useSearchParams } from "next/navigation"
-import { useId, useState } from "react"
+import { Suspense, useId, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Empty, PageHeader } from "@/components/app/page-parts"
+import { CompaniesView, PeopleView, ViewSwitch } from "@/components/app/overview-parts"
 import { useReturnSpot } from "@/components/app/settings-spot"
 import { focusRing, press, shell, STATUS_STYLE } from "@/components/app/styles"
 import { TimelineFrame, TimelineRow } from "@/components/app/timeline"
 import { APPLICATION_STAGES, isStage, STATUS_LABEL, type ApplicationStage } from "@/lib/lifecycle"
-import { applicationsHref } from "@/lib/routes"
+import type { Overview } from "@/lib/overview-shared"
+import { applicationsHref, readView } from "@/lib/routes"
 import { cn } from "@/lib/utils"
 
 /** The timeline's groups, furthest along first (the stage split above reads left to right, Applied first). */
 const GROUPS: ApplicationStage[] = ["offer", "interviewing", "applied"]
 
-export function Applications() {
+export function Applications({ overview }: { overview: Promise<Overview> }) {
   useReturnSpot()
+  const params = useSearchParams()
+  const view = readView(params)
+  const { lists, counts } = useLifecycle()
+  return (
+    <main className={cn(shell, "flex flex-1 flex-col gap-8 pt-6 pb-16 md:pt-10")}>
+      <PageHeader title="Applications" aside={<ViewSwitch view={view} />}>
+        {lists.applications.length} sent, and where each one stands.{counts.closed > 0 && ` ${counts.closed} closed.`}
+      </PageHeader>
+      {view === "timeline" ? (
+        <TimelineView />
+      ) : (
+        <div className="-mt-4">
+          <Suspense>{view === "companies" ? <CompaniesView overview={overview} /> : <PeopleView overview={overview} />}</Suspense>
+        </div>
+      )}
+    </main>
+  )
+}
+
+function TimelineView() {
   const params = useSearchParams()
   const router = useRouter()
   const { lists, counts } = useLifecycle()
@@ -43,11 +66,7 @@ export function Applications() {
   const setOnly = (s: ApplicationStage | null) => router.replace(applicationsHref(s ?? undefined), { scroll: false })
 
   return (
-    <main className={cn(shell, "flex flex-1 flex-col gap-8 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="Applications">
-        {total} sent, and where each one stands.{counts.closed > 0 && ` ${counts.closed} closed.`}
-      </PageHeader>
-
+    <>
       <section aria-labelledby="split" className="-mt-4 flex flex-col gap-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="split" className="text-xl font-black tracking-tight md:text-2xl">
@@ -161,6 +180,6 @@ export function Applications() {
           </TimelineFrame>
         )}
       </section>
-    </main>
+    </>
   )
 }

@@ -14,9 +14,13 @@ import { Styleguide } from "@/components/pages/styleguide"
 import { ToApply } from "@/components/pages/to-apply"
 import { formatLongDate } from "@/lib/format"
 import type { WriteResult } from "@/lib/actions"
+import { NO_OVERVIEW } from "@/lib/overview-shared"
 import type { Job, Resume, RunInfo, RunState, Settings, SourceInfo } from "@/lib/types"
 
 import { FAKE_JOBS, FAKE_RESUME, FAKE_RUN, FAKE_SETTINGS, FAKE_SOURCES, FAKE_TODAY } from "./fixtures/fake-data"
+
+/** The timeline never reads it. */
+const NOTHING_STORED = Promise.resolve(NO_OVERVIEW)
 
 const nav = vi.hoisted(() => ({ pathname: "/", search: "", push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }))
 // One router object, as in Next.js (a new one per call would make every callback that uses it change).
@@ -79,7 +83,7 @@ describe("every page renders its heading", () => {
     ["Today", () => <Home />, "/"],
     ["New matches", () => <NewMatches />, "/new"],
     ["To apply", () => <ToApply />, "/to-apply"],
-    ["Applications", () => <Applications />, "/applications"],
+    ["Applications", () => <Applications overview={NOTHING_STORED} />, "/applications"],
     ["Settings", () => <SettingsPage filters={settings.filters} passing={settings.passing} sources={sources} resume={resume} />, "/settings"],
     ["Styleguide", () => <Styleguide />, "/styleguide"],
   ])("%s", (title, page, path) => {
@@ -172,7 +176,7 @@ describe("Applications groups", () => {
   const onlyApplied = () => jobs.filter((j) => !["offer", "interviewing"].includes(j.status))
 
   it("leaves out a stage with nothing in it", () => {
-    renderApp(<Applications />, "/applications", "", undefined, onlyApplied())
+    renderApp(<Applications overview={NOTHING_STORED} />, "/applications", "", undefined, onlyApplied())
     expect(heading("Applied")).toBeInTheDocument()
     expect(heading("Offer")).not.toBeInTheDocument()
     expect(heading("Interviewing")).not.toBeInTheDocument()
@@ -180,7 +184,7 @@ describe("Applications groups", () => {
   })
 
   it("still shows a stage you filtered to, even when it's empty", () => {
-    renderApp(<Applications />, "/applications", "stage=offer", undefined, onlyApplied())
+    renderApp(<Applications overview={NOTHING_STORED} />, "/applications", "stage=offer", undefined, onlyApplied())
     expect(heading("Offer")).toBeInTheDocument()
     expect(screen.getByText("None right now.")).toBeInTheDocument()
   })
@@ -188,17 +192,17 @@ describe("Applications groups", () => {
   it("doesn't say 'No applications yet' when every application is closed", () => {
     const onlyClosed = jobs.filter((j) => !["applied", "interviewing", "offer"].includes(j.status))
     expect(onlyClosed.some((j) => j.status === "closed")).toBe(true)
-    renderApp(<Applications />, "/applications", "", undefined, onlyClosed)
+    renderApp(<Applications overview={NOTHING_STORED} />, "/applications", "", undefined, onlyClosed)
     expect(screen.queryByText("No applications yet")).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: /^Closed/ })).toBeInTheDocument()
     cleanup()
-    renderApp(<Applications />, "/applications", "stage=closed", undefined, onlyClosed)
+    renderApp(<Applications overview={NOTHING_STORED} />, "/applications", "stage=closed", undefined, onlyClosed)
     expect(screen.queryByText("No applications yet")).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: /^Closed/ })).toHaveAttribute("aria-expanded", "true")
   })
 
   it("says there are no applications yet when there are none", () => {
-    renderApp(<Applications />, "/applications", "", undefined, jobs.filter((j) => !["applied", "interviewing", "offer", "closed"].includes(j.status)))
+    renderApp(<Applications overview={NOTHING_STORED} />, "/applications", "", undefined, jobs.filter((j) => !["applied", "interviewing", "offer", "closed"].includes(j.status)))
     expect(screen.getByText("No applications yet")).toBeInTheDocument()
     expect(heading("Applied")).not.toBeInTheDocument()
   })
