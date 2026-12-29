@@ -129,7 +129,7 @@ test("The browser's Back from About you leaves the job's own Back link as it was
   await open(page, "/settings")
   await open(page, `/job/${jobId}`)
   await expect(backLink(page)).toHaveText("Back to Settings")
-  await page.locator("a[data-about-you]").first().click()
+  await page.locator("main a[data-about-you]").first().click()
   await expect(page).toHaveURL(/about-you$/)
   await page.goBack()
   await expect(page).toHaveURL(new RegExp(`/job/${jobId}$`))

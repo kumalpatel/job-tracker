@@ -8,7 +8,7 @@ import { Lock } from "lucide-react"
 import { useId, useLayoutEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
-import { factDef, factLabel, FACTS, factSentence, type FactDef, type FactKey, type Facts } from "@/lib/answers-shared"
+import { factDef, factLabel, factSentence, type FactDef, type FactKey, type Facts } from "@/lib/answers-shared"
 import { formatDate } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
@@ -33,18 +33,14 @@ export const FACT_GROUPS: { title: string; keys: FactKey[] }[][] = [
 ]
 
 export function AboutYou({ facts, suggestions }: AboutYouInfo) {
-  const set = FACTS.filter((f) => facts[f.key]).length
   return (
     <>
-      <p className="mb-4 text-sm">
-        <span className="font-semibold tabular-nums">{set}</span> of {FACTS.length} set. Skip any you&apos;d rather answer yourself.
-      </p>
-      <div className="grid grid-cols-1 items-start gap-4 md:gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
         {FACT_GROUPS.map((column) => (
-          <div key={column[0].title} className="flex flex-col gap-4 md:gap-6">
+          <div key={column[0].title} className="flex flex-col gap-6 md:gap-8">
             {column.map((g) => (
-              <section key={g.title} aria-label={g.title} className="rounded-3xl border bg-card px-5 pt-5 pb-2 md:px-6 md:pt-6">
-                <h2 className={typeScale.sectionTitle}>{g.title}</h2>
+              <section key={g.title} aria-label={g.title} className="rounded-3xl border bg-card px-5 pt-5 pb-1 md:px-6 md:pt-6 md:pb-2">
+                <h2 className={typeScale.blockTitle}>{g.title}</h2>
                 <ul className="divide-y">
                   {g.keys.map((k) => (
                     <FactRow key={k} def={factDef(k)} facts={facts} suggestion={suggestions[k] ?? null} />
@@ -144,7 +140,7 @@ function FactRow({ def, facts, suggestion }: { def: FactDef; facts: Facts; sugge
     </>
   ) : null
   return (
-    <li data-hold={`fact:${def.key}`} className="pt-4 pb-2">
+    <li data-hold={`fact:${def.key}`} className="py-4">
       <h3 ref={home} id={titleId} tabIndex={-1} className="text-sm font-semibold outline-none">
         {def.question}
       </h3>

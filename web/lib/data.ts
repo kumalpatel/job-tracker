@@ -103,10 +103,18 @@ export async function getApplication(id: string): Promise<Application> {
   return { ...withDrafts(id, readQuestions(id, readTailored(id).latest?.questions ?? [])), facts: readFacts(), form: readForm(id) }
 }
 
-/** Whether a job in To apply asks for a fact About you doesn't have (or whose day has passed), for the dot in Settings. */
+/** Whether a job in To apply asks for a fact About you doesn't have (or whose day has passed), for the dot in the top bar. It's on every page, so a failed read only leaves the dot out. */
 export async function getFactNeeded(): Promise<boolean> {
   await connection()
-  return hostIsThisComputer(await headers()) && savedJobIds().some((id) => needsFact(readQuestions(id, readTailored(id).latest?.questions ?? []), readFacts(), localDay(new Date())))
+  if (!hostIsThisComputer(await headers())) return false
+  try {
+    const facts = readFacts()
+    const today = localDay(new Date())
+    return savedJobIds().some((id) => needsFact(readQuestions(id, readTailored(id).latest?.questions ?? []), facts, today))
+  } catch (e) {
+    console.error("[about-you] couldn't check for missing facts:", e instanceof Error ? e.name : "error")
+    return false
+  }
 }
 
 /** The About you page: what you've set, and what your resume library already says. */

@@ -3,8 +3,8 @@
 /**
  * One fact About you, as a control: a choice where possible, else a short text or a yearly range. The same
  * one on About you (its choices as chips) and under a question on the job page (as a menu). A choice saves when
- * picked; the rest have Save. `under` (About you) is the line below it, always there: an error or a hint takes its
- * place, so nothing further down moves.
+ * picked; the rest have Save. `under` (About you) is the line below it, only while it has something to say: an error or
+ * a hint takes its place. Once shown it stays ("Not set."), so clearing a fact never shortens the page.
  */
 import { Circle, CircleCheck } from "lucide-react"
 import { useId, useState } from "react"
@@ -33,6 +33,9 @@ export function FactControl({ factKey, value, today, busy, onSave, labelledBy, u
   const [dated, setDated] = useState(dating)
   if (dating && !dated) setDated(true)
   const [error, setError] = useState<string | null>(null)
+  const lined = !!error || (dating && !savedDate) || !!under
+  const [hadLine, setHadLine] = useState(lined)
+  if (lined && !hadLine) setHadLine(true)
   const errorId = useId()
   // The saved value changed (saved, cleared, Undo, another tab): show that.
   const [seen, setSeen] = useState(value)
@@ -107,7 +110,7 @@ export function FactControl({ factKey, value, today, busy, onSave, labelledBy, u
         </Select>
       )}
       {def.options && (dating || (chips && dated)) && (
-        <div className={cn("flex gap-2", !dating && "invisible")}>
+        <div className={cn("flex gap-2", !dating && !!value && "invisible")}>
           <Input type="date" min={today} value={first} onChange={(e) => type(setFirst, e.target.value)} onKeyDown={enter} aria-label="Start date" className="min-w-0 flex-1" {...field} />
           {saveButton}
         </div>
@@ -125,8 +128,8 @@ export function FactControl({ factKey, value, today, busy, onSave, labelledBy, u
           {saveButton}
         </div>
       )}
-      {(error || chips) && (
-        <div className={cn("flex items-center gap-x-1 text-sm", chips && "-mt-1 min-h-8")}>
+      {(error || (chips && (lined || hadLine))) && (
+        <div className={cn("flex items-center gap-x-1 text-sm", chips && "-mt-1 -mb-2 min-h-8")}>
           {error ? (
             <p id={errorId} role="alert" className="font-semibold text-destructive">
               {error}
@@ -134,7 +137,7 @@ export function FactControl({ factKey, value, today, busy, onSave, labelledBy, u
           ) : dating && !savedDate ? (
             <p className="text-muted-foreground">Pick a day, then Save.</p>
           ) : (
-            under
+            (under ?? <p className="text-muted-foreground">Not set.</p>)
           )}
         </div>
       )}

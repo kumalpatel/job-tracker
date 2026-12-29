@@ -53,7 +53,7 @@ export function saveFact(key: unknown, raw: unknown, setAt?: unknown, expect?: u
 }
 
 /**
- * What the resume library already says (library/rules.yaml `answers`), offered in Settings to confirm.
+ * What the resume library already says (library/rules.yaml `answers`), offered on About you to confirm.
  * Only read. It's three plain "key: value" lines, read as such: anything else is no suggestion.
  */
 export function librarySuggestions(): Partial<Record<FactKey, string>> {

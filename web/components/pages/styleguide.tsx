@@ -14,6 +14,7 @@ import { FlagNote, MatchRow, RepostChip, ToApplyRow } from "@/components/app/job
 import { LifecycleProvider, useLifecycle } from "@/components/app/lifecycle-provider"
 import { Block, Empty, MoreLink, PageHeader } from "@/components/app/page-parts"
 import { NAV, TopLink } from "@/components/app/shell"
+import { useReturnSpot } from "@/components/app/settings-spot"
 import { JustMoved, LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/status"
 import { kicker, press, shell, typeScale } from "@/components/app/styles"
 import { Timeline } from "@/components/app/timeline"
@@ -119,6 +120,7 @@ const RADII: { name: string; className: string; use: string }[] = [
 const STATUSES: Status[] = ["new", "saved", "applied", "interviewing", "offer", "closed", "skipped"]
 
 export function Styleguide() {
+  useReturnSpot()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
       <PageHeader title="Styleguide">

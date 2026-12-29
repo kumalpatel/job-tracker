@@ -18,6 +18,7 @@ import { DegreeNote, MatchRow, Meta, MoveBackMenu, MoveChip, TitleLink } from "@
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { useNextCheck } from "@/components/app/run-provider"
 import { Block, Empty, keepFocusAfter, PageHeader } from "@/components/app/page-parts"
+import { useReturnSpot } from "@/components/app/settings-spot"
 import { aboveRowLink, clickableRow, focusRing, press, shell, typeScale } from "@/components/app/styles"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -87,6 +88,7 @@ export function WorthMoving({ on }: { on: boolean }) {
 }
 
 function MovingOff() {
+  useReturnSpot()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
       <PageHeader title={MOVING_PLACE} />
@@ -102,6 +104,7 @@ function MovingOff() {
 }
 
 function MatchesPage({ kind }: { kind: Kind }) {
+  useReturnSpot()
   const K = KINDS[kind]
   const L = useLifecycle()
   const { aging, cutoff } = L

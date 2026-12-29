@@ -56,7 +56,7 @@ Once the code expects the new version, every program refuses the old database un
 - **Which kind** a question is comes from its wording, on the Mac (`web/lib/answers-shared.ts`). Legal and personal wins over everything else, and the net is wide on purpose.
 - **Answers from facts** are worked out when the page is shown, never stored, so changing a fact changes every job. Each is a whole true sentence, never a bare Yes or No, because a question can be asked either way round. A fact only fills in ways of asking that its sentence directly answers; a question about the past, another person or another country gets none.
 - **Facts:** the ones in How it will work, plus three the real questions showed: where you live, living near an airport, and identity checks.
-- **Where:** About you is its own page (`/about-you`), opened from a text link beside Settings' title. It's a profile, not a setting (Kumal, Dec 28, 2026). The old address, `/settings/about-you`, still works.
+- **Where:** About you is its own page (`/about-you`), opened from a person icon beside the Settings gear in the top bar. It's a profile, not a setting (Kumal, Dec 28, 2026). The old address, `/settings/about-you`, still works.
 - **Saving** goes through one route (`/api/answers`), not a server action: the dev server writes server actions' arguments to its log.
 - **Only education** from `rules.yaml` is sent to Claude. The other answers there are offered in About you, to confirm.
 

@@ -11,6 +11,7 @@ import { ResumeButton, ResumeChip, useResumeStatus, WaitingWhy } from "@/compone
 import { DegreeNote, justSavedLabel, MarkAppliedButton, MoveBackMenu, MoveChip, PostingButton, TitleLink, useSavedWhen } from "@/components/app/job-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Empty, MoreLink, PageHeader } from "@/components/app/page-parts"
+import { useReturnSpot } from "@/components/app/settings-spot"
 import { JustMoved, Score } from "@/components/app/status"
 import { aboveRowLink, clickableCard, shell } from "@/components/app/styles"
 import { salaryText } from "@/lib/format"
@@ -20,6 +21,7 @@ import type { Job } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 export function ToApply({ resumes }: { /** Each job's tailored resume, by job id (read per request); undefined while it loads, so no chip guesses. */ resumes?: Record<string, ToApplyResume> }) {
+  useReturnSpot(!!resumes)
   const { lists, counts } = useLifecycle()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>

@@ -1,5 +1,15 @@
+import { connection } from "next/server"
+
 import { addQuestions, saveAnswer, saveFact, setRemoved, setRequired, type AnswersResult } from "@/lib/answers"
-import { fromThisApp, jsonBody } from "@/lib/same-origin"
+import { getFactNeeded } from "@/lib/data"
+import { fromThisApp, jsonBody, onThisComputer } from "@/lib/same-origin"
+
+/** Whether a saved job needs a fact that isn't set, for the dot in the top bar: only yes or no, never which. */
+export async function GET(req: Request) {
+  await connection() // read per request, never prerendered
+  if (!onThisComputer(req.headers)) return Response.json({ error: "not from this app" }, { status: 403 })
+  return Response.json({ needed: await getFactNeeded() }, { headers: { "Cache-Control": "no-store" } })
+}
 
 /**
  * Every save of an application answer or a fact About you. A route, not a server action: `next dev`

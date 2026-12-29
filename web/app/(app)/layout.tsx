@@ -7,7 +7,7 @@ import { RunProvider } from "@/components/app/run-provider"
 import { Shell } from "@/components/app/shell"
 import { TailorProvider } from "@/components/app/tailor-provider"
 import { addPerson, editDraft, markInterviewedAction, removePerson, restorePerson, setPersonStatus, settleFollowupAction, startDraftWriting, undoFollowupAction, undoInterviewedAction, saveNotYet, saveOpened, saveSettings, saveStatus, pickEmailJob, putAwayEmail, revertEmailAction, setDailyRun, setEmailOn, startEmail, undoEmailApplied, startRefresh, startRescore, restartTailoring, startTailoring, startTopMatches, undoActions } from "@/lib/actions"
-import { getEmailState, getJobs, getLastRun, getOpened, getSchedule, getSettings, getToday } from "@/lib/data"
+import { getEmailState, getFactNeeded, getJobs, getLastRun, getOpened, getSchedule, getSettings, getToday } from "@/lib/data"
 
 const writes = { saveStatus, undoActions, saveOpened, saveNotYet, saveSettings }
 const runWrites = { startRefresh, startRescore, setDailyRun }
@@ -25,14 +25,16 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
 }
 
 async function WithData({ children }: { children: React.ReactNode }) {
-  const [jobs, settings, today, lastRun, opened, schedule, email] = await Promise.all([getJobs(), getSettings(), getToday(), getLastRun(), getOpened(), getSchedule(), getEmailState()])
+  const [jobs, settings, today, lastRun, opened, schedule, email, factNeeded] = await Promise.all([getJobs(), getSettings(), getToday(), getLastRun(), getOpened(), getSchedule(), getEmailState(), getFactNeeded()])
   return (
     <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff} opened={opened} writes={writes}>
       <RunProvider schedule={schedule} jobs={jobs} writes={runWrites} filtersPending={settings.filtersPending}>
         <TailorProvider start={startTailoring} startBatch={startTopMatches} restart={restartTailoring}>
           <EmailProvider initial={email} writes={emailWrites}>
             <OutreachProvider writes={outreachWrites}>
-              <Shell moving={settings.filters.worthMoving}>{children}</Shell>
+              <Shell moving={settings.filters.worthMoving} factNeeded={{ needed: factNeeded }}>
+                {children}
+              </Shell>
             </OutreachProvider>
           </EmailProvider>
         </TailorProvider>

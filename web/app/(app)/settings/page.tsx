@@ -4,7 +4,7 @@ import { Suspense } from "react"
 
 import { SettingsPage } from "@/components/pages/settings"
 import { resumeCompany, saveFilters, saveSource, saveTailorBatch } from "@/lib/actions"
-import { getFactNeeded, getResume, getSettings, getSources, getTailorBatch } from "@/lib/data"
+import { getResume, getSettings, getSources, getTailorBatch } from "@/lib/data"
 import { onThisComputer } from "@/lib/same-origin"
 import { upgradeOutdatedSchedule } from "@/lib/schedule"
 
@@ -25,7 +25,7 @@ async function WithData() {
   // A daily-check file from before overnight tailoring is brought up to date in the background,
   // only when Settings is opened on this computer (like the daily-run switch, lib/actions.ts).
   if (onThisComputer(await headers())) void upgradeOutdatedSchedule()
-  const [settings, sources, resume, tailorBatch, factNeeded] = await Promise.all([getSettings(), getSources(), getResume(), getTailorBatch(), getFactNeeded()])
+  const [settings, sources, resume, tailorBatch] = await Promise.all([getSettings(), getSources(), getResume(), getTailorBatch()])
   return (
     <SettingsPage
       filters={settings.filters}
@@ -36,7 +36,6 @@ async function WithData() {
       sources={sources}
       resume={resume}
       tailorBatch={tailorBatch}
-      factNeeded={factNeeded}
       writes={writes}
     />
   )

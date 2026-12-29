@@ -2,7 +2,7 @@
 
 /**
  * Settings: What to look for (filters + score cutoff), Untouched jobs (aging), Where jobs come
- * from, and Your resume, with a link to About you (/about-you) beside the title. Each shows a live "Right now: …" count where it changes the lists.
+ * from, and Your resume. Each shows a live "Right now: …" count where it changes the lists.
  *
  * The cutoff and aging rule change the lists live and are saved to the database. The filters
  * (most years a job can require, places, remote) are saved too and read by every run: a change
@@ -11,15 +11,14 @@
  * decide what the next check reads. "Where jobs come from" shows how each source did on the last
  * check and the daily 7:00 switch. A check is started from Refresh in the top bar.
  */
-import { ArrowRight, CircleCheck, CircleDashed, CirclePause, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
-import Link from "next/link"
+import { CircleCheck, CircleDashed, CirclePause, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { EmailSettings } from "@/components/app/email-settings"
 import { PageHeader } from "@/components/app/page-parts"
 import { useRun } from "@/components/app/run-provider"
-import { openAboutYou, useReturnSpot } from "@/components/app/settings-spot"
+import { useReturnSpot } from "@/components/app/settings-spot"
 import { batchWhen } from "@/components/app/tailored-batch"
 import { useTailor } from "@/components/app/tailor-provider"
 import { WhereChip } from "@/components/app/where-chip"
@@ -36,7 +35,6 @@ import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
 import { BATCH_MAX, batchHeadline, batchStep, batchStopped, pauseByHand, pauseRest, type TailorBatchInfo } from "@/lib/tailor-shared"
-import { ROUTES } from "@/lib/routes"
 import type { Filters, HiddenJob, PausedCompany, Resume, SourceInfo, SourceKey } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -60,7 +58,6 @@ export function SettingsPage({
   sources,
   resume,
   tailorBatch,
-  factNeeded,
   writes,
 }: {
   filters: Filters
@@ -76,8 +73,6 @@ export function SettingsPage({
   resume: Resume
   /** Resume tailoring; without it (the styleguide) the card isn't shown. */
   tailorBatch?: TailorBatchInfo
-  /** A job in To apply asks for a fact About you doesn't have; undefined (the styleguide) leaves the link out. */
-  factNeeded?: boolean
   writes?: SettingsWrites
 }) {
   const { cutoff, counts } = useLifecycle()
@@ -92,7 +87,7 @@ export function SettingsPage({
   useReturnSpot()
   return (
     <main className={cn(shell, "flex-1 pt-6 pb-16 md:pt-10")}>
-      <PageHeader title="Settings" beside={factNeeded !== undefined && <AboutYouLink needed={factNeeded} />}>
+      <PageHeader title="Settings">
         What to look for, your resume, email, tailoring, where jobs come from and how long untouched jobs stay.
       </PageHeader>
 
@@ -181,24 +176,12 @@ function SalesHidden({ jobs, updating, stale }: { jobs: HiddenJob[]; updating: b
 function Card({ id, title, note, children }: { id: string; title: string; note: string; children: React.ReactNode }) {
   return (
     <section id={id} aria-labelledby={`${id}-h`} className="scroll-mt-20 rounded-3xl border bg-card p-5 md:p-6">
-      <h2 id={`${id}-h`} className="text-2xl font-black tracking-tight">
+      <h2 id={`${id}-h`} className={typeScale.blockTitle}>
         {title}
       </h2>
       <p className="mb-5 text-sm text-muted-foreground">{note}</p>
       {children}
     </section>
-  )
-}
-
-/** About you is its own page. The dot: a job in To apply asks for a fact it doesn't have yet. */
-function AboutYouLink({ needed }: { needed: boolean }) {
-  return (
-    <Link href={ROUTES.aboutYou} onClick={openAboutYou} data-about-you className={cn("inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-sm text-sm font-semibold text-brand underline-offset-4 hover:underline", focusRing)}>
-      {needed && <span className="size-2 rounded-full bg-warning" title="A saved job needs a fact that isn't set" aria-hidden />}
-      About you
-      {needed && <span className="sr-only">, a saved job needs a fact that isn&apos;t set</span>}
-      <ArrowRight className="size-4" aria-hidden />
-    </Link>
   )
 }
 

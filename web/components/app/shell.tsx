@@ -2,13 +2,13 @@
 
 /**
  * Top bar (1024px and up), bottom tab bar (below 1024px), the "Did you apply?" check-in and the
- * action toast. Same on every page. Settings is an icon button in the top bar on every width
- * (DESIGN.md, Six places, one line), so the labelled nav has room for Worth moving for.
+ * action toast. Same on every page. About you and Settings are icon buttons in the top bar on every
+ * width (DESIGN.md, Six places, one line), so the labelled nav has room for Worth moving for.
  */
-import { Bookmark, ChartNoAxesGantt, House, Luggage, RefreshCw, Search, Settings, Sparkles, type LucideIcon } from "lucide-react"
+import { Bookmark, ChartNoAxesGantt, House, Luggage, RefreshCw, Search, Settings, Sparkles, UserRound, type LucideIcon } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { Suspense } from "react"
+import { Suspense, useEffect, useId, useRef, useState } from "react"
 
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -23,6 +23,7 @@ import { useLifecycle } from "./lifecycle-provider"
 import { useRun, useRunProgress } from "./run-provider"
 import { SearchProvider, useSearch } from "./search"
 import { HistoryTracker } from "./nav-history"
+import { openAboutYou } from "./settings-spot"
 import { StepMemoryProvider } from "./step-memory"
 import { focusRing, press, shell } from "./styles"
 
@@ -50,13 +51,16 @@ export const NAV: NavItem[] = [
 /** The nav items to show: Worth moving for only while its Settings switch is on. */
 const navFor = (moving: boolean) => NAV.filter((n) => moving || !n.moving)
 
-/** `moving`: the Worth moving for switch in Settings (its nav item shows only while it's on). */
-export function Shell({ children, moving = true }: { children: React.ReactNode; moving?: boolean }) {
+/**
+ * `moving`: the Worth moving for switch in Settings (its nav item shows only while it's on).
+ * `factNeeded`: whether a job in To apply asks for a fact About you doesn't have (the dot on its icon). A new object each time the server reads it.
+ */
+export function Shell({ children, moving = true, factNeeded }: { children: React.ReactNode; moving?: boolean; factNeeded?: FactNeeded }) {
   return (
     <StepMemoryProvider>
       <HistoryTracker />
       <SearchProvider>
-        <TopBar moving={moving} />
+        <TopBar moving={moving} factNeeded={factNeeded} />
         <div className={cn(shell, "empty:hidden")}>
           <CheckInPrompt className="mt-4" />
         </div>
@@ -97,7 +101,7 @@ function Toast({ pathname }: { pathname: string }) {
 
 const isActive = (href: string, pathname: string | null) => !!pathname && (href === ROUTES.home ? pathname === href : pathname.startsWith(href))
 
-function TopBar({ moving }: { moving: boolean }) {
+function TopBar({ moving, factNeeded }: { moving: boolean; factNeeded?: FactNeeded }) {
   const { open } = useSearch()
   return (
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
@@ -112,12 +116,12 @@ function TopBar({ moving }: { moving: boolean }) {
           {/* From 1280px. One line, centred on the controls; a long run stage is cut with "…" at 1280–1535px (the tooltip has it all). */}
           <RunLabel />
           <RefreshButton />
-          {/* Looks like a search field; opens the search dialog. 192px from 640px and 1280px, 288px from 1536px; icon-only on small phones and at 1024–1279px, so the nav fits. */}
+          {/* Looks like a search field; opens the search dialog. 192px from 640px and 1280px, 256px from 1536px; icon-only on small phones and at 1024–1279px, so the nav fits. */}
           <Button
             variant="outline"
             onClick={open}
             className={cn(
-              "ml-2 w-9 bg-card px-0 font-normal text-muted-foreground sm:w-48 sm:justify-start sm:px-3 lg:w-9 lg:justify-center lg:px-0 xl:w-48 xl:justify-start xl:px-3 2xl:w-72",
+              "ml-2 w-9 bg-card px-0 font-normal text-muted-foreground sm:w-48 sm:justify-start sm:px-3 lg:w-9 lg:justify-center lg:px-0 xl:w-48 xl:justify-start xl:px-3 2xl:w-64",
               press,
             )}
             aria-keyshortcuts="Meta+K Control+K /"
@@ -128,8 +132,8 @@ function TopBar({ moving }: { moving: boolean }) {
             {/* From 1280px only: at 1024px the nav needs the room. */}
             <Kbd className="hidden xl:inline-flex">⌘K</Kbd>
           </Button>
-          <Suspense fallback={<SettingsButton pathname={null} />}>
-            <WithPathname>{(p) => <SettingsButton pathname={p} />}</WithPathname>
+          <Suspense fallback={<PageButtons pathname={null} factNeeded={factNeeded} />}>
+            <WithPathname>{(p) => <PageButtons pathname={p} factNeeded={factNeeded} />}</WithPathname>
           </Suspense>
           <ThemeToggle />
         </div>
@@ -197,28 +201,103 @@ function RefreshButton() {
   )
 }
 
-/** Settings, as a 36px icon button with a tooltip; on /settings it has the nav's active look. */
-function SettingsButton({ pathname }: { pathname: string | null }) {
-  const active = isActive(ROUTES.settings, pathname)
+type FactNeeded = { needed: boolean }
+
+/**
+ * Whether the dot shows. The layout's answer isn't read again as you move between pages, and a question can
+ * arrive in the background, so it's asked for on each new page and on coming back to the tab. What the server
+ * sends with a reload of the page is newer, and wins.
+ */
+function useFactNeeded(sent: FactNeeded | undefined, pathname: string | null): boolean {
+  const [read, setRead] = useState<{ over: FactNeeded; needed: boolean } | null>(null)
+  const latest = useRef(sent)
+  useEffect(() => {
+    latest.current = sent
+  }, [sent])
+  const shown = useRef(pathname)
+  useEffect(() => {
+    const ask = async () => {
+      const over = latest.current
+      if (!over || document.visibilityState !== "visible") return
+      try {
+        const r = await fetch("/api/answers", { cache: "no-store" })
+        if (r.ok) setRead({ over, needed: ((await r.json()) as FactNeeded).needed })
+      } catch {}
+    }
+    if (shown.current !== pathname) void ask()
+    shown.current = pathname
+    document.addEventListener("visibilitychange", ask)
+    return () => document.removeEventListener("visibilitychange", ask)
+  }, [pathname])
+  return !!sent && (read?.over === sent ? read.needed : sent.needed)
+}
+
+/** About you and Settings, side by side. */
+function PageButtons({ pathname, factNeeded }: { pathname: string | null; factNeeded?: FactNeeded }) {
+  const needed = useFactNeeded(factNeeded, pathname)
+  return (
+    <>
+      <PageButton
+        href={ROUTES.aboutYou}
+        label="About you"
+        icon={UserRound}
+        active={isActive(ROUTES.aboutYou, pathname)}
+        note={needed ? "A saved job needs a fact that isn't set." : undefined}
+        // Remembers where you were, for About you's back link.
+        onClick={openAboutYou}
+        data-about-you
+      />
+      <PageButton href={ROUTES.settings} label="Settings" icon={Settings} active={isActive(ROUTES.settings, pathname)} />
+    </>
+  )
+}
+
+/** A page as a 36px icon button with a tooltip; on that page it has the nav's active look. `note`: a dot on the icon, and what it means for screen readers. */
+function PageButton({
+  href,
+  label,
+  icon: Icon,
+  active,
+  note,
+  onClick,
+  ...link
+}: { href: string; label: string; icon: LucideIcon; active: boolean; note?: string; onClick?: React.MouseEventHandler; "data-about-you"?: boolean }) {
+  const noteId = useId()
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <Link
-            href={ROUTES.settings}
-            aria-label="Settings"
+            {...link}
+            href={href}
+            onClick={(e) => {
+              // Pressed on its own page, it does nothing: going to the same page again can jump to the top.
+              if (active && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) e.preventDefault()
+              else onClick?.(e)
+            }}
+            aria-label={label}
+            aria-describedby={note ? noteId : undefined}
             aria-current={active ? "page" : undefined}
             className={cn(
               buttonVariants({ variant: "ghost", size: "icon" }),
               press,
-              active ? "bg-brand/10 text-brand hover:bg-brand/10 hover:text-brand" : "text-muted-foreground hover:text-foreground",
+              "relative",
+              active ? "bg-brand/10 text-brand hover:bg-brand/10 hover:text-brand dark:hover:bg-brand/10" : "text-muted-foreground hover:text-foreground",
             )}
           />
         }
       >
-        <Settings className={cn(active && "fill-brand/25")} aria-hidden />
+        <Icon className={cn(active && "fill-brand/25")} aria-hidden />
+        {note && (
+          <>
+            <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-warning" aria-hidden />
+            <span id={noteId} className="sr-only">
+              {note}
+            </span>
+          </>
+        )}
       </TooltipTrigger>
-      <TooltipContent side="bottom">Settings</TooltipContent>
+      <TooltipContent side="bottom">{label}</TooltipContent>
     </Tooltip>
   )
 }

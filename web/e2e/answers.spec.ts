@@ -1,9 +1,10 @@
 /**
- * Application questions on the job page and About you (its own page, opened from Settings): paste, write, edit and copy; answers
+ * Application questions on the job page and About you (its own page, opened from the top bar): paste, write, edit and copy; answers
  * outlast a reload; a fact given on one job fills in the others; and the page never moves by itself.
  */
 import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 
 import { expect, test, type Page } from "@playwright/test"
 
@@ -112,6 +113,12 @@ for (const width of [1280, 390]) {
     await page.goto("/about-you", { waitUntil: "networkidle" })
     const r = fact(page, "relocation")
     const next = fact(page, "travel")
+    // No blank line under a fact that isn't set: the same space below its choices as above its question.
+    for (const key of ["airport", "public_trust", "travel"]) {
+      const li = (await fact(page, key).boundingBox())!
+      const chip = (await fact(page, key).getByRole("button").last().boundingBox())!
+      expect(li.y + li.height - chip.y - chip.height).toBeLessThanOrEqual(17)
+    }
     await expect(r.getByText(/^Set /)).toHaveCount(0)
     const use = r.getByRole("button", { name: "Use this for Relocation" })
     await scrollTo(page, use)
@@ -141,13 +148,11 @@ for (const width of [1280, 390]) {
     await expect(toast(page, "Cleared")).toBeVisible()
 
     const money = fact(page, "salary")
-    const tall = (await money.boundingBox())!.height
     await money.getByLabel(/Lowest/).fill("110,000")
     await money.getByLabel(/Highest/).fill("90,000")
     await money.getByRole("button", { name: "Save" }).click()
     await expect(money.getByRole("alert")).toBeVisible()
-    // The error takes the line that's always there: the next question didn't move.
-    expect(Math.abs((await money.boundingBox())!.height - tall)).toBeLessThanOrEqual(1)
+    const tall = (await money.boundingBox())!.height
     await money.getByLabel(/Highest/).fill("$120,000")
     await money.getByRole("button", { name: "Save" }).click()
     await expect(toast(page, "Salary range: $110,000 to $120,000")).toBeVisible()
@@ -156,26 +161,74 @@ for (const width of [1280, 390]) {
       await expect(fact(page, key).getByText(/^Set /)).toHaveCount(0)
       await expect(fact(page, key).getByRole("heading")).toBeFocused()
     }
+    // Cleared: its line stays, with words in it, so the page never gets shorter under you.
+    await expect(money.getByText("Not set.")).toBeVisible()
+    expect(Math.abs((await money.boundingBox())!.height - tall)).toBeLessThanOrEqual(1)
   })
 
-  test(`Settings links to About you beside its title at ${width}px, and Back returns to where you came from`, async ({ page }) => {
+  test(`The top bar's About you matches the gear at ${width}px, and Back returns to where you came from`, async ({ page }) => {
     await page.setViewportSize({ width, height: 600 })
     await page.goto("/settings", { waitUntil: "networkidle" })
     const main = page.getByRole("main")
-    const link = main.getByRole("link", { name: /^About you/ })
-    await expect(link).toHaveCount(1)
-    const [title, at] = [(await main.getByRole("heading", { level: 1 }).boundingBox())!, (await link.boundingBox())!]
-    expect(at.x).toBeGreaterThan(title.x + title.width - 1)
-    expect(Math.abs(at.y + at.height / 2 - (title.y + title.height / 2))).toBeLessThan(title.height / 2)
-    await expect(link).toHaveAccessibleName(/a saved job needs a fact/)
-    await link.press("Enter")
-    await page.waitForURL((u) => u.pathname === "/about-you")
-    await expect(page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "About you" })).toHaveCount(0)
-    await page.getByRole("link", { name: "Back to Settings" }).click()
-    await page.waitForURL((u) => u.pathname === "/settings")
-    await expect(link).toBeFocused()
-    await noSideScroll(page)
+    await expect(main.getByRole("link", { name: /About you/ })).toHaveCount(0)
+    const bar = page.getByRole("banner")
+    const link = bar.getByRole("link", { name: "About you", exact: true })
+    const gear = bar.getByRole("link", { name: "Settings", exact: true })
+    const look = (el: Element) => {
+      const [s, i] = [getComputedStyle(el), getComputedStyle(el.querySelector("svg")!)]
+      return [s.width, s.height, s.color, s.backgroundColor, s.borderRadius, i.width, i.height, i.strokeWidth, i.fill]
+    }
+    const [selected, plain] = [await gear.evaluate(look), await link.evaluate(look)]
+    expect(selected).not.toEqual(plain)
+    // Right beside it, with the same gap as between the gear and the theme button, all on one line.
+    const boxes = await Promise.all([link, gear, bar.getByRole("button", { name: /light and dark/ })].map(async (l) => (await l.boundingBox())!))
+    expect(boxes[1].x - boxes[0].x - boxes[0].width).toBe(boxes[2].x - boxes[1].x - boxes[1].width)
+    expect(new Set(boxes.map((b) => b.y)).size).toBe(1)
+    await expect(link).toHaveAccessibleDescription(/a saved job needs a fact/i)
 
+    // Pressing the gear on Settings keeps the page where it is.
+    await page.evaluate(() => window.scrollTo({ top: 200, behavior: "instant" }))
+    await gear.click()
+    await page.waitForTimeout(300)
+    expect(await page.evaluate(() => window.scrollY)).toBe(200)
+
+    // From any page, at the same spot, with the page's own way back.
+    // A short window, so every page is long enough to scroll.
+    await page.setViewportSize({ width, height: 400 })
+    for (const [url, name] of [["/settings", "Settings"], ["/", "Home"], ["/new", "New matches"], ["/moving", "Worth moving for"], ["/to-apply", "To apply"], ["/applications?stage=applied", "Applications · Applied"], [jobUrl(), null]] as [string, string | null][]) {
+      await page.goto(url, { waitUntil: "networkidle" })
+      await page.evaluate(() => window.scrollTo({ top: 150, behavior: "instant" }))
+      const y = await page.evaluate(() => window.scrollY)
+      expect(y, `${url} is long enough to scroll`).toBeGreaterThan(0)
+      await link.click()
+      await page.waitForURL((u) => u.pathname === "/about-you")
+      await expect(page.getByRole("heading", { level: 1, name: "About you" })).toBeVisible()
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+      await expect(link).toHaveAttribute("aria-current", "page")
+      await page.mouse.move(5, 300)
+      await expect.poll(() => link.evaluate(look)).toEqual(selected)
+      await expect.poll(() => gear.evaluate(look)).toEqual(plain)
+      // Pressing it again keeps the way back, and the page where it is.
+      await page.evaluate(() => window.scrollTo({ top: 200, behavior: "instant" }))
+      await link.click()
+      await page.waitForTimeout(300)
+      expect(await page.evaluate(() => window.scrollY)).toBe(200)
+      await page.getByRole("link", { name: name ? `Back to ${name}` : /^Back to/, exact: true }).evaluate((el: HTMLElement) => el.click())
+      await page.waitForURL((u) => u.pathname + u.search === url)
+      await expect(link).toBeFocused()
+      await expect.poll(() => page.evaluate(() => window.scrollY), { message: `spot on ${url}` }).toBe(y)
+      await noSideScroll(page)
+      // The browser's Back to About you, and its back link again: still the same spot.
+      if (url === "/new") {
+        await page.goBack()
+        await page.waitForURL((u) => u.pathname === "/about-you")
+        await page.getByRole("link", { name: "Back to New matches", exact: true }).evaluate((el: HTMLElement) => el.click())
+        await page.waitForURL((u) => u.pathname === url)
+        await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(y)
+      }
+    }
+
+    await page.setViewportSize({ width, height: 600 })
     // From a job's question: back to that question, even after a reload and a change.
     await page.goto(jobUrl(), { waitUntil: "networkidle" })
     const q = row(page, "less than 10%")
@@ -207,6 +260,34 @@ for (const width of [1280, 390]) {
     }
   })
 }
+
+test("The dot goes when the last missing fact is set, and comes when a question arrives in the background", async ({ page }) => {
+  const link = page.getByRole("banner").getByRole("link", { name: "About you", exact: true })
+  const said = /a saved job needs a fact/i
+  await page.goto("/about-you", { waitUntil: "networkidle" })
+  await expect(link).toHaveAccessibleDescription(said)
+  // The two facts the posting asks for.
+  await fact(page, "travel").getByRole("button", { name: "Any amount" }).click()
+  await expect(toast(page, "Travel for work: Any amount")).toBeVisible()
+  await fact(page, "camera").getByRole("button", { name: "Yes" }).click()
+  await expect(link).toHaveAccessibleDescription("")
+  const db = new DatabaseSync(process.env.E2E_DB!)
+  try {
+    db.prepare("INSERT INTO application_questions (job_id, key, text, source, created_at) VALUES (?, 'dot-test', 'Do you live near an international airport?', 'form', '2026-12-28T00:00:00+00:00')").run(Number(process.env.E2E_QUESTIONS_JOB))
+    await page.getByRole("link", { name: "To apply" }).first().click()
+    await page.waitForURL("**/to-apply")
+    await expect(link).toHaveAccessibleDescription(said)
+  } finally {
+    db.prepare("DELETE FROM application_questions WHERE key = 'dot-test'").run()
+    db.close()
+  }
+  await page.goto("/about-you", { waitUntil: "networkidle" })
+  for (const [key, label] of [["travel", "Travel for work"], ["camera", "Being on camera"]]) {
+    await fact(page, key).getByRole("button", { name: `Clear ${label}` }).click()
+    await expect(fact(page, key).getByText("Not set.")).toBeVisible()
+  }
+  await expect(link).toHaveAccessibleDescription(said)
+})
 
 test("the old address of About you still works", async ({ page }) => {
   await page.goto("/settings/about-you")

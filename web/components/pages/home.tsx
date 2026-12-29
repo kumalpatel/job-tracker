@@ -16,6 +16,7 @@ import { FollowupsDue } from "@/components/app/outreach-parts"
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { useNextCheck, useRun } from "@/components/app/run-provider"
 import { Block, Empty, PageHeader } from "@/components/app/page-parts"
+import { useReturnSpot } from "@/components/app/settings-spot"
 import { TailoredBatch } from "@/components/app/tailored-batch"
 import { focusRing, shell, STATUS_STYLE, typeScale } from "@/components/app/styles"
 import { Timeline } from "@/components/app/timeline"
@@ -43,6 +44,7 @@ export function Home({
   /** Each To apply job's resume, by job id; undefined while it loads. */
   resumes?: Record<string, ToApplyResume>
 }) {
+  useReturnSpot(!!resumes)
   const L = useLifecycle()
   const { lists, counts } = L
   const nextCheck = useNextCheck()

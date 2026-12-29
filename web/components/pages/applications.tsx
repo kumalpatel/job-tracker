@@ -12,6 +12,7 @@ import { useId, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
 import { Empty, PageHeader } from "@/components/app/page-parts"
+import { useReturnSpot } from "@/components/app/settings-spot"
 import { focusRing, press, shell, STATUS_STYLE } from "@/components/app/styles"
 import { TimelineFrame, TimelineRow } from "@/components/app/timeline"
 import { APPLICATION_STAGES, isStage, STATUS_LABEL, type ApplicationStage } from "@/lib/lifecycle"
@@ -22,6 +23,7 @@ import { cn } from "@/lib/utils"
 const GROUPS: ApplicationStage[] = ["offer", "interviewing", "applied"]
 
 export function Applications() {
+  useReturnSpot()
   const params = useSearchParams()
   const router = useRouter()
   const { lists, counts } = useLifecycle()

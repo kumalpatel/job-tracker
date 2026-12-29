@@ -88,6 +88,41 @@ describe("every page renders its heading", () => {
   })
 })
 
+describe("About you in the top bar", () => {
+  const show = (pathname: string, factNeeded?: boolean) => {
+    nav.pathname = pathname
+    render(
+      <LifecycleProvider jobs={jobs} today={today} lastRun={lastRun} aging={settings.aging} cutoff={settings.cutoff}>
+        <RunProvider schedule={{ on: true, time: "7:00 AM" }} jobs={jobs}>
+          <Shell factNeeded={factNeeded === undefined ? undefined : { needed: factNeeded }}>page</Shell>
+        </RunProvider>
+      </LifecycleProvider>,
+    )
+    return { about: screen.getByRole("link", { name: "About you" }), gear: screen.getByRole("link", { name: "Settings" }) }
+  }
+
+  it("shows a dot only while a saved job needs a fact, and says so to screen readers", () => {
+    const { about } = show("/", true)
+    expect(about.querySelector(".bg-warning")).toBeInTheDocument()
+    expect(about).toHaveAccessibleDescription("A saved job needs a fact that isn't set.")
+    cleanup()
+    const none = show("/", false).about
+    expect(none.querySelector(".bg-warning")).toBeNull()
+    expect(none).not.toHaveAttribute("aria-describedby")
+  })
+
+  it("looks the same as the gear, selected or not", () => {
+    const on = show("/about-you")
+    const [aboutOn, gearOff] = [on.about.className, on.gear.className]
+    expect(on.about).toHaveAttribute("aria-current", "page")
+    expect(on.gear).not.toHaveAttribute("aria-current")
+    cleanup()
+    const off = show("/settings")
+    expect(off.gear.className).toBe(aboutOn)
+    expect(off.about.className).toBe(gearOff)
+  })
+})
+
 describe("Save with Undo", () => {
   it("moves a job to To apply and back, and says so", () => {
     renderApp(<Home />)
