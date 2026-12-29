@@ -21,6 +21,7 @@ import { LifecycleSteps, Score, StatusChip, TierChip } from "@/components/app/st
 import { AppliedFromEmail, EmailSuggestion, JobEmails } from "@/components/app/email-parts"
 import { NeedsAnswersChip, TailoredSection } from "@/components/app/tailored-section"
 import { MarkInterviewed, ReachOut } from "@/components/app/outreach-parts"
+import { HereLine } from "@/components/app/overview-parts"
 import { chip, focusRing, kicker, press, shell, typeScale } from "@/components/app/styles"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -31,6 +32,7 @@ import { ADDED_PLACE, dateOf, isApplication, isFrom, isLockedRepost, MOVING_PLAC
 import { backTo, fromLink, HOME_BACK, homeOf, jobHref, readListFilter } from "@/lib/routes"
 import type { EmailItem } from "@/lib/email-shared"
 import { canMarkInterviewed, reachesOut, type Outreach } from "@/lib/outreach-shared"
+import type { Person } from "@/lib/overview-shared"
 import type { Tailored } from "@/lib/tailor-shared"
 import type { Job, Status } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -39,7 +41,7 @@ import { cn } from "@/lib/utils"
  * `about` is the posting's description and `tailored` its tailored resume, both loaded by the route
  * for this one job (lists don't carry them).
  */
-export function JobPage({ id, about, tailored, emails = [], outreach, application }: { id: string; about?: string; tailored?: Tailored; emails?: EmailItem[]; outreach?: Outreach; application?: Application }) {
+export function JobPage({ id, about, tailored, emails = [], outreach, application, people = [] }: { id: string; about?: string; tailored?: Tailored; emails?: EmailItem[]; outreach?: Outreach; application?: Application; /** Who you've contacted at this company, or one with nearly its name. */ people?: Person[] }) {
   const params = useSearchParams()
   const L = useLifecycle()
   const job = L.get(id)
@@ -95,6 +97,7 @@ export function JobPage({ id, about, tailored, emails = [], outreach, applicatio
               {!job.added.checkable && `The tracker can't check if this posting is still open. ${job.status === "new" ? "Skip it" : "Choose Not interested"} when it's gone.`}
             </p>
           )}
+          <HereLine job={job} people={people} />
           <OpenedReminder job={job} />
         </header>
 
