@@ -21,11 +21,26 @@ The first run that scores jobs downloads the scoring model (`all-MiniLM-L6-v2`, 
 ## Run it
 
 ```bash
-cd web
-npm run dev                  # the dashboard, at http://127.0.0.1:3000
+./dashboard update           # build it and start it, at http://127.0.0.1:3000
 ```
 
-The dashboard listens on 127.0.0.1 only, because it can start runs and change the daily schedule. `npm run build && npm start` runs the production build the same way.
+After that it starts by itself when you log in and comes back if it crashes; no terminal tab stays open. From the project folder:
+
+| Command | What it does |
+| --- | --- |
+| `./dashboard update` | Builds the code as it is now, then switches over. If the build fails, the old version keeps running and it says why. If the new one doesn't start, it goes back to the last one that worked. |
+| `./dashboard status` | Is it running, which version, and has the code changed since it was built |
+| `./dashboard stop` | Stops it until you start it or log in again |
+| `./dashboard start` | Starts it |
+| `./dashboard off` | Doesn't start it when you log in any more (`on` turns that back on) |
+
+**Every change to `web/` ends with `./dashboard update`.** Until then the dashboard keeps running the version it was built from. Reload any open tab afterwards: a tab from the old version can't save, and says so. A check, tailoring or drafting that's going carries on through an update or a stop.
+
+It's a launchd LaunchAgent, `~/Library/LaunchAgents/local.job-tracker.dashboard.plist`, separate from the 7:00 AM run's and the email check's. Each version is a full copy of the code and its packages in `~/Library/Application Support/job-tracker/dashboard`, where the last two are kept. If you install `uv`, `claude` or `xelatex` somewhere else, run `./dashboard update` again: it notes where they are.
+
+It listens on 127.0.0.1 only, because it can start runs and change the daily schedule.
+
+To work on the dashboard itself, `cd web && npm run dev` runs the code as you edit it, at http://127.0.0.1:3001, with your real database. Next.js's developer tools are on there and check less than the everyday dashboard, so stop it when you're done.
 
 Everything is stored in one SQLite file, `data/job_tracker.db`. The Python side collects and scores; the dashboard reads the same file and saves what you do.
 
@@ -169,6 +184,7 @@ All in `data/logs/`:
 | `tailor-queue.log` | The tailor queue's worker, started by saving a job to To apply. Appended. |
 | `email.log` | Every hourly email check, appended. (The check after 7:00 AM is in `daily.log`.) |
 | `last-email-check.log` | The last "Check email now" from Settings. Overwritten each time. |
+| `dashboard.log` | The dashboard itself: when it started and stopped, and errors (what kind and where in the code, never their words). At most 200 KB. |
 | `last-outreach.log` | The last "Write drafts" from a job page. Overwritten each time. |
 | `last-answers.log` | Drafting answers: job numbers, steps and error types only. A press of "Draft answers" starts it over; drafting after tailoring adds to it. The 7:00 run's is in `daily.log`. |
 
