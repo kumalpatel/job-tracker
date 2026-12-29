@@ -19,15 +19,16 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import zlib
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from . import dedupe, filters, targeting
-from .models import ATS_NAMES, EMPLOYMENT_TYPES, ROLE_FAMILIES, SALARY_PERIODS, NormalizedJob, Skipped, same_posting
+from .models import ATS_NAMES, EMPLOYMENT_TYPES, ROLE_FAMILIES, SALARY_PERIODS, NormalizedJob, Skipped, StoredPosting, same_posting
 
 log = logging.getLogger(__name__)
 
@@ -1250,6 +1251,60 @@ def could_be_skipped(conn: sqlite3.Connection, run_id: int, company_id: int, ski
     return kept
 
 
+REOPEN_DAYS = 14
+"""A stored Workday posting is opened again once in this many days, to notice an edit that kept its title."""
+CATCH_UP = 3
+"""At most this many days' worth in one read."""
+
+
+def stored_postings(conn: sqlite3.Connection, company_id: int, *, today: date) -> dict[str, StoredPosting]:
+    """The company's postings whose description is stored, by the board's own id: a run opens them again
+    only when their title changed or they're due. Left out, so always opened as before: the jobs you
+    added yourself, and one that closed because it was gone (if it's back, it may say something else)."""
+    due = reopen_turns((tuple(r) for r in conn.execute(
+        "SELECT started_at, complete FROM run_sources WHERE company_id = ? AND ok = 1 ORDER BY id", (company_id,)
+    )), today)  # fmt: skip
+    rows = conn.execute(
+        "SELECT external_id, title FROM jobs WHERE company_id = ? AND source = 'workday' AND trim(description) != '' "
+        "AND closed_reason IS NOT 'missed_runs' AND id NOT IN (SELECT job_id FROM added_jobs)",
+        (company_id,),
+    )
+    return {r["external_id"]: StoredPosting(r["title"], reopen_turn(r["external_id"]) in due) for r in rows}
+
+
+def reopen_turn(external_id: str) -> int:
+    """Which of the REOPEN_DAYS days is this posting's. From its id, so it never moves and they spread out."""
+    return zlib.crc32(external_id.encode()) % REOPEN_DAYS
+
+
+def reopen_turns(reads: Iterable[tuple[str, int]], today: date) -> set[int]:
+    """Whose turn it is in this read, given the company's earlier reads that weren't blocked, in order:
+    (when, was it read to the end). A turn on a day without one isn't lost: the next reads catch up, the
+    ones waiting longest first, CATCH_UP at a time. After an incomplete read (a broken page, half a list)
+    its turns come once more, but only once: one page that's always broken mustn't hold up the rest.
+    Nothing is stored for this: which turns each earlier read took follows from these."""
+    last: dict[int, int] = {}
+    """The day each turn was last taken."""
+    tried: set[int] = set()
+    """Taken in an incomplete read, so due once more."""
+
+    def take(day: int) -> list[int]:
+        def came(turn: int) -> int:
+            return day - (day - turn) % REOPEN_DAYS  # the last day that was its day
+
+        waiting = [t for t in range(REOPEN_DAYS) if came(t) > last.get(t, 0)]
+        return sorted(waiting, key=lambda t: (last.get(t, 0), came(t)))[:CATCH_UP]
+
+    for stamp, complete in reads:
+        day = datetime.fromisoformat(stamp).astimezone().date().toordinal()
+        # The first read opened everything.
+        taken = set(take(day)) if last else set(range(REOPEN_DAYS))
+        again = taken - tried if last and not complete else set()
+        last.update(dict.fromkeys(taken - again, day))
+        tried = (tried - taken) | again
+    return set(take(today.toordinal()))
+
+
 def finish_run(
     conn: sqlite3.Connection,
     run_id: int,
@@ -1360,14 +1415,19 @@ def _upsert_jobs(
             if job.listing_only:
                 # Only the list entry was read this time: don't blank what its own page said before.
                 keep += ("locations", "remote", "employment_type", "posted_at", "description")
+                keep += ("salary_min", "salary_max", "salary_currency", "salary_period")
+            if job.half_read:
+                keep += ("locations", "remote")
             if not job.description.strip():
                 keep += ("description",)  # a stored description is never blanked
+            if job.not_reopened:
+                keep = tuple(k for k in fields if k != "company")  # its page wasn't read: only seen
             for name in corrected.get(row["id"], ()):
                 keep += EDITABLE.get(name, ())  # what you corrected when you added it stays
-            sets = ", ".join(f"{k} = ?" for k in fields if k not in keep)
+            sets = "".join(f"{k} = ?, " for k in fields if k not in keep)
             values = [v for k, v in fields.items() if k not in keep]
             conn.execute(
-                f"UPDATE jobs SET {sets}, company_id = COALESCE(?, company_id), last_seen_at = ?, "
+                f"UPDATE jobs SET {sets}company_id = COALESCE(?, company_id), last_seen_at = ?, "
                 "last_seen_run_id = ?, missed_runs = 0, "
                 # Seen again = open again, for boards. Indeed closures follow their own rules
                 # (close_indeed), so seeing an old Indeed job again doesn't reopen it.

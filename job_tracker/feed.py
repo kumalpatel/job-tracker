@@ -35,14 +35,15 @@ from .collectors._common import BoardJobs, BoardStopped
 from .collectors.indeed import IndeedResult
 from .discovery import boards_in, is_short_link, parse_board_url
 from .fetch import Blocked, BoardNotFound, Fetcher, FetchError, HostDown, RedirectResolver, RobotsDisallowed
-from .models import ATS_NAMES, UNKNOWN_COMPANY, CollectorError, NormalizedJob, Skipped
+from .models import ATS_NAMES, UNKNOWN_COMPANY, CollectorError, NormalizedJob, Skipped, StoredPosting
 from .targeting import DEFAULT as DEFAULT_TARGETING
 from .targeting import Targeting
 
 log = logging.getLogger(__name__)
 
 CollectFn = Callable[..., list[NormalizedJob]]
-"""(ats, slug, fetcher, company name), plus `category=` for a company that has one."""
+"""(ats, slug, fetcher, company name), plus `category=` for a company that has one, and `stored=` for a Workday one with
+postings that needn't be opened again."""
 IndeedFn = Callable[..., IndeedResult]
 """`collectors.indeed.collect_all`, or a fake in tests. Called with no arguments, or with
 `searches=` (run_feed.py passes the searches Settings still wants), so it must accept that keyword
@@ -119,7 +120,7 @@ def run_feed(
 ) -> RunSummary:
     _check_sources(sources)
     tell = progress or (lambda stage, done, total: None)
-    companies = [c for c in db.active_companies(conn) if c.ats in sources]
+    companies = spread_workday([c for c in db.active_companies(conn) if c.ats in sources], lambda c: (c.ats, c.slug))
     for name, ats, _slug in db.paused_companies(conn):
         if ats in sources:
             log.info("%s (%s) is paused: its site kept blocking us. Turn it back on in Settings", name, ats)
@@ -130,9 +131,17 @@ def run_feed(
     log.info("run %s: checking %d companies%s", run_id, len(companies), " + Indeed" if _wants_indeed(indeed_fn, sources) else "")
     fatal: str | None = None
     try:
+        asked: list[_BoardResult] = []
         for i, company in enumerate(companies):
             tell("boards", i, len(companies))
-            _store_board(conn, summary, company, _collect_board(company, fetcher, collect_fn, now))
+            result = _collect_board(company, fetcher, collect_fn, now, stored=_stored(conn, company, now()))
+            _store_board(conn, summary, company, result)
+            if company.ats == "workday":
+                asked.append(result)
+                log.info("  workday    %-24s %d requests", company.slug, result.requests)
+        if asked:
+            log.info("workday: %d requests to %d companies in %.0f s, %d blocked", sum(r.requests for r in asked),
+                     len(asked), sum(r.duration_ms for r in asked) / 1000, sum(r.blocked for r in asked))  # fmt: skip
 
         if _wants_indeed(indeed_fn, sources):
             tell("indeed", None, None)
@@ -197,12 +206,59 @@ class _BoardResult:
     """Postings it listed that couldn't be stored (no link)."""
     blocked: bool = False
     duration_ms: int = 0
+    requests: int = 0
+    """How many this company got, robots.txt included."""
 
 
-def _collect_board(company: db.Company, fetcher: Fetcher, collect_fn: CollectFn, now: Callable[[], str]) -> _BoardResult:
+def spread_workday[T](companies: Iterable[T], board: Callable[[T], tuple[str, str]]) -> list[T]:
+    """The same companies, with the Workday ones spread evenly among the others and their servers taking
+    turns ("wd1", "wd5"), so no server gets one company after another. Every other order stays."""
+    servers: dict[str, list[T]] = {}
+    others: list[T] = []
+    for c in companies:
+        ats, slug = board(c)
+        if ats == "workday":
+            servers.setdefault(slug.partition("/")[0].rpartition(".")[2], []).append(c)
+        else:
+            others.append(c)
+    turns: list[T] = []
+    count = sum(map(len, servers.values()))
+    share = {name: len(left) for name, left in servers.items()}
+    credit = dict.fromkeys(servers, 0)
+    for _ in range(count):  # the server furthest behind its share goes next, so a big one doesn't bunch up
+        for name in servers:
+            credit[name] += share[name]
+        name = max((n for n in servers if servers[n]), key=lambda n: credit[n])
+        credit[name] -= count
+        turns.append(servers[name].pop(0))
+    out: list[T] = []
+    for i, c in enumerate(turns):
+        out += others[len(others) * i // count : len(others) * (i + 1) // count]
+        out.append(c)
+    return out if turns else others
+
+
+def _stored(conn: sqlite3.Connection, company: db.Company, now: str) -> dict[str, StoredPosting]:
+    """What needn't be opened again. Only Workday opens a page for each posting."""
+    if company.ats != "workday":
+        return {}
+    return db.stored_postings(conn, company.id, today=datetime.fromisoformat(now).astimezone().date())
+
+
+def _collect_board(
+    company: db.Company,
+    fetcher: Fetcher,
+    collect_fn: CollectFn,
+    now: Callable[[], str],
+    *,
+    stored: dict[str, StoredPosting] | None = None,
+) -> _BoardResult:
     result = _BoardResult(started=now())
     t0 = time.monotonic()
-    extra = {"category": company.category} if company.category else {}
+    asked_before = getattr(fetcher, "requests_made", 0)
+    extra: dict[str, object] = {"category": company.category} if company.category else {}
+    if stored:
+        extra["stored"] = stored
     try:
         result.jobs = collect_fn(company.ats, company.slug, fetcher, company.name, **extra)
         if isinstance(result.jobs, BoardJobs):
@@ -215,6 +271,7 @@ def _collect_board(company: db.Company, fetcher: Fetcher, collect_fn: CollectFn,
         if not isinstance(cause, (FetchError, CollectorError)):
             log.exception("%s/%s crashed", company.ats, company.slug)
     result.duration_ms = int((time.monotonic() - t0) * 1000)
+    result.requests = getattr(fetcher, "requests_made", 0) - asked_before
     return result
 
 
@@ -432,7 +489,7 @@ def dry_run(
     _check_sources(sources)
     summary = RunSummary(run_id=None, status="ok")
     collected: list[tuple[NormalizedJob, str | None]] = []
-    for c in companies:
+    for c in spread_workday(companies, lambda c: (c["ats"], c["slug"])):
         if c["ats"] not in sources:
             continue
         summary.companies_checked += 1

@@ -1,12 +1,13 @@
 """One collector per ATS. Each is `collect(slug, fetcher, company_name=None) -> list[NormalizedJob]`.
-Workday's also takes a job `category` to narrow to."""
+Workday's also takes a job `category` to narrow to, and the postings already `stored`."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Protocol
 
 from ..fetch import Fetcher
-from ..models import NormalizedJob
+from ..models import NormalizedJob, StoredPosting
 from . import ashby, greenhouse, lever, workable, workday
 from ._common import BoardPreview
 
@@ -25,16 +26,21 @@ COLLECTORS: dict[str, Collector] = {
 
 
 def collect(
-    ats: str, slug: str, fetcher: Fetcher, company_name: str | None = None, category: str | None = None
+    ats: str,
+    slug: str,
+    fetcher: Fetcher,
+    company_name: str | None = None,
+    category: str | None = None,
+    stored: Mapping[str, StoredPosting] | None = None,
 ) -> list[NormalizedJob]:
     try:
         collector = COLLECTORS[ats]
     except KeyError:
         raise ValueError(f"unknown ATS {ats!r}") from None
-    if category:
-        if ats != "workday":
-            raise ValueError(f"only a Workday company can have a category (got {ats})")
-        return workday.collect(slug, fetcher, company_name, category=category)  # type: ignore[arg-type]
+    if category and ats != "workday":
+        raise ValueError(f"only a Workday company can have a category (got {ats})")
+    if ats == "workday":
+        return workday.collect(slug, fetcher, company_name, category=category, stored=stored)  # type: ignore[arg-type]
     return collector(slug, fetcher, company_name=company_name)
 
 

@@ -437,6 +437,8 @@ def _robots_unreadable(monkeypatch):
 def test_an_incomplete_read_leaves_the_jobs_alone(conn, monkeypatch, bad, ok):
     run(conn, acme(3))
     for _ in range(db.MISSED_RUNS_TO_CLOSE + 1):
+        with conn:  # so their pages are opened every time: stored ones aren't (test_workday_care.py)
+            conn.execute("UPDATE jobs SET description = ''")
         run(conn, bad(monkeypatch))
         with conn:  # judge each read on its own, not the pause that follows three blocks
             conn.execute("UPDATE companies SET blocked_runs = 0")

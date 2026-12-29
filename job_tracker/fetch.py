@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import email.utils
 import logging
+import math
 import json
 import random
 import re
@@ -159,6 +160,10 @@ _BOARD_DOMAINS = ("greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "m
 another of its own hosts keeps working."""
 
 
+_SHARED_GAP = ".myworkdayjobs.com"
+"""The sites under this address share one gap between requests, whichever company they're for."""
+
+
 def is_board_address(url: str) -> bool:
     """https on the usual port, on a job board's own domain. grnh.se (Greenhouse's short links) may be
     plain http, as some of its links are."""
@@ -201,7 +206,8 @@ def _block_reason(response: httpx.Response) -> str | None:
 class PoliteFetcher:
     """GET JSON politely.
 
-    - At most one request per `min_interval` seconds per host (raised to robots.txt Crawl-delay).
+    - At most one request per `min_interval` seconds per host (raised to robots.txt Crawl-delay), and
+      across all of Workday's sites together (_SHARED_GAP): many companies' sites are on the same servers.
     - Retries 429 / 5xx / timeouts / connection errors up to `max_retries` times with exponential
       backoff and jitter, and honours Retry-After. If the server asks to wait longer than
       `retry_after_cap`, we stop and report it instead of retrying early.
@@ -252,6 +258,7 @@ class PoliteFetcher:
         self._jitter = jitter
         self._hosts: dict[str, _HostState] = {}
         self._cache: dict[str, Any] = {}
+        self._last_shared: float | None = None
         self.requests_made = 0
 
     # ---------- public ----------
@@ -456,11 +463,16 @@ class PoliteFetcher:
     def _wait_turn(self, state: _HostState, url: str) -> None:
         if state.min_interval > MAX_CRAWL_DELAY:
             raise FetchError(f"robots.txt asks for {state.min_interval:.0f} seconds between requests, so it was skipped", url=url)
-        if state.last_request is not None:
-            wait = state.min_interval - (self._clock() - state.last_request)
-            if wait > 0:
-                self._sleep(wait)
+        shared = (urlsplit(url).hostname or "").endswith(_SHARED_GAP)
+        now = self._clock()
+        wait = 0.0 if state.last_request is None else state.min_interval - (now - state.last_request)
+        if shared and self._last_shared is not None:
+            wait = max(wait, self.min_interval - (now - self._last_shared))
+        if wait > 0:
+            self._sleep(wait)
         state.last_request = self._clock()
+        if shared:
+            self._last_shared = state.last_request
 
     def _failed(self, state: _HostState) -> None:
         state.failures += 1
@@ -492,6 +504,11 @@ class PoliteFetcher:
             else:
                 if state.strict and (why := self._block_reason(response)):
                     state.refused = Blocked(why, url=url, status=response.status_code)
+                    asked = self._retry_after(response)
+                    log.warning(
+                        "blocked at %s by %s: %s; Retry-After: %s",
+                        datetime.now().strftime("%H:%M:%S"), site_name(url), why, "none" if asked is None else f"{min(asked, 9_999_999):.0f} s",
+                    )  # fmt: skip
                     raise state.refused
                 if response.status_code not in RETRY_STATUSES:
                     state.failures = 0
@@ -525,12 +542,12 @@ class PoliteFetcher:
         except ValueError:
             try:
                 parsed = email.utils.parsedate_to_datetime(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return None
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=UTC)
             seconds = (parsed - datetime.now(UTC)).total_seconds()
-        return max(0.0, seconds)
+        return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
 def _redirected(url: str, location: str, status: int) -> str:

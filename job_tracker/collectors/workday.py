@@ -15,6 +15,9 @@ Technology") is narrowed further: that category of its Arizona jobs, plus its re
   sales roles included, so Settings can list them. The rest are stored from the list entry
   (`listing_only`): the filters drop them by title. A vague title ("Test Engineer") is opened too, after
   the rest, because its description decides.
+- A posting whose description is already stored isn't opened again (`stored`) unless its title changed or
+  it's its turn: each one gets a day in 14 (db.stored_postings). It's returned `not_reopened`, so it
+  counts as seen and what's stored about it stays.
 - The slug is "{tenant}.{wdN}/{site}", as companies.py builds it from the three YAML fields.
 - `startDate` is the real posted date ("Posted 13 Days Ago" on Dec 23 → 2026-12-10).
 - Sites that block bots: see "Strict hosts" in fetch.py. We stop; we never try to get past it.
@@ -32,8 +35,9 @@ from __future__ import annotations
 import logging
 import random
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from urllib.parse import quote
 
@@ -43,6 +47,7 @@ from ..models import (
     CollectorError,
     NormalizedJob,
     Skipped,
+    StoredPosting,
     clean_title,
     html_to_text,
     normalize_employment_type,
@@ -101,8 +106,14 @@ def job_key(tenant: str, path: str) -> str | None:
 
 
 def collect(
-    slug: str, fetcher: StrictFetcher, company_name: str | None = None, *, category: str | None = None
+    slug: str,
+    fetcher: StrictFetcher,
+    company_name: str | None = None,
+    *,
+    category: str | None = None,
+    stored: Mapping[str, StoredPosting] | None = None,
 ) -> BoardJobs:
+    stored = stored or {}
     site, first = _open(slug, fetcher)
     queries, note = _queries(first, category)
 
@@ -111,6 +122,26 @@ def collect(
     skipped: list[Skipped] = []
     pages = 1
     jobs: list[NormalizedJob] = []
+    listed_again: dict[str, NormalizedJob] = {}
+    """The stored postings it lists, as only seen: what's returned for each whose page wasn't read."""
+    pages_left: Counter[str] = Counter()
+    failed: set[str] = set()
+
+    def result() -> list[NormalizedJob]:
+        """A posting can be listed twice, once per office. One cut off between its two pages isn't
+        returned: it's tried again next time, and a stored one stays as it is. With one page
+        broken, a stored one gets the other's text but keeps its places."""
+        cut_off = {key for key, left in pages_left.items() if left}
+        read = [
+            replace(j, half_read=not j.listing_only and j.external_id in failed and j.external_id in listed_again)
+            for j in jobs
+            if j.listing_only or j.external_id not in cut_off
+        ]
+        opened_now = {j.external_id for j in read if not j.listing_only}
+        # A second entry of a stored one with another title mustn't retitle it.
+        read = [j for j in read if not (j.listing_only and j.external_id in listed_again)]
+        return merge_duplicates([*(j for key, j in listed_again.items() if key not in opened_now), *read])
+
     name = company_name or site.tenant
     try:
         for facets, remote_query, expected in queries:
@@ -152,8 +183,18 @@ def collect(
                 break
 
         skipped = _unlinked(site, unlinked, entries)
-        opened = gone = bad = 0
-        for path, (row, from_remote) in _known_titles_first(entries):
+        opened = gone = bad = again = 0
+        same_title = _still_titled(site, entries, stored)
+        # Some openings are kept for the stored ones whose turn it is, or a busy site would never get to them.
+        kept = min(sum(stored[key].due for key in same_title), MAX_DETAILS // 5)
+        for path, (row, from_remote) in entries.items():
+            title, key = clean_title(row.get("title")), job_key(site.tenant, path)
+            if title and key in stored and _worth_opening(title):
+                listed_as = _from_list(site, row, path, key, stored[key].title, name, from_remote)
+                listed_again.setdefault(key, replace(listed_as, not_reopened=True))
+            if title and key and _worth_opening(title) and (key not in same_title or stored[key].due):
+                pages_left[key] += 1
+        for path, (row, from_remote) in _in_turn(site, entries, same_title):
             title = clean_title(row.get("title"))
             key = job_key(site.tenant, path)
             if not title or not key:
@@ -162,18 +203,25 @@ def collect(
             if not _worth_opening(title):
                 jobs.append(_from_list(site, row, path, key, title, name, from_remote))
                 continue
-            if opened >= MAX_DETAILS and filters.is_vague(title):
+            if key in same_title and (not stored[key].due or opened >= MAX_DETAILS):
+                continue  # already stored, and in `listed_again`
+            full = key not in same_title and opened >= MAX_DETAILS - kept
+            if full and filters.is_vague(title) and key not in listed_again:
                 # Still listed, just not judged this time: the read is as complete as without it.
                 jobs.append(_from_list(site, row, path, key, title, name, from_remote))
                 continue
-            if opened >= MAX_DETAILS:
+            if full:
                 note = f"stopped at this app's limit of {MAX_DETAILS} descriptions"
                 continue
             opened += 1
+            again += key in same_title
             try:
                 detail = fetcher.get_json(site.api + quoted(path), strict=True)
                 jobs.append(from_page(site, detail, row, path, key, name, from_remote))
+                pages_left[key] -= 1
             except BoardNotFound:
+                pages_left[key] -= 1
+                failed.add(key)
                 gone += 1  # taken down since the list was read
             except (Blocked, HostDown, RobotsDisallowed, RobotsUnreadable):
                 raise
@@ -181,6 +229,8 @@ def collect(
                 # One broken posting mustn't cost the rest. It isn't stored from the list entry, which
                 # may only say "2 Locations": the next run tries it again.
                 bad += 1
+                pages_left[key] -= 1
+                failed.add(key)
                 log.warning("workday %s: couldn't read posting %s: %s", slug, key, exc)
                 if bad >= MAX_BAD_DETAILS:
                     raise
@@ -190,9 +240,28 @@ def collect(
             note = note or "none of its postings would open"
     except (FetchError, CollectorError) as exc:
         log_skipped(f"workday {slug}", skipped)
-        raise BoardStopped(exc, merge_duplicates(jobs)) from exc
+        raise BoardStopped(exc, result()) from exc
     log_skipped(f"workday {slug}", skipped)
-    return BoardJobs(merge_duplicates(jobs), note=note or too_many_skipped(len(skipped)), skipped=skipped)
+    if opened or listed_again:
+        log.info("workday %s: opened %d postings (%d already stored, on their turn); %d stored ones not opened", slug, opened, again, sum(j.not_reopened for j in result()))
+    return BoardJobs(result(), note=note or too_many_skipped(len(skipped)), skipped=skipped)
+
+
+def _still_titled(site: Site, entries: dict[str, tuple[dict, bool]], stored: Mapping[str, StoredPosting]) -> set[str]:
+    """The stored postings listed under the title we have. One can be listed twice (once per office):
+    either all of its pages are opened or none is, so a posting is never half read."""
+    titles: dict[str, set[str | None]] = {}
+    for path, (row, _) in entries.items():
+        if (key := job_key(site.tenant, path)) in stored:
+            titles.setdefault(key, set()).add(clean_title(row.get("title")))
+    return {key for key, listed in titles.items() if stored[key].title in listed}
+
+
+def _in_turn(
+    site: Site, entries: dict[str, tuple[dict, bool]], same_title: set[str]
+) -> list[tuple[str, tuple[dict, bool]]]:
+    """New and retitled postings before the ones opened again, so those never use up the limit."""
+    return sorted(_known_titles_first(entries), key=lambda e: job_key(site.tenant, e[0]) in same_title)
 
 
 def _unlinked(site: Site, rows: list[dict], entries: dict[str, tuple[dict, bool]]) -> list[Skipped]:

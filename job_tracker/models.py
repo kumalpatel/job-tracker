@@ -98,6 +98,12 @@ class NormalizedJob:
     listing_only: bool = False
     """Read from a list that gives only a title and a short location (Workday, for a title the filters
     drop anyway): no description. Never overwrites details stored earlier. Not stored itself."""
+    not_reopened: bool = False
+    """Still in its board's list, but its page wasn't opened, because it's already stored (Workday). It
+    counts as seen, and nothing stored about the posting changes. Not stored itself."""
+    half_read: bool = False
+    """Listed twice, once per office, and only one of its pages could be read: what's stored about where
+    it is stays. Not stored itself."""
     extra: dict = field(default_factory=dict, compare=False, repr=False)
     """Source-specific bits a later phase might want (department, team). Not stored yet."""
 
@@ -231,6 +237,15 @@ def unique_locations(values: list[object]) -> tuple[str, ...]:
 
 def mentions_remote(*texts: str | None) -> bool:
     return any(t and re.search(r"\bremote\b", t, re.IGNORECASE) for t in texts)
+
+
+@dataclass(frozen=True)
+class StoredPosting:
+    """A posting we already have the description of, so a run needn't open it again (db.stored_postings)."""
+
+    title: str
+    due: bool
+    """It's its turn to be opened again, to notice an edit that kept its title."""
 
 
 @dataclass(frozen=True)
