@@ -38,7 +38,7 @@ Rules that hold in every phase: follow robots.txt and each site's terms, stop at
 
 ## Phase 2: faster runs
 
-Planned and agreed on Dec 27, 2026. Nine steps. Steps 1 to 4 come first; 5 to 9 wait for Kumal's go.
+Planned and agreed on Dec 27, 2026. Nine steps. Steps 1 to 4 came first. Step 8 was moved up on Dec 29, 2026; the rest of 5 to 9 waits for Kumal's go.
 
 ### Why
 
@@ -50,7 +50,7 @@ Planned and agreed on Dec 27, 2026. Nine steps. Steps 1 to 4 come first; 5 to 9 
 ### Decisions (Kumal, Dec 27, 2026)
 
 1. **Companies that aren't likely** are checked every 3 days on Greenhouse, Lever, Ashby and Workable, and weekly on Workday.
-2. **Workday gets three protections:** one second between any two Workday requests, across companies; Workday stops for the day after 3 companies block us; a posting already stored isn't opened again unless its title changed (so later edits to a posting are missed).
+2. **Workday gets three protections:** one second between any two Workday requests, across companies; Workday stops for the day after 3 companies block us; a posting already stored isn't opened again unless its title changed (since Dec 29, 2026 each one is opened again every 14 days, so a later edit is noticed; see step 8).
 3. **Refresh** reads the likely companies, anything due or left over, and Indeed.
 4. **Indeed jobs keep their full descriptions**, whatever the title. Its search covers only the last 7 days, so a lost one may never come back.
 5. **The run stays at 15 minutes.** If the likely Workday companies don't all fit in a day, they take turns, so some are read every 2 to 4 days (estimated).
@@ -107,10 +107,69 @@ Each is built and tested in a separate copy and moved in between email checks, w
 | 5 | The database change | same | Waiting |
 | 6 | Read side by side | about 12 min (estimated) | Waiting |
 | 7 | Daily or less often, the 12-minute stop, leftovers, Settings text | 9 to 10 min (estimated) | Waiting |
-| 8 | Workday care (decision 2) | 7 to 9 min (estimated) | Waiting |
+| 8 | Workday care (decision 2), in four parts, see below | about 23 to 25 min on its own, before steps 5 to 7 (estimated) | Parts 1 and 2 **done** (Dec 29, 2026); 3 and 4 wait for the run of Dec 30 |
 | 9 | Recheck robots.txt for the 69, add those that pass, list the rest with reasons | 13 to 15 min, held by the limit (estimated) | Waiting |
 
 First reads of the 69 are spread at 12 a day, over about 6 days. Before phase 1's companies joined, a run took 15 min 23 s (checked, Dec 26, 2026). The first one with them took 25 min 16 s: 373 companies, 3 blocked, all Workday (checked, Dec 27, 2026).
+
+### Workday care (step 8)
+
+Planned and agreed on Dec 29, 2026, after 8 of 24 Workday companies blocked that morning's run (HTTP 429): Intel, USAA, Boeing, Northrop Grumman and PayPal completely, Republic Services, Vanguard and Microchip partway. Goal: far fewer requests, so Workday keeps letting us read, and a faster run.
+
+**What a run asked before (Dec 29, 2026)**
+
+| Requests in one full run | Number | |
+|---|---|---|
+| robots.txt | 24 | estimated |
+| First search, for the site's filters | 24 | estimated |
+| List pages | about 191 | estimated |
+| Postings opened | 343, of which 338 already had a stored description | estimated; the 338 is from the database |
+| **Total** | **about 582** | estimated |
+
+- **Most:** Accenture 98, RTX 96, NVIDIA 58, Leidos 56, General Dynamics IT 52, CrowdStrike 36, Intel 29; the other 17 got 4 to 15 each (estimated).
+- **Time:** Workday took 11 min 50 s on Dec 28 and 10 min 20 s on Dec 29 (checked).
+- **Before the blocks:** they came on Dec 25, 27 and 29 and not on Dec 24, 26 and 28 (checked; too few days to say why). Intel, the first Workday company that morning, was blocked within about 2 seconds, so that morning's own total wasn't the cause. Intel, USAA, Boeing and Northrop were asked within 3 seconds, because the one-second gap was per site.
+- **Shared servers:** of 17 names looked up, all 7 `wd1` companies share one address and all 6 `wd5` ones another (checked, Dec 29, 2026). All 8 blocks were in those two groups, so a shared total is possible. But Wells Fargo and Avnet were read right after a block on their address (checked), so it isn't the whole story.
+
+**Decisions (Kumal, Dec 29, 2026)**
+
+1. A stored posting is opened again every 14 days.
+2. At least 1 second between any two Workday requests, and the companies are spread out. Two seconds only if the blocks go on.
+3. Workday stops for the day after 3 blocked companies, and the ones left over go first the next day.
+4. A paused company is tried again by itself every 7 days, and one more block pauses it again. The pause after 3 blocked runs in a row stays, counting at most one block a day.
+5. Only parts 1 and 2 are live before the 7:00 run of Dec 30.
+
+**The parts**
+
+| Part | What | Database change | Status |
+|---|---|---|---|
+| 1 | A posting with a stored description and the same title isn't opened again. About 1 in 14 is, each day | No | **Done** (Dec 29, 2026) |
+| 2 | The Workday companies are spread among the others, their servers taking turns, with 1 second between any two Workday requests. The log counts the requests and times each block | No | **Done** (Dec 29, 2026) |
+| 3 | After a block its server group rests 10 minutes, or as long as Retry-After says if that's longer. A second block ends that group for the day, and 3 blocked companies end Workday for the day. Companies not asked are recorded as "not asked today": nothing closes and it's no block. They go first the next day | No | Waiting for the run of Dec 30, 2026 |
+| 4 | A paused company is tried again after 7 days, and a Retry-After that lasts past the next run is remembered | Yes: one column (v17) | Waiting for the run of Dec 30, 2026 |
+
+**How part 1 works**
+
+- **Whose turn:** each posting has one day in 14, worked out from its id, so the turns are spread and never move. On the postings stored now that's 17 to 33 a day (checked).
+- **A missed turn** (a block, no run, or a read that wasn't complete) comes on the next complete reads, the longest waiting first, at most 3 days' worth in one read, so there's never one big batch. Nothing new is stored for it: the run history already says on which days a company was read. After an incomplete read a turn comes back once, so one page that stays broken can't hold up the others. A posting whose own page says "not found" on its turn waits for its next one.
+- **Always opened:** new postings, a changed title, one with no stored description, one that had closed and is back, and the jobs Kumal added.
+- **Listed twice** (once per office): if only one of its pages can be read, a stored posting gets that page's text and keeps its places. A new one is stored with the office that could be read, and gets the other on its turn (up to 14 days).
+- **Room for turns:** a company's limit stays 100 postings a run; up to 20 of them are kept for turns.
+- **Not opened** still counts as seen, and nothing stored about it changes.
+
+**Expected, and what to compare with after the run of Dec 30, 2026**
+
+| | Before | After parts 1 and 2 |
+|---|---|---|
+| Workday requests | about 582 (estimated) | about 270 (estimated; 268 in a rehearsal with pretend sites on a copy of the database) |
+| Workday time | 10 to 12 min (checked) | 5 to 6 min (estimated) |
+| Whole run | about 28 to 30 min (checked) | about 23 to 25 min (estimated) |
+
+The log (`data/logs/daily.log`) has a line per Workday company with its requests, one with the total, and one per block with its time and Retry-After.
+
+**What stays:** the same identity, no proxies, no pretending to be a browser, no retry after a block, and robots.txt is read in every run. A blocked or partial read never closes a job.
+
+**What could go wrong:** the blocks go on, since their cause isn't proven; an edit that keeps the title goes unnoticed for up to two weeks, or longer after blocks; on a day like Dec 29, part 3 could leave up to 21 of the 24 companies unread.
 
 ### The database change (step 5)
 
