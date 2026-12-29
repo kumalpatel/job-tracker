@@ -6,7 +6,7 @@
  *
  * Uses the dev server at BASE_URL if one is running, otherwise starts one on port 3100.
  * Next allows only one dev server per folder, so if `npm run dev` is already running,
- * point at it instead: BASE_URL=http://localhost:3000 npm run screenshots
+ * point at it instead: BASE_URL=http://localhost:3001 npm run screenshots
  *
  * Output: web/screenshots/<route>__<theme>__<width>.png
  * Shots are full-page, but pages with their own scroll panes only show what fits the viewport.
@@ -55,7 +55,7 @@ async function startServer(): Promise<ChildProcess> {
   const port = new URL(BASE_URL).port || "3100"
   const nextBin = path.join(WEB_DIR, "node_modules", ".bin", "next")
   // detached: own process group, so stopServer can kill next and its workers together.
-  const server = spawn(nextBin, ["dev", "-p", port], {
+  const server = spawn(nextBin, ["dev", "-H", "127.0.0.1", "-p", port], {
     cwd: WEB_DIR,
     stdio: ["ignore", "ignore", "pipe"],
     detached: true,
