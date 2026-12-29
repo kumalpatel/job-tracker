@@ -26,7 +26,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from research.pages import page_client, refusal
-from research.site import NEVER, is_public
+from research.site import NEVER
 
 from . import filters
 from .collectors import ashby, greenhouse, lever, workable, workday
@@ -58,6 +58,7 @@ from .models import (
     to_utc_iso,
     unique_locations,
 )
+from .public_net import PublicTransport, is_public
 
 MAX_LINK = 2000
 MAX_TEXT = 60_000
@@ -141,7 +142,7 @@ def never_opened(url: str) -> Why | None:
 
 
 def one_try_fetcher() -> PoliteFetcher:
-    return feed_fetcher(max_retries=0, timeout=15.0)
+    return feed_fetcher(max_retries=0, timeout=15.0, transport=PublicTransport())
 
 
 class _Elsewhere(Exception):

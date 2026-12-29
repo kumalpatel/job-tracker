@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
 from job_tracker.fetch import USER_AGENT, PoliteFetcher
 from job_tracker.models import html_to_text
+from job_tracker.public_net import PublicTransport
 
 from .claude import TailorError
 
@@ -85,19 +88,41 @@ def load(arg: str, conn: sqlite3.Connection, *, http_get=None) -> Job:
 MAX_REDIRECTS = 5
 
 
+def _ordinary(url: str) -> bool:
+    """https on its usual port, with no sign-in in it: a router's or a device's own page is rarely that."""
+    try:
+        parts = httpx.URL(url)
+        host = urlsplit(url).hostname
+    except (httpx.InvalidURL, ValueError):
+        return False
+    return bool(host) and parts.scheme == "https" and parts.port is None and not parts.userinfo
+
+
+def _as_https(url: str) -> str:
+    """The link, or the redirect, as one that may be opened."""
+    if re.match(r"http://", url, re.IGNORECASE):
+        url = re.sub(r"^http://([^/?#]*?)(?::80)?(?=[/?#]|$)", r"https://\1", url, flags=re.IGNORECASE)
+    if not _ordinary(url):
+        raise TailorError(f"only ordinary https links are opened; paste the description into a file instead of {url}")
+    return url
+
+
 def _fetch_text(url: str) -> str:
     """A polite GET (robots.txt checked for every URL in the redirect chain, real User-Agent),
-    HTML turned into plain text."""
-    fetcher = PoliteFetcher()
+    HTML turned into plain text. Never from this computer or the home network."""
+    client = httpx.Client(transport=PublicTransport(), headers={"User-Agent": USER_AGENT}, timeout=30)
+    fetcher = PoliteFetcher(client, may_ask=_ordinary)  # robots.txt and its redirects too
     try:
         for _ in range(MAX_REDIRECTS + 1):
+            url = _as_https(url)
             if not fetcher.allowed(url):
                 raise TailorError(
                     f"robots.txt disallows fetching {url}, or the site couldn't be reached; "
                     "paste the description into a file instead"
                 )
             try:
-                response = httpx.get(url, headers={"User-Agent": USER_AGENT}, follow_redirects=False, timeout=30)
+                client.cookies.clear()
+                response = client.get(url)
             except httpx.HTTPError as exc:
                 raise TailorError(f"couldn't fetch {url}: {exc}") from None
             if response.is_redirect and response.headers.get("Location"):
@@ -107,7 +132,7 @@ def _fetch_text(url: str) -> str:
         else:
             raise TailorError(f"too many redirects from {url}")
     finally:
-        fetcher.close()
+        client.close()
     if response.status_code >= 400:
         raise TailorError(f"couldn't fetch {url}: HTTP {response.status_code}")
     return html_to_text(response.text)

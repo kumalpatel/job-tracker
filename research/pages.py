@@ -22,6 +22,7 @@ from bs4 import BeautifulSoup, CData, NavigableString, Tag
 
 from job_tracker.fetch import USER_AGENT, Blocked, FetchError, PoliteFetcher, RobotsDisallowed, RobotsUnreadable
 from job_tracker.models import tidy_text
+from job_tracker.public_net import PublicTransport
 
 from .site import may_ask, on_site
 
@@ -121,8 +122,9 @@ def refusal(response: httpx.Response) -> str | None:
 
 
 def page_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
-    """For reading public web pages: a capped size, no cookies, 15 seconds at most."""
-    return _Client(headers={"User-Agent": USER_AGENT, "Accept": "text/html"}, timeout=15, transport=transport)
+    """For reading public web pages: a capped size, no cookies, 15 seconds at most, and never an address on
+    this computer or the home network."""
+    return _Client(headers={"User-Agent": USER_AGENT, "Accept": "text/html"}, timeout=15, transport=transport or PublicTransport())
 
 
 def fetcher_for(site: str, transport: httpx.BaseTransport | None = None, **options) -> PoliteFetcher:

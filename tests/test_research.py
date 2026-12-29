@@ -330,11 +330,13 @@ def test_a_site_that_is_down_is_not_one_that_refuses():
     assert reading.state == "failed"
 
 
-@pytest.mark.parametrize("address, public", [("8.8.8.8", True), ("127.0.0.1", False), ("224.0.0.1", False), ("64:ff9b::7f00:1", False), ("64:ff9b::808:808", True), ("fe80::1", False)])
+@pytest.mark.parametrize("address, public", [("8.8.8.8", True), ("127.0.0.1", False), ("224.0.0.1", False), ("64:ff9b::7f00:1", False), ("64:ff9b::808:808", True), ("fe80::1", False), ("fec0::1", False), ("::127.0.0.1", False), ("::ffff:192.168.1.1", False), ("::ffff:8.8.8.8", True), ("2606:4700::1111", True)])
 def test_addresses_on_this_network_are_never_public(address, public):
     import ipaddress
 
-    assert site._global(ipaddress.ip_address(address)) is public
+    from job_tracker import public_net
+
+    assert public_net.is_global(ipaddress.ip_address(address)) is public
 
 
 def test_half_a_sentence_after_a_colon_is_not_a_sentence():

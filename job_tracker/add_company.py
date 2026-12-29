@@ -44,6 +44,7 @@ from .fetch import (
     feed_fetcher,
 )
 from .models import CollectorError
+from .public_net import PublicTransport
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ _BOARD_LINK_HOSTS = re.compile(
 
 
 def one_try_fetcher() -> PoliteFetcher:
-    return feed_fetcher(max_retries=0, timeout=15.0)
+    return feed_fetcher(max_retries=0, timeout=15.0, transport=PublicTransport())
 
 
 def check(

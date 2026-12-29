@@ -7,13 +7,12 @@ counts as naming its site (jobs@veeva.com). Anything less certain is left for Ku
 
 from __future__ import annotations
 
-import ipaddress
 import re
-import socket
 from collections.abc import Callable, Iterable
 from urllib.parse import urlsplit
 
 from job_tracker.dedupe import company_key
+from job_tracker.public_net import is_public
 
 NEVER = ("linkedin.com", "lnkd.in", "licdn.com")
 """Never opened, whoever names it and wherever a redirect goes (SPEC.md)."""
@@ -101,24 +100,6 @@ def on_site(url: str, site: str) -> bool:
     except ValueError:
         return False
     return parts.scheme == "https" and port in (None, 443) and "@" not in parts.netloc and _under(host, (site,)) and not _under(host, NEVER)
-
-
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
-
-
-def _global(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if address in _NAT64:  # an IPv4 address in an IPv6 one
-        address = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
-    return address.is_global and not address.is_multicast
-
-
-def is_public(host: str) -> bool:
-    """Every address the name points at is out on the internet, never this computer or the home network."""
-    try:
-        found = {info[4][0] for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-        return bool(found) and all(_global(ipaddress.ip_address(a.partition("%")[0])) for a in found)
-    except (OSError, ValueError):
-        return False
 
 
 def may_ask(site: str, public: Callable[[str], bool] = is_public) -> Callable[[str], bool]:
