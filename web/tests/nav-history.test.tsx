@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it } from "vitest"
 
-import { markGoingBack, noteVisit, resetHistory, usePreviousPage } from "@/components/app/nav-history"
+import { markGoingBack, noteBrowserBack, noteVisit, resetHistory, usePreviousPage } from "@/components/app/nav-history"
 
 beforeEach(() => resetHistory())
 
@@ -35,6 +35,19 @@ describe("the pages you came through", () => {
     markGoingBack()
     noteVisit("/job/5")
     expect(previous("/job/5").current).toBe("/")
+  })
+
+  it("the browser's Back, said before or just after the page is noted", () => {
+    for (const late of [false, true]) {
+      resetHistory()
+      for (const u of ["/settings", "/job/5", "/about-you"]) noteVisit(u)
+      if (!late) noteBrowserBack("/job/5")
+      noteVisit("/job/5")
+      if (late) noteBrowserBack("/job/5")
+      expect(previous("/job/5").current).toBe("/settings")
+      noteVisit("/about-you") // and nothing is left over for the next page
+      expect(previous("/about-you").current).toBe("/job/5")
+    }
   })
 
   it("a link forward to a page you've been on is a new step, not a step back", () => {

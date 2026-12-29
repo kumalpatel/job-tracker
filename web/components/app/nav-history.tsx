@@ -18,6 +18,8 @@ const MAX = 50
 let stack: string[] | null = null
 /** The next visit is a step back: the browser's Back or Forward, or a "Back to" link was used. */
 let goingBack = false
+/** When the last page was noted. */
+let noted = 0
 const listeners = new Set<() => void>()
 
 function load(): string[] {
@@ -36,17 +38,29 @@ export function markGoingBack() {
   goingBack = true
 }
 
+/** The browser's Back or Forward. It can say so just after the page it leads to was noted: that visit is then put right. */
+export function noteBrowserBack(url: string) {
+  const s = load()
+  if (s[s.length - 1] !== url) return markGoingBack()
+  if (Date.now() - noted < 1000 && s[s.length - 3] === url) keep(s.slice(0, -2))
+}
+
+function keep(next: string[]) {
+  stack = next
+  try {
+    window.sessionStorage.setItem(KEY, JSON.stringify(stack))
+  } catch {}
+  listeners.forEach((l) => l())
+}
+
 /** Records arriving at `url`. */
 export function noteVisit(url: string) {
   const s = load()
   const back = goingBack
   goingBack = false
   if (s[s.length - 1] === url) return
-  stack = back && s[s.length - 2] === url ? s.slice(0, -1) : [...s, url].slice(-MAX)
-  try {
-    window.sessionStorage.setItem(KEY, JSON.stringify(stack))
-  } catch {}
-  listeners.forEach((l) => l())
+  noted = Date.now()
+  keep(back && s[s.length - 2] === url ? s.slice(0, -1) : [...s, url].slice(-MAX))
 }
 
 /** For tests: forget every page. */
@@ -97,7 +111,7 @@ function Track() {
   const search = useSearchParams().toString()
   const url = search ? `${pathname}?${search}` : pathname
   useEffect(() => {
-    const onPop = () => markGoingBack()
+    const onPop = () => noteBrowserBack(window.location.pathname + window.location.search)
     window.addEventListener("popstate", onPop)
     return () => window.removeEventListener("popstate", onPop)
   }, [])
