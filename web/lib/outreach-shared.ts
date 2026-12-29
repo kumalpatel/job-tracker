@@ -3,7 +3,7 @@
  * and the browser use. Nothing here sends anything or calls LinkedIn: the people-search links are
  * pages you open yourself, and drafts are text you copy.
  */
-import { dayNumber, isoFromDay } from "./format"
+import { dayNumber, formatDate, isoFromDay } from "./format"
 import type { Family, Status } from "./types"
 
 export type ContactStatus = "to_message" | "asked" | "replied" | "referred" | "no_reply"
@@ -122,6 +122,9 @@ export function nudgeDue(c: Pick<Contact, "stored" | "askedOn" | "nudgedOn">): s
   if (c.stored !== "asked" || !c.askedOn || c.nudgedOn) return null
   return addDays(c.askedOn, NUDGE_AFTER_DAYS)
 }
+
+/** "due today", "overdue since Dec 24", "due Dec 31". */
+export const dueWords = (due: string, today: string) => (due === today ? "due today" : due < today ? `overdue since ${formatDate(due)}` : `due ${formatDate(due)}`)
 
 export const firstName = (name: string | null | undefined) => (name ?? "").trim().split(/\s+/)[0] || null
 

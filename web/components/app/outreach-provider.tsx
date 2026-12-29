@@ -8,13 +8,14 @@
 import { createContext, useContext } from "react"
 
 import type { ContactStatus, DraftKind, FollowupKind, StartDraftsResult } from "@/lib/outreach-shared"
+import type { WroteStatus } from "@/lib/overview-shared"
 
 type Done = { ok: true } | { ok: false; error: string }
 type ContactDone = Done & { id?: string; undo?: string }
 
 export type OutreachWrites = {
   startDraftWriting: (jobId: string) => Promise<StartDraftsResult>
-  addPerson: (input: { jobId: string; name: string; role?: string; linkedin?: string; fromPost?: boolean }) => Promise<ContactDone>
+  addPerson: (input: { jobId: string; name: string; role?: string; linkedin?: string; fromPost?: boolean; wrote?: { day: string; status: WroteStatus } }) => Promise<ContactDone>
   setPersonStatus: (input: { id: string; status: ContactStatus; version: string }) => Promise<ContactDone>
   removePerson: (input: { id: string }) => Promise<ContactDone>
   restorePerson: (input: { token: string }) => Promise<Done & { id?: string }>

@@ -16,6 +16,16 @@ export const ROUTES = {
 export type StageFilter = ApplicationStage | "closed"
 
 export const applicationsHref = (stage?: StageFilter) => (stage ? `${ROUTES.applications}?stage=${stage}` : ROUTES.applications)
+/** Applications' three views; the timeline is the page itself. */
+export type AppView = "timeline" | "companies" | "people"
+export const VIEW_LABEL: Record<AppView, string> = { timeline: "Timeline", companies: "Companies", people: "People" }
+export const viewHref = (view: AppView) => (view === "timeline" ? ROUTES.applications : `${ROUTES.applications}?view=${view}`)
+/** Which one a URL asks for. ?stage= is the timeline's own filter, so with one it's always the timeline. */
+export function readView(params: { get(name: string): string | null }): AppView {
+  const v = params.get("view")
+  return !params.get("stage") && (v === "companies" || v === "people") ? v : "timeline"
+}
+
 export const newMatchesHref = (family?: Family | null, hash?: string) =>
   `${ROUTES.newMatches}${family ? `?family=${family}` : ""}${hash ? `#${hash}` : ""}`
 
@@ -130,6 +140,7 @@ export function backTo(url: string | null, titleOf: (id: string) => string | nul
       return { label: "To apply", href: url }
     case ROUTES.applications:
       if (stage === "closed") return { label: "Closed applications", href: url }
+      if (readView(u.searchParams) !== "timeline") return { label: `Applications · ${VIEW_LABEL[readView(u.searchParams)]}`, href: url }
       return { ...fromLink("applications", isStage(stage) ? stage : null), href: url }
     case ROUTES.settings:
       return { label: "Settings", href: url }

@@ -18,6 +18,7 @@ import path from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 
 import { db, dbPath, localDay, localTime, utcNow } from "./db"
+import type { WroteStatus } from "./overview-shared"
 import { safeUrl } from "./format"
 import { isAlive, projectDir, uvCommand } from "./run"
 import {
@@ -54,9 +55,9 @@ const hasTables = () => !!db().prepare("SELECT 1 FROM sqlite_master WHERE type =
 
 /* ---------------- reading ---------------- */
 
-type ContactRow = { id: number; job_id: number; name: string; role: string | null; linkedin_url: string | null; status: string; asked_at: string | null; nudged_at: string | null; from_post: number; updated_at: string }
+export type ContactRow = { id: number; job_id: number; name: string; role: string | null; linkedin_url: string | null; status: string; asked_at: string | null; nudged_at: string | null; from_post: number; updated_at: string }
 
-function contactOf(r: ContactRow, today: string): Contact {
+export function contactOf(r: ContactRow, today: string): Contact {
   const stored: ContactStatus = isContactStatus(r.status) ? r.status : "to_message"
   const nudgedOn = r.nudged_at ? localDay(r.nudged_at) : null
   return {
@@ -344,15 +345,23 @@ export function snapshotOf(conn: DatabaseSync, id: string): ContactSnapshot {
   return { id: String(r.id), jobId: String(r.job_id), name: r.name, role: r.role, linkedinUrl: r.linkedin_url, status: isContactStatus(r.status) ? r.status : "to_message", askedAt: r.asked_at, nudgedAt: r.nudged_at, fromPost: r.from_post === 1, createdAt: r.created_at }
 }
 
-export function addContact(conn: DatabaseSync, input: { jobId: string; name: string; role: string | null; linkedinUrl: string | null; fromPost: boolean }): string {
+/** A moment on `day` (local) for something whose hour you didn't say: now for today, else about midday in Phoenix. */
+export function momentOn(day: string, now = new Date()): string {
+  if (localDay(now) === day) return utcNow(now)
+  const midday = `${day}T19:00:00+00:00`
+  return localDay(midday) === day ? midday : `${day}T12:00:00+00:00`
+}
+
+/** `wrote`: you already wrote to them, on that day, and how it stands (the caller checks the day). */
+export function addContact(conn: DatabaseSync, input: { jobId: string; name: string; role: string | null; linkedinUrl: string | null; fromPost: boolean; wrote?: { day: string; status: WroteStatus } }): string {
   jobStatusOf(conn, input.jobId)
   const n = (conn.prepare("SELECT COUNT(*) AS n FROM contacts WHERE job_id = ?").get(Number(input.jobId)) as { n: number }).n
   if (n >= 50) throw new OutreachRefused("this job already has 50 people")
   if (input.fromPost && conn.prepare("SELECT 1 FROM contacts WHERE job_id = ? AND from_post = 1").get(Number(input.jobId))) throw new OutreachRefused("they're already in your people")
   const now = utcNow()
   const r = conn
-    .prepare("INSERT INTO contacts (job_id, name, role, linkedin_url, status, from_post, created_at, updated_at) VALUES (?, ?, ?, ?, 'to_message', ?, ?, ?)")
-    .run(Number(input.jobId), input.name, input.role, input.linkedinUrl, input.fromPost ? 1 : 0, now, now)
+    .prepare("INSERT INTO contacts (job_id, name, role, linkedin_url, status, asked_at, from_post, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(Number(input.jobId), input.name, input.role, input.linkedinUrl, input.wrote?.status ?? "to_message", input.wrote ? momentOn(input.wrote.day) : null, input.fromPost ? 1 : 0, now, now)
   return String(r.lastInsertRowid)
 }
 

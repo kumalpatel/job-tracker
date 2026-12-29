@@ -29,6 +29,8 @@ import { readEmailState, readHomeEmails, readJobEmails } from "./email"
 import type { EmailInfo, EmailItem, EmailState } from "./email-shared"
 import { readFollowups, readOutreach } from "./outreach"
 import type { Followup, Outreach } from "./outreach-shared"
+import { readOverview, readPeopleNear } from "./overview"
+import type { Overview, Person } from "./overview-shared"
 import { hostIsThisComputer } from "./same-origin"
 import { readTailored, readTailorState, readToApplyResumes } from "./tailor"
 import { readBatch, readBatchFailure, readBatchSettings, readQueuedCount, readToday, readUntailoredCount } from "./tailor-batch"
@@ -42,54 +44,60 @@ export const JOBS_TAG = "jobs"
 export const DEFAULT_AGING: AgingRule = { olderAfterDays: 3, hideAfterDays: 14 }
 export const DEFAULT_CUTOFF = 60
 
+/** Every read starts here: per request, and only for a page opened on this computer (proxy.ts already refused the rest). */
+async function here(): Promise<void> {
+  await connection()
+  if (!hostIsThisComputer(await headers())) throw new Error("not from this app")
+}
+
 /** Today's date (ISO), in the app's time zone, worked out for each request. */
 export async function getToday(): Promise<string> {
-  await connection()
+  await here()
   return localDay(new Date())
 }
 
 /** Every job you can see (in any status), best match first. Lists don't carry the description. */
 export async function getJobs(): Promise<Job[]> {
-  await connection()
+  await here()
   return cachedJobs(dataVersion())
 }
 
 /** One job, with its description, or null if there's no such job (or it's one the app hides). */
 export async function getJob(id: string): Promise<Job | null> {
-  await connection()
+  await here()
   if (!isJobId(id)) return null
   return cachedJob(id, dataVersion())
 }
 
 /** A job's tailored resume: read per request from applications/ (files change outside the database). */
 export async function getTailored(id: string): Promise<Tailored> {
-  await connection()
+  await here()
   if (!isJobId(id)) return { latest: null, sent: null, plan: { kind: "first" } }
   return { ...readTailored(id), batchFailure: readBatchFailure(id) }
 }
 
 /** The email watcher: its state and what Home shows. Read per request (checks write outside the dashboard). */
 export async function getEmail(): Promise<EmailInfo> {
-  await connection()
+  await here()
   const state = readEmailState()
   return { ...state, items: readHomeEmails(state.account) }
 }
 
 /** Only the email watcher's state (the app layout: Settings and the end-of-check toast). */
 export async function getEmailState(): Promise<EmailState> {
-  await connection()
+  await here()
   return readEmailState()
 }
 
 /** A job's emails, newest first. */
 export async function getJobEmails(id: string): Promise<EmailItem[]> {
-  await connection()
+  await here()
   return isJobId(id) ? readJobEmails(id) : []
 }
 
 /** A job's Reach out section (people, drafts, interviews). Read per request: drafts runs write outside the dashboard. */
 export async function getOutreach(id: string): Promise<Outreach | null> {
-  await connection()
+  await here()
   return isJobId(id) ? readOutreach(id) : null
 }
 
@@ -98,15 +106,14 @@ export async function getOutreach(id: string): Promise<Outreach | null> {
  * per request, never cached, and only for a page opened on this computer.
  */
 export async function getApplication(id: string): Promise<Application> {
-  await connection()
-  if (!isJobId(id) || !hostIsThisComputer(await headers())) return { questions: [], facts: {}, drafting: null }
+  await here()
+  if (!isJobId(id)) return { questions: [], facts: {}, drafting: null }
   return { ...withDrafts(id, readQuestions(id, readTailored(id).latest?.questions ?? [])), facts: readFacts(), form: readForm(id) }
 }
 
 /** Whether a job in To apply asks for a fact About you doesn't have (or whose day has passed), for the dot in the top bar. It's on every page, so a failed read only leaves the dot out. */
 export async function getFactNeeded(): Promise<boolean> {
-  await connection()
-  if (!hostIsThisComputer(await headers())) return false
+  await here()
   try {
     const facts = readFacts()
     const today = localDay(new Date())
@@ -119,20 +126,31 @@ export async function getFactNeeded(): Promise<boolean> {
 
 /** The About you page: what you've set, and what your resume library already says. */
 export async function getAboutYou(): Promise<{ facts: Facts; suggestions: Partial<Record<FactKey, string>> }> {
-  await connection()
-  if (!hostIsThisComputer(await headers())) return { facts: {}, suggestions: {} }
+  await here()
   return { facts: readFacts(), suggestions: librarySuggestions() }
+}
+
+/** Applications' Companies and People views. Personal: read per request, never cached, and only for a page opened on this computer. */
+export async function getOverview(): Promise<Overview> {
+  await here()
+  return readOverview()
+}
+
+/** The people you've contacted at a job's company (or one with nearly its name), for the line on its page. Personal, like getOverview. */
+export async function getPeopleNear(id: string): Promise<Person[]> {
+  await here()
+  return isJobId(id) ? readPeopleNear(id) : []
 }
 
 /** Home's Follow-ups due (nudges, check-ins, thank-yous due today or earlier). */
 export async function getFollowups(): Promise<Followup[]> {
-  await connection()
+  await here()
   return readFollowups()
 }
 
 /** Aging rule, score cutoff and the filters every new job is checked against. */
 export async function getSettings(): Promise<Settings> {
-  await connection()
+  await here()
   return cachedSettings(dataVersion())
 }
 
@@ -148,48 +166,48 @@ function liveBatch(): (id: number) => boolean {
  * the dashboard).
  */
 export async function getTailorBatch(): Promise<TailorBatchInfo> {
-  await connection()
+  await here()
   return { settings: readBatchSettings(), latest: readBatch(null, liveBatch()), untailored: readUntailoredCount(), queued: readQueuedCount() }
 }
 
 /** Home's Tailored resumes: every run of the queue that started today, as one summary. */
 export async function getTodayTailoring(): Promise<BatchSummary | null> {
-  await connection()
+  await here()
   return readToday(localDay(new Date()), liveBatch())
 }
 
 /** Each To apply job's resume, for its card (read per request: the queue changes outside the dashboard). */
 export async function getToApplyResumes(): Promise<Record<string, ToApplyResume>> {
-  await connection()
+  await here()
   return readToApplyResumes()
 }
 
 /** Postings you opened, by job id: when, and the "Did you apply?" answer so far. */
 export async function getOpened(): Promise<Record<string, { date: string; answer: "notYet" | null }>> {
-  await connection()
+  await here()
   return cachedOpened(dataVersion())
 }
 
 /** The job boards the daily run reads, with what the last run found. */
 export async function getSources(): Promise<SourceInfo[]> {
-  await connection()
+  await here()
   return cachedSources(dataVersion())
 }
 
 export async function getResume(): Promise<Resume> {
-  await connection()
+  await here()
   return cachedResume(dataVersion(), localDay(new Date()))
 }
 
 /** Whether the daily 7:00 run is on. Read from the file system each request (cheap); not cached. */
 export async function getSchedule(): Promise<Schedule> {
-  await connection()
+  await here()
   return readSchedule()
 }
 
 /** When the daily run last finished (or today, "not yet", before the first one). */
 export async function getLastRun(): Promise<RunInfo> {
-  await connection()
+  await here()
   return cachedLastRun(dataVersion(), localDay(new Date()))
 }
 

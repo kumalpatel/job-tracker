@@ -28,6 +28,7 @@ import { dismissSuggestion, EmailRefused, markSeen, notTracked, pickJob, readEma
 import type { EmailOutcome } from "./email-shared"
 import { addContact, dropUndo, keepUndo, markInterviewed, OutreachRefused, removeContact, restoreContact, saveDraft, setContactStatus, settleFollowup, settleNudge, snapshotOf, startDrafts, undoInterviewed, unsettleFollowup } from "./outreach"
 import { DRAFT_MAX, isContactStatus, isDraftKind, profileUrl, type ContactStatus, type DraftKind, type FollowupKind, type StartDraftsResult } from "./outreach-shared"
+import { isWroteStatus, wroteDayOk, type WroteStatus } from "./overview-shared"
 import type { AgingRule, Filters, RunState, Schedule, SourceKey, Status } from "./types"
 
 export type WriteResult = { ok: true } | { ok: false; error: string }
@@ -35,8 +36,9 @@ export type WriteResult = { ok: true } | { ok: false; error: string }
 const isActionId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v)
 const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
 
-/** Runs a write; any error becomes { ok: false } with words the toast can show. */
-function write(fn: () => WriteResult): WriteResult {
+/** Every write goes through here: only from the dashboard on this computer, and any error becomes { ok: false } with words the toast can show. */
+async function write(fn: () => WriteResult): Promise<WriteResult> {
+  if (!onThisComputer(await headers())) return { ok: false, error: "not from this app" }
   let result: WriteResult
   try {
     result = fn()
@@ -80,7 +82,7 @@ export async function saveStatus(input: { jobId: string; from: Status; to: Statu
   const reason = typeof input?.reason === "string" ? input.reason.trim().slice(0, 200) : ""
   if (!isJobId(jobId) || !isStatus(from) || !isStatus(to) || !isActionId(actionId) || from === to) return { ok: false, error: "the change wasn't valid" }
   let queued: "resume" | "drafts" | null = null
-  const result = write(() =>
+  const result = await write(() =>
     refusing(() =>
       inTransaction((conn) => {
         if (currentStatus(conn, jobId) !== from) throw new Refused("it was changed somewhere else; reload to see it")
@@ -148,7 +150,7 @@ export async function undoActions(input: {
   )
     return { ok: false, error: "the undo wasn't valid" }
   let queued: "resume" | "drafts" | null = null
-  const result = write(() =>
+  const result = await write(() =>
     refusing(() =>
       inTransaction((conn) => {
         const status0 = currentStatus(conn, jobId)
@@ -333,7 +335,7 @@ export type DailyRunResult = { ok: true; schedule: Schedule; warning: string | n
 /** Turn the daily 7:00 run on or off (writes or removes the LaunchAgent, through run_feed.py). */
 export async function setDailyRun(on: unknown): Promise<DailyRunResult> {
   // It writes or removes a LaunchAgent: only from the dashboard on this computer.
-  if (!onThisComputer(await headers())) return { ok: false, schedule: readSchedule(), error: "not from this app" }
+  if (!onThisComputer(await headers())) throw new Error("not from this app")
   if (typeof on !== "boolean") return { ok: false, schedule: readSchedule(), error: "that wasn't on or off" }
   const result = await setSchedule(on)
   if (!result.ok) console.error("[actions] daily run:", result.error)
@@ -384,7 +386,8 @@ const isEmailId = (v: unknown): v is string => typeof v === "string" && /^[1-9]\
 
 /** Settings' "Check email now": `python -m inbox --check` in the background, unless one is going. */
 export async function startEmail(): Promise<StartEmailResult> {
-  if (!onThisComputer(await headers())) return { ok: false, busy: false, state: readEmailState(), error: "not from this app" }
+  // Refused without the state: it names your Gmail account.
+  if (!onThisComputer(await headers())) throw new Error("not from this app")
   try {
     return await startEmailCheck()
   } catch (e) {
@@ -395,7 +398,7 @@ export async function startEmail(): Promise<StartEmailResult> {
 
 /** Settings' "Check email every hour" switch. It writes or removes a LaunchAgent: only on this computer. */
 export async function setEmailOn(on: unknown): Promise<EmailWatchResult> {
-  if (!onThisComputer(await headers())) return { ok: false, state: readEmailState(), error: "not from this app" }
+  if (!onThisComputer(await headers())) throw new Error("not from this app")
   if (typeof on !== "boolean") return { ok: false, state: readEmailState(), error: "that wasn't on or off" }
   const result = await setEmailWatch(on)
   if (!result.ok) console.error("[actions] email switch:", result.error)
@@ -403,7 +406,7 @@ export async function setEmailOn(on: unknown): Promise<EmailWatchResult> {
 }
 
 /** One email's write, refused (with words for the toast) when the email or job has changed. */
-function emailWrite(fn: (conn: DatabaseSync) => void): WriteResult {
+function emailWrite(fn: (conn: DatabaseSync) => void): Promise<WriteResult> {
   return write(() => {
     try {
       inTransaction((conn) => {
@@ -425,7 +428,7 @@ export async function pickEmailJob(input: { emailId: string; jobId: string }): P
   const { emailId, jobId } = input ?? {}
   if (!isEmailId(emailId) || !isJobId(jobId)) return { ok: false, error: "that wasn't valid" }
   let outcome: EmailOutcome | undefined
-  const r = emailWrite((conn) => {
+  const r = await emailWrite((conn) => {
     outcome = pickJob(conn, emailId, jobId)
   })
   return r.ok ? { ok: true, outcome } : r
@@ -439,7 +442,7 @@ export async function putAwayEmail(input: { emailId: string; how: "not_tracked" 
   const others = Array.isArray(input?.others) ? input.others : []
   if (!isEmailId(emailId) || !["not_tracked", "dismiss", "seen"].includes(how) || others.length > 50 || !others.every(isEmailId)) return { ok: false, error: "that wasn't valid" }
   let marked: string[] = []
-  const r = emailWrite((conn) => {
+  const r = await emailWrite((conn) => {
     // Dismiss and Not in my tracker put away this email only (its own flag with it); only Got it
     // clears the flag for the whole thread and job.
     if (how === "not_tracked") notTracked(conn, emailId)
@@ -456,7 +459,7 @@ export async function undoEmailApplied(input: { emailId: string }): Promise<Undo
   const emailId = input?.emailId
   if (!isEmailId(emailId)) return { ok: false, error: "that wasn't valid" }
   let back: { jobId: string; status: string } | undefined
-  const r = emailWrite((conn) => {
+  const r = await emailWrite((conn) => {
     back = undoApplied(conn, emailId)
   })
   return r.ok && back ? { ok: true, jobId: back.jobId, status: back.status as Status } : r
@@ -480,9 +483,9 @@ const cleanText = (v: unknown, max: number): string | null => {
   return s && s.length <= max ? s : null
 }
 
-function outreachWrite<T>(fn: (conn: DatabaseSync) => T): (WriteResult & { value?: T }) {
+async function outreachWrite<T>(fn: (conn: DatabaseSync) => T): Promise<WriteResult & { value?: T }> {
   let value: T | undefined
-  const r = write(() => {
+  const r = await write(() => {
     try {
       inTransaction((conn) => {
         value = fn(conn)
@@ -513,7 +516,7 @@ export async function startDraftWriting(jobId: unknown): Promise<StartDraftsResu
 export type ContactWriteResult = WriteResult & { id?: string; undo?: string }
 
 /** Add a person to a job by hand (or the one the post names, with fromPost). */
-export async function addPerson(input: { jobId: string; name: string; role?: string; linkedin?: string; fromPost?: boolean }): Promise<ContactWriteResult> {
+export async function addPerson(input: { jobId: string; name: string; role?: string; linkedin?: string; fromPost?: boolean; wrote?: { day: string; status: WroteStatus } }): Promise<ContactWriteResult> {
   const name = cleanText(input?.name, 120)
   const role = input?.role ? cleanText(input.role, 120) : null
   const rawLink = typeof input?.linkedin === "string" ? input.linkedin.trim() : ""
@@ -522,8 +525,10 @@ export async function addPerson(input: { jobId: string; name: string; role?: str
   if (input.role && !role) return { ok: false, error: "the role is too long (up to 120 characters)" }
   if (rawLink && !linkedinUrl) return { ok: false, error: "that isn't a LinkedIn profile link (linkedin.com/in/…)" }
   const today = localDay(new Date())
-  const r = outreachWrite((conn) => {
-    const id = addContact(conn, { jobId: input.jobId, name, role, linkedinUrl, fromPost: input.fromPost === true })
+  const wrote = input.wrote ? { day: input.wrote.day, status: input.wrote.status } : undefined
+  if (wrote && (typeof wrote.day !== "string" || !wroteDayOk(wrote.day, today) || !isWroteStatus(wrote.status))) return { ok: false, error: "pick the day you wrote, today or earlier" }
+  const r = await outreachWrite((conn) => {
+    const id = addContact(conn, { jobId: input.jobId, name, role, linkedinUrl, fromPost: input.fromPost === true, wrote })
     return { id, undo: keepUndo(conn, id, null, today) }
   })
   return r.ok ? { ok: true, ...r.value } : r
@@ -534,7 +539,7 @@ export async function setPersonStatus(input: { id: string; status: ContactStatus
   const { id, status, version } = input ?? {}
   if (!isRowId(id) || !isContactStatus(status) || typeof version !== "string") return { ok: false, error: "that wasn't valid" }
   const today = localDay(new Date())
-  const r = outreachWrite((conn) => {
+  const r = await outreachWrite((conn) => {
     const before = snapshotOf(conn, id)
     setContactStatus(conn, id, status, version, today)
     return keepUndo(conn, before.id, before, today)
@@ -546,7 +551,7 @@ export async function removePerson(input: { id: string }): Promise<ContactWriteR
   const id = input?.id
   if (!isRowId(id)) return { ok: false, error: "that wasn't valid" }
   const today = localDay(new Date())
-  const r = outreachWrite((conn) => {
+  const r = await outreachWrite((conn) => {
     const before = snapshotOf(conn, id)
     removeContact(conn, id)
     return keepUndo(conn, before.id, before, today)
@@ -558,7 +563,7 @@ export async function removePerson(input: { id: string }): Promise<ContactWriteR
 export async function restorePerson(input: { token: string }): Promise<WriteResult & { id?: string }> {
   const token = input?.token
   if (!isActionId(token)) return { ok: false, error: "the undo wasn't valid" }
-  const r = outreachWrite((conn) => restoreContact(conn, token, localDay(new Date())))
+  const r = await outreachWrite((conn) => restoreContact(conn, token, localDay(new Date())))
   if (r.ok) dropUndo(token)
   return r.ok ? { ok: true, id: r.value } : r
 }
@@ -568,14 +573,14 @@ export async function editDraft(input: { jobId: string; kind: DraftKind; text: s
   const { jobId, kind, text, version } = input ?? {}
   if (!isJobId(jobId) || !isDraftKind(kind) || typeof version !== "string") return { ok: false, error: "that wasn't valid" }
   if (typeof text !== "string" || text.length > DRAFT_MAX) return { ok: false, error: `a draft can be up to ${DRAFT_MAX} characters` }
-  const r = outreachWrite((conn) => saveDraft(conn, jobId, kind, text, version))
+  const r = await outreachWrite((conn) => saveDraft(conn, jobId, kind, text, version))
   return r.ok ? { ok: true, version: r.value } : r
 }
 
 export async function markInterviewedAction(input: { jobId: string }): Promise<WriteResult & { id?: string }> {
   const jobId = input?.jobId
   if (!isJobId(jobId)) return { ok: false, error: "that isn't a job" }
-  const r = outreachWrite((conn) => markInterviewed(conn, jobId, localDay(new Date())))
+  const r = await outreachWrite((conn) => markInterviewed(conn, jobId, localDay(new Date())))
   return r.ok ? { ok: true, id: r.value } : r
 }
 
@@ -590,7 +595,7 @@ export async function settleFollowupAction(input: { kind: FollowupKind; refId: s
   const { kind, refId, how } = input ?? {}
   if (!["nudge", "check_in", "thank_you"].includes(kind) || !isRowId(refId) || (how !== "done" && how !== "skipped")) return { ok: false, error: "that wasn't valid" }
   const today = localDay(new Date())
-  const r = outreachWrite((conn) => {
+  const r = await outreachWrite((conn) => {
     if (kind !== "nudge") return void settleFollowup(conn, kind, refId, how)
     const before = snapshotOf(conn, refId)
     settleNudge(conn, refId, how)
