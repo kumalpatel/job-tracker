@@ -16,7 +16,7 @@ Same job = same company and either:
 2. a matching title (equal after normalizing, or fuzzy ≥ TITLE_SIMILARITY with the same level
    words, so "Engineer I" and "Engineer II" stay apart) and an overlapping location.
 
-Which record is canonical, in order: one you acted on (earliest action first) → an open listing →
+Which record is canonical, in order: one you acted on (earliest action first) → one you added yourself → an open listing →
 one that passes the filters → the ATS copy over Indeed → the one seen first. So your status always stays on one record and the
 ATS copy wins when you haven't touched either.
 
@@ -24,7 +24,8 @@ A new posting joins an acted-on cluster only if it was first seen within REPOST_
 action; after that it is a job of its own again. The window does not apply to the same posting
 seen through another source (exact apply-URL link, or the acted-on copy is still open): that is
 always linked. Records you acted on are never marked as duplicates (so
-nothing you applied to can vanish from your lists); at most they get `repost_of`.
+nothing you applied to can vanish from your lists); at most they get `repost_of`. The same goes for a job
+you added yourself: a copy a run finds later is hidden behind it.
 
 Clusters are compared against their canonical record only, so matches can't chain.
 Recomputed from scratch on every run, so links follow the data (e.g. an Indeed job becomes a
@@ -40,12 +41,14 @@ from datetime import UTC, datetime, timedelta
 
 from rapidfuzz import fuzz
 
-from .discovery import board_key, parse_board_url
+from .discovery import board_key, parse_board_url, posting_ref
 from .filters import az_cities, outside_us
 from .models import UNKNOWN_COMPANY
 
 TITLE_SIMILARITY = 90
 REPOST_WINDOW = timedelta(days=90)
+ADDED_STAYS_OPEN = timedelta(days=30)
+"""How long an added job counts as open after it was last known to be (as long as an Indeed job: db.INDEED_MAX_AGE)."""
 
 _COMPANY_SUFFIXES = {
     "inc", "incorporated", "llc", "l l c", "ltd", "limited", "corp", "corporation", "co", "company",
@@ -219,6 +222,13 @@ class Record:
     """When you first acted on it (first non-new status). Stays put when you later move it along
     (applied → interviewing), so the 90-day window and the order of acted records don't shift."""
 
+    added: bool = False
+    """You added it yourself (added_jobs): it always stays visible."""
+    link: str | None = None
+    known_open_at: str | None = None
+    """For a job you added: when it was last known to be open (added, seen by a run, or its posting asked)."""
+    """The link you added it with."""
+
     @property
     def acted(self) -> bool:
         return self.status != "new"
@@ -237,7 +247,7 @@ class _Prepared:
     title: str
     places: frozenset[str]
     ref: tuple[str, str] | None
-    """(ats, posting id) this record's apply link names, for Indeed records."""
+    """(source, posting id) this record's link names, for Indeed records and ones you added."""
     rank: tuple
     """_rank(rec), worked out once per linking: a big company's jobs are compared with each other a lot."""
 
@@ -254,6 +264,11 @@ def _prepare(r: Record) -> _Prepared:
             companies.add(board_key(board.ats, board.slug))
             if board.job_id:
                 ref = (board.ats, board.job_id)
+    if r.added:
+        ref = posting_ref(r.link) or posting_ref(r.apply_url)
+        for link in (r.link, r.apply_url):
+            if board := parse_board_url(link):
+                companies.add(board_key(board.ats, board.slug))
     places = location_keys(r.locations, r.remote)
     if r.ats == "workday":
         # Some places keep the site's own wording ("Phoenix Campus (Main)"): add the city it names.
@@ -264,9 +279,14 @@ def _prepare(r: Record) -> _Prepared:
     return _Prepared(r, frozenset(companies), title, places, ref, _rank(r))
 
 
+def _own_posting(r: Record) -> tuple[str, str]:
+    """What another record's link would call it."""
+    return (r.ats or r.source, r.external_id)
+
+
 def _exact(a: _Prepared, b: _Prepared) -> bool:
     for x, y in ((a, b), (b, a)):
-        if x.ref and y.rec.ats == x.ref[0] and y.rec.external_id == x.ref[1]:
+        if x.ref and _own_posting(y.rec) == x.ref:
             return True
     return False
 
@@ -304,9 +324,16 @@ def _seen_while_open(canon: Record, other: Record) -> bool:
     """`other` existed while `canon`'s listing was still open (or it still is): it was posted or
     first seen by then. Its own posted date counts because we may find a copy late (a board
     harvested months after you applied through Indeed)."""
-    if canon.listing_open:
+    if canon.listing_open and not canon.added:
         return True
     closed_at = parse_timestamp(canon.listing_closed_at)
+    if canon.listing_open:
+        # A job you added isn't followed by the daily lists, nor asked about once you've applied, so "open"
+        # only holds for a while: a posting that turns up long after is a new one.
+        known = parse_timestamp(canon.known_open_at)
+        if known is None:
+            return True
+        closed_at = known + ADDED_STAYS_OPEN
     times = [t for t in (parse_timestamp(other.first_seen_at), parse_timestamp(other.posted_at)) if t is not None]
     return closed_at is not None and bool(times) and min(times) <= closed_at
 
@@ -314,7 +341,7 @@ def _seen_while_open(canon: Record, other: Record) -> bool:
 def _rank(r: Record) -> tuple:
     acted_at = _acted_at(r) if r.acted else None
     return (
-        0 if r.acted else 1,
+        0 if r.acted else 1 if r.added else 2,
         acted_at.timestamp() if acted_at else 0.0,
         0 if r.listing_open else 1,
         0 if r.passes_filters and not r.needs_move else 1 if r.passes_filters else 2,
@@ -343,14 +370,14 @@ class _Clusters:
         group = _title_group(p.title)
         for key in p.companies:
             self._by_title.setdefault((key, group), []).append(p)
-        self._by_posting.setdefault((p.rec.ats, p.rec.external_id), []).append(p)
+        self._by_posting.setdefault(_own_posting(p.rec), []).append(p)
         if p.ref:
             self._by_ref.setdefault(p.ref, []).append(p)
 
     def candidates(self, p: _Prepared) -> list[_Prepared]:
         """In rank order, without repeats."""
         group = _title_group(p.title)
-        linked = [*(self._by_posting.get(p.ref, ()) if p.ref else ()), *self._by_ref.get((p.rec.ats, p.rec.external_id), ())]  # type: ignore[arg-type]
+        linked = [*(self._by_posting.get(p.ref, ()) if p.ref else ()), *self._by_ref.get(_own_posting(p.rec), ())]
         found = {c.rec.id: c for key in p.companies for c in self._by_title.get((key, group), ())}
         found.update((c.rec.id, c) for c in linked if c.companies & p.companies)
         return sorted(found.values(), key=lambda c: c.rank)
@@ -373,6 +400,12 @@ class Linker:
         self._groups: dict[int, list[_Prepared]] = {}
         self._group_of: dict[int, int] = {}
         prepared = [_prepare(r) for r in records]
+        # A job you added may have another company name than the copy its link names (you typed it, or a
+        # page wrote it differently), so the posting itself is something the two share.
+        named = {p.ref for p in prepared if p.rec.added and p.ref}
+        for p in prepared if named else ():
+            for posting in named & {p.ref if p.rec.added else None, _own_posting(p.rec)}:
+                p.companies |= {f"posting:{posting[0]}:{posting[1]}"}
         parent: dict[str, str] = {}
 
         def top(key: str) -> str:
@@ -424,9 +457,9 @@ def _link_group(prepared: Iterable[_Prepared], links: Links) -> None:
         # applied through ages out while the ATS copy is still up). A copy that turns up only after
         # the close, even an exact apply-link match, is shown as a repost with its label (Kumal's
         # confirmed rule, SPEC.md Pipeline).
-        if c.acted and (r.acted or r.source == c.source or not _seen_while_open(c, r)):
+        if c.acted and (r.acted or r.added or r.source == c.source or not _seen_while_open(c, r)):
             links.repost_of[r.id] = c.id
-        elif not r.acted:  # an acted record is never hidden as a duplicate
+        elif not r.acted and not r.added:  # neither is ever hidden as a duplicate
             links.duplicate_of[r.id] = c.id
 
 
@@ -441,3 +474,29 @@ def _find_cluster(p: _Prepared, clusters: _Clusters) -> _Prepared | None:
         if same_posting or _within_window(c.rec, p.rec):
             return c
     return None
+
+
+def find_same(new: Record, records: Iterable[Record]) -> tuple[Record, bool] | None:
+    """The stored record a job about to be added is the same as, by the rules above, and whether it would be
+    a repost of it (a new posting of a job you acted on). `records`: canonical ones only."""
+    me = _prepare(new)
+    names = {company_key(new.company)} - {""}
+    boards = {k for k in me.companies if k.startswith("board:")}
+    near = [
+        _prepare(r)
+        for r in records
+        if company_key(r.company) in names or (r.ats and r.company_slug and board_key(r.ats, r.company_slug) in boards)
+    ]
+    for p in sorted(near, key=lambda p: p.rank):
+        c = p.rec
+        if not p.companies & me.companies or not _same_job(p, me):
+            continue
+        if _exact(p, me) or (c.source != new.source and _seen_while_open(c, new)):
+            return c, False
+        if _within_window(c, new):
+            return c, c.acted
+    return None
+
+
+def same_title(a: str, b: str) -> bool:
+    return titles_match(title_key(a), title_key(b))

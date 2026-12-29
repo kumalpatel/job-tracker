@@ -213,9 +213,9 @@ def to_utc_iso(value: object) -> str | None:
                 dt = dt.replace(tzinfo=UTC)
         else:
             return None
+        return dt.astimezone(UTC).isoformat(timespec="seconds")
     except (ValueError, OverflowError, OSError):
         return None
-    return dt.astimezone(UTC).isoformat(timespec="seconds")
 
 
 def unique_locations(values: list[object]) -> tuple[str, ...]:

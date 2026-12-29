@@ -54,20 +54,20 @@ class Reading:
     pages: list[Page] = field(default_factory=list)
 
 
-class _TooLong(Exception):
+class TooLong(Exception):
     pass
 
 
 @contextmanager
-def _at_most(seconds: float) -> Iterator[None]:
+def at_most(seconds: float) -> Iterator[None]:
     """Stops what's inside after so long, however slowly a server answers. Only in a program's main thread,
-    where drafting runs."""
+    where drafting, the daily run and Add a job read pages."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
 
     def stop(*_):
-        raise _TooLong
+        raise TooLong
 
     before = signal.signal(signal.SIGALRM, stop)
     signal.setitimer(signal.ITIMER_REAL, seconds)
@@ -120,8 +120,13 @@ def refusal(response: httpx.Response) -> str | None:
     return "a security check" if _CHECK.search(title) or (len(text) < 800 and _CHECK.search(text)) else None
 
 
+def page_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
+    """For reading public web pages: a capped size, no cookies, 15 seconds at most."""
+    return _Client(headers={"User-Agent": USER_AGENT, "Accept": "text/html"}, timeout=15, transport=transport)
+
+
 def fetcher_for(site: str, transport: httpx.BaseTransport | None = None, **options) -> PoliteFetcher:
-    client = _Client(headers={"User-Agent": USER_AGENT, "Accept": "text/html"}, timeout=15, transport=transport)
+    client = page_client(transport)
     public = options.pop("public", None)
     ask = may_ask(site, public) if public else may_ask(site)
     return PoliteFetcher(client, max_retries=1, may_ask=ask, block_reason=refusal, **options)
@@ -194,9 +199,9 @@ def read_site(starts: list[str], site: str, fetcher: PoliteFetcher, hints: Itera
     """The pages worth reading, best first. `starts`: where to begin (tried in turn until one answers)."""
     pages: list[Page] = []
     try:
-        with _at_most(GIVE_UP_S):
+        with at_most(GIVE_UP_S):
             return _read(starts, site, fetcher, {h.lower() for h in hints}, clock, pages)
-    except _TooLong:
+    except TooLong:
         return Reading("read" if pages else "failed", pages)
 
 

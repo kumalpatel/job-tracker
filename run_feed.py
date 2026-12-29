@@ -33,7 +33,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from job_tracker import db, resume, resume_sync, runlock, schedule, score, targeting
+from job_tracker import added, db, resume, resume_sync, runlock, schedule, score, targeting
 from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
@@ -135,6 +135,7 @@ def main(
     tailor_fn: Callable[[str], int] | None = None,
     email_fn: Callable[[str], int] | None = None,
     answers_fn: Callable[[str], int] | None = None,
+    added_fn: Callable[[sqlite3.Connection, int | None], int] = added.check_closings,
 ) -> int:
     args = parse_args(argv)
     tailor_fn = tailor_fn or _start_tailor_batch
@@ -161,7 +162,7 @@ def main(
         score.quiet_model_logs()  # the model load's Hub requests, warnings and progress bar
     log = logging.getLogger("run_feed")
     make_embedder = embedder_factory or score.default_embedder
-    run = lambda progress: _run(args, log, make_embedder, confirm, fetcher_factory, indeed_fn, progress)  # noqa: E731
+    run = lambda progress: _run(args, log, make_embedder, confirm, fetcher_factory, indeed_fn, progress, added_fn)  # noqa: E731
 
     if args.dry_run:
         return run(None)  # writes nothing, so it needs no lock
@@ -303,6 +304,7 @@ def _run(
     fetcher_factory: Callable[[], PoliteFetcher],
     indeed_fn: IndeedFn | None,
     progress: runlock.Progress | None,
+    added_fn: Callable[[sqlite3.Connection, int | None], int] = added.check_closings,
 ) -> int:
     if warning := resume_sync.staleness(args.resume_source, args.resume):
         log.warning("%s", warning)
@@ -376,6 +378,8 @@ def _run(
                     progress=progress.stage if progress else None,
                     on_run_id=progress.run_id if progress else None,
                 )
+        if conn is not None:
+            _check_added(conn, summary.run_id, added_fn, log)
         score_code = _score(conn, args, make_embedder, log, progress) if conn is not None else 0
         report = score.format_report(conn) if conn is not None and score_code == 0 and args.report else []
     finally:
@@ -406,6 +410,14 @@ def _run(
     if report:
         print("\n".join(report))  # after the run summary, so it reads last
     return 1 if summary.status == "failed" else score_code
+
+
+def _check_added(conn: sqlite3.Connection, run_id: int | None, added_fn: Callable[[sqlite3.Connection, int | None], int], log: logging.Logger) -> None:
+    """Whether the jobs you added yourself are still open (job_tracker/added.py). Never fails the run."""
+    try:
+        added_fn(conn, run_id)
+    except Exception:
+        log.exception("couldn't check the jobs you added; the rest of the run goes on")
 
 
 def _what_to_check(

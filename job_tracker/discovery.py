@@ -115,6 +115,34 @@ def _workday(host: str, segs: list[str]) -> BoardRef | None:
     return BoardRef("workday", f"{tenant}.{wd}/{segs[0]}" if wd else f"{tenant}/{segs[0]}", job_id)
 
 
+_INDEED_JOB = re.compile(r"[0-9a-f]{16}\Z")
+
+
+def is_indeed(host: str) -> bool:
+    return "indeed" in host.lower().split(".")
+
+
+def posting_ref(url: str | None) -> tuple[str, str] | None:
+    """(source, its own id) for the posting a link names, without opening it: a board link, a company
+    page with Greenhouse's number in it (?gh_jid=123), or an Indeed link (?jk=...)."""
+    ref = parse_board_url(url)
+    if ref is not None:
+        return (ref.ats, ref.job_id) if ref.job_id else None
+    try:
+        parts = urlsplit((url or "").strip())
+    except ValueError:
+        return None
+    host, query = (parts.hostname or "").lower(), parse_qs(parts.query)
+    segs = [s for s in parts.path.split("/") if s]
+    if host == "apply.workable.com" and len(segs) >= 2 and segs[0] == "j":
+        return ("workable", segs[1])
+    if is_indeed(host):
+        job = next((v[0].lower() for k in ("jk", "vjk") if (v := query.get(k))), "")
+        return ("indeed", job) if _INDEED_JOB.match(job) else None
+    number = (query.get("gh_jid") or [""])[0]
+    return ("greenhouse", number) if number.isdigit() else None
+
+
 def board_key(ats: str, slug: str) -> str:
     """The company a board belongs to, for matching copies of a job. A Workday company can have
     several sites, so its tenant is the company."""

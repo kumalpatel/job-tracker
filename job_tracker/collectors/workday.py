@@ -127,7 +127,7 @@ def collect(
                 if total is None:
                     total = _total(page)  # only the first page's total is right: later ones say 0
                 for row in rows:
-                    path = _path(row) if isinstance(row, dict) else None
+                    path = job_path(row) if isinstance(row, dict) else None
                     if path is None:
                         row = row if isinstance(row, dict) else {}
                         # A row that says something is the same posting when it comes back: on the next
@@ -171,8 +171,8 @@ def collect(
                 continue
             opened += 1
             try:
-                detail = fetcher.get_json(site.api + _quoted(path), strict=True)
-                jobs.append(_from_page(site, detail, row, path, key, name, from_remote))
+                detail = fetcher.get_json(site.api + quoted(path), strict=True)
+                jobs.append(from_page(site, detail, row, path, key, name, from_remote))
             except BoardNotFound:
                 gone += 1  # taken down since the list was read
             except (Blocked, HostDown, RobotsDisallowed, RobotsUnreadable):
@@ -246,7 +246,7 @@ def preview(slug: str, fetcher: StrictFetcher, *, titles: int = 5, category: str
         page = _search(site, fetcher, facets, 0)
         totals.append(_total(page))
         for row in require_list(page, "jobPostings", "workday"):
-            path = _path(row) if isinstance(row, dict) else None
+            path = job_path(row) if isinstance(row, dict) else None
             if path is not None:
                 found.setdefault(path, clean_title(row.get("title")) or "")
     # A remote Arizona job is in two searches. When every search fits on its first page we saw them
@@ -303,12 +303,12 @@ def _total(page: dict) -> int:
     return total
 
 
-def _path(row: dict) -> str | None:
+def job_path(row: dict) -> str | None:
     path = as_str(row.get("externalPath"))
     return path if path and path.startswith("/") and "//" not in path and ".." not in path else None
 
 
-def _quoted(path: str) -> str:
+def quoted(path: str) -> str:
     return quote(path, safe="/%")
 
 
@@ -405,7 +405,7 @@ def _from_list(
     site: Site, row: dict, path: str, key: str, title: str, company: str, remote: bool
 ) -> NormalizedJob:
     place = as_str(row.get("locationsText"))
-    url = safe_url(f"{site.origin}/{site.site}{_quoted(path)}")
+    url = safe_url(f"{site.origin}/{site.site}{quoted(path)}")
     return NormalizedJob(
         source="workday",
         ats="workday",
@@ -421,7 +421,7 @@ def _from_list(
     )
 
 
-def _from_page(site: Site, detail: object, row: dict, path: str, key: str, company: str, remote: bool) -> NormalizedJob:
+def from_page(site: Site, detail: object, row: dict, path: str, key: str, company: str, remote: bool) -> NormalizedJob:
     info = detail.get("jobPostingInfo") if isinstance(detail, dict) else None
     if not isinstance(info, dict):
         raise CollectorError("workday: a posting has no 'jobPostingInfo'")
@@ -434,7 +434,7 @@ def _from_page(site: Site, detail: object, row: dict, path: str, key: str, compa
     places = [clean_location(first, city=None if others else _listed_city(row), in_us=in_us)] if first else []
     places += [clean_location(p) for p in others]
     remote_type = as_str(info.get("remoteType")) or as_str(row.get("remoteType")) or ""
-    url = safe_url(info.get("externalUrl")) or safe_url(f"{site.origin}/{site.site}{_quoted(path)}")
+    url = safe_url(info.get("externalUrl")) or safe_url(f"{site.origin}/{site.site}{quoted(path)}")
     return NormalizedJob(
         source="workday",
         ats="workday",

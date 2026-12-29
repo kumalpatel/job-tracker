@@ -293,7 +293,8 @@ class JobRow:
     id: int
     title: str
     company: str
-    role_family: str
+    role_family: str | None
+    """None only for a job you added whose title fits no role type."""
     locations: tuple[str, ...]
     remote: bool
     employment_type: str
@@ -304,6 +305,14 @@ class JobRow:
     description: str
     move_for: str | None = None
     """Set for a Worth moving for job: ranked against the daily pool, with no location boost."""
+    added: bool = False
+    """You added it yourself: scored even if the filters would hide it, without moving anyone else's score."""
+
+    @property
+    def guest(self) -> bool:
+        """Ranked against the daily feed without joining it, so it never moves a daily job's score: Worth
+        moving for jobs, vague titles let in by their description, and jobs you added (SPEC.md)."""
+        return bool(self.move_for) or self.added or filters.is_vague(self.title)
 
 
 def adjustments(job: JobRow, match: SkillMatch, now: datetime, wanted: Targeting = DEFAULT_TARGETING) -> list[Adjustment]:
@@ -443,14 +452,19 @@ class ScoreSummary:
 
 _POOL = """
 SELECT id, title, company, role_family, locations, remote, employment_type, salary_min, salary_max,
-       posted_at, first_seen_at, description, move_for
+       posted_at, first_seen_at, description, move_for, id IN (SELECT job_id FROM added_jobs) AS added
 FROM jobs
-WHERE role_family IS NOT NULL AND excluded_reason IS NULL AND duplicate_of IS NULL AND listing_closed_at IS NULL
+WHERE listing_closed_at IS NULL AND ((role_family IS NOT NULL AND excluded_reason IS NULL AND duplicate_of IS NULL)
+      OR id IN (SELECT job_id FROM added_jobs))
 ORDER BY id
 """
 
 
 def feed_pool(conn: sqlite3.Connection) -> list[JobRow]:
+    return _rows(conn, _POOL)
+
+
+def _rows(conn: sqlite3.Connection, sql: str, args: Sequence = ()) -> list[JobRow]:
     return [
         JobRow(
             id=r["id"],
@@ -466,8 +480,9 @@ def feed_pool(conn: sqlite3.Connection) -> list[JobRow]:
             first_seen_at=r["first_seen_at"],
             description=r["description"] or "",
             move_for=r["move_for"],
+            added=bool(r["added"]),
         )
-        for r in conn.execute(_POOL)
+        for r in conn.execute(sql, args)
     ]
 
 
@@ -575,48 +590,32 @@ def score_all(
         fit = W_SIMILARITY * normalise_similarity(raw) + W_SKILLS * match.overlap
         parts[job.id] = (raw, match, fit)
 
-    by_family: dict[str, list[JobRow]] = {}
+    by_family: dict[str | None, list[JobRow]] = {}
     for job in jobs:
         by_family.setdefault(job.role_family, []).append(job)
     results: list[JobScore] = []
     for family, members in by_family.items():
-        # Worth moving for jobs, and jobs with a vague title let in by their description, are ranked
-        # against the daily feed without joining it, so adding them never moves a daily job's score
-        # (SPEC.md, Worth moving for and Vague titles).
-        guests = {j.id for j in members if j.move_for or filters.is_vague(j.title)}
+        guests = {j.id for j in members if j.guest}
         daily = [j for j in members if j.id not in guests]
         pcts = dict(zip((j.id for j in daily), percentiles([parts[j.id][2] for j in daily]) if daily else []))
-        pool = sorted(parts[j.id][2] for j in daily)
+        # A job you added that fits no role type is ranked against every daily job.
+        pool = sorted(parts[j.id][2] for j in (daily if family else (j for j in jobs if not j.guest)))
         pcts.update((j.id, percentile_among(pool, parts[j.id][2])) for j in members if j.id in guests)
         for job in members:
             raw, match, fit = parts[job.id]
             results.append(combine(job, raw_similarity=raw, match=match, fit=fit, percentile=pcts[job.id], now=now, wanted=wanted))
-        summary.per_family[family] = len(members)
+        if family:
+            summary.per_family[family] = len(members)
 
     scored_at = now.isoformat(timespec="seconds")
     with conn:
-        conn.executemany(
-            "INSERT INTO job_scores (job_id, score, fit, similarity, skill_overlap, family_percentile, matched_skills, "
-            "missing_skills, reasons, red_flags, scored_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(job_id) DO UPDATE SET score = excluded.score, fit = excluded.fit, "
-            "similarity = excluded.similarity, skill_overlap = excluded.skill_overlap, "
-            "family_percentile = excluded.family_percentile, matched_skills = excluded.matched_skills, "
-            "missing_skills = excluded.missing_skills, reasons = excluded.reasons, red_flags = excluded.red_flags, "
-            "scored_at = excluded.scored_at",
-            [
-                (
-                    r.job_id, r.score, r.fit, r.similarity, r.skill_overlap, r.family_percentile,
-                    json.dumps(list(r.matched_skills)), json.dumps(list(r.missing_skills)),
-                    json.dumps(list(r.reasons)), json.dumps(list(r.red_flags)), scored_at,
-                )
-                for r in results
-            ],
-        )  # fmt: skip
+        _save(conn, results, scored_at)
         summary.unscored = conn.execute(
             "UPDATE job_scores SET score = NULL, family_percentile = NULL, scored_at = ? "
-            # A job you acted on keeps its last score when its listing closes (Kumal, Dec 2026).
+            # A job you acted on keeps its last score when its listing closes (Kumal, Dec 2026). One you
+            # added keeps its too, and may have been added after this read the jobs.
             "WHERE score IS NOT NULL AND job_id NOT IN (SELECT id FROM _pool) "
-            "AND job_id NOT IN (SELECT id FROM jobs WHERE status != 'new')",
+            "AND job_id NOT IN (SELECT id FROM jobs WHERE status != 'new') AND job_id NOT IN (SELECT job_id FROM added_jobs)",
             (scored_at,),
         ).rowcount
         # The dashboard's "Skills we found" list: the skills every job was just scored against.
@@ -628,6 +627,52 @@ def score_all(
     summary.scored = len(results)
     summary.seconds = time.monotonic() - started
     return summary
+
+
+def _save(conn: sqlite3.Connection, results: Sequence[JobScore], scored_at: str) -> None:
+    """The caller holds the transaction."""
+    conn.executemany(
+        "INSERT INTO job_scores (job_id, score, fit, similarity, skill_overlap, family_percentile, matched_skills, "
+        "missing_skills, reasons, red_flags, scored_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(job_id) DO UPDATE SET score = excluded.score, fit = excluded.fit, "
+        "similarity = excluded.similarity, skill_overlap = excluded.skill_overlap, "
+        "family_percentile = excluded.family_percentile, matched_skills = excluded.matched_skills, "
+        "missing_skills = excluded.missing_skills, reasons = excluded.reasons, red_flags = excluded.red_flags, "
+        "scored_at = excluded.scored_at",
+        [
+            (
+                r.job_id, r.score, r.fit, r.similarity, r.skill_overlap, r.family_percentile,
+                json.dumps(list(r.matched_skills)), json.dumps(list(r.missing_skills)),
+                json.dumps(list(r.reasons)), json.dumps(list(r.red_flags)), scored_at,
+            )
+            for r in results
+        ],
+    )  # fmt: skip
+
+
+def score_added(conn: sqlite3.Connection, job_id: int, resume: Resume, embedder: Embedder, *, now: datetime | None = None) -> JobScore | None:
+    """Score one job you just added, the way the next run will: ranked against the fits the daily jobs of its
+    role type already have. None if there's no such job to score. Holds the write lock only to save."""
+    now = now or datetime.now(UTC)
+    job = next((j for j in _rows(conn, f"SELECT * FROM ({_POOL}) WHERE id = ?", (job_id,)) if j.added), None)
+    if job is None:
+        return None
+    _fill_pool(conn, [job])
+    vectors, _ = job_vectors(conn, [job], embedder)
+    match = match_from(job_skills(conn, [job], resume)[job.id], resume)
+    raw = similarity(vectors[job.id], resume_vector(embedder, resume.text))
+    fit = W_SIMILARITY * normalise_similarity(raw) + W_SKILLS * match.overlap
+    daily = conn.execute(
+        "SELECT s.fit, j.title FROM job_scores s JOIN jobs j ON j.id = s.job_id WHERE s.score IS NOT NULL AND s.fit IS NOT NULL "
+        "AND j.excluded_reason IS NULL AND j.duplicate_of IS NULL AND j.listing_closed_at IS NULL AND j.move_for IS NULL "
+        "AND j.id NOT IN (SELECT job_id FROM added_jobs) AND (:family IS NULL OR j.role_family = :family)",
+        {"family": job.role_family},
+    )
+    pool = sorted(r["fit"] for r in daily if not filters.is_vague(r["title"]))
+    result = combine(job, raw_similarity=raw, match=match, fit=fit, percentile=percentile_among(pool, fit), now=now, wanted=targeting.load(conn))
+    with conn:
+        _save(conn, [result], now.isoformat(timespec="seconds"))
+    return result
 
 
 # ---------------- Report ----------------

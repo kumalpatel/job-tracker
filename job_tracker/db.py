@@ -778,6 +778,31 @@ CREATE TABLE company_facts (
 CREATE INDEX company_facts_company ON company_facts(company);
 """
 
+_SCHEMA_V16 = """
+-- Jobs Kumal added himself, by link or by pasting the text (docs/ADD_JOB_PLAN.md). One new table; nothing
+-- that existed changes. A job in it always stays visible, keeps the fields he corrected, is never counted as
+-- missed by a run, and is closed only by its own check (job_tracker/added.py).
+--
+-- how: what it was read from. board: the company's board there (the company isn't added to the daily list).
+-- edited: JSON list of the corrected fields (EDITABLE below), which no run overwrites. ends_at: the day the
+-- page says the posting ends. checkable: its own posting can be asked if it's still open. gone_days: on how
+-- many different days it wasn't found (gone_on: the last one), since it was last seen.
+CREATE TABLE added_jobs (
+    job_id      INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    added_at    TEXT NOT NULL,
+    link        TEXT,
+    how         TEXT NOT NULL CHECK (how IN ('greenhouse', 'lever', 'ashby', 'workable', 'workday', 'page', 'text')),
+    board       TEXT,
+    edited      TEXT NOT NULL DEFAULT '[]',
+    ends_at     TEXT,
+    checkable   INTEGER NOT NULL DEFAULT 0 CHECK (checkable IN (0, 1)),
+    checked_at  TEXT,
+    answer      TEXT CHECK (answer IS NULL OR answer IN ('open', 'gone', 'ended', 'unknown')),
+    gone_days   INTEGER NOT NULL DEFAULT 0,
+    gone_on     TEXT
+);
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -805,7 +830,17 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V13, changes=frozenset({"app_settings"})),
     Migration(_SCHEMA_V14, foreign_keys_off=True),
     Migration(_SCHEMA_V15),
+    Migration(_SCHEMA_V16),
 )
+
+
+def bump_write_counter(conn: sqlite3.Connection) -> None:
+    """Tells the dashboard's cached reads that something changed (web/lib/db.ts). The caller holds the transaction."""
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES ('write_counter', '1', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT), updated_at = excluded.updated_at",
+        (utc_now(),),
+    )
 
 
 def utc_now() -> str:
@@ -1169,6 +1204,7 @@ def record_board_result(
     new = 0
     storing = _title_only(jobs) if jobs and (ok or keep_jobs_on_error) else []
     with conn:
+        conn.execute("BEGIN IMMEDIATE")  # before reading: a job may be added by hand at the same moment
         if storing:
             _, new = _upsert_jobs(conn, storing, run_id=run_id, company_id=company_id, now=started_at)
         _log_run_source(
@@ -1277,6 +1313,7 @@ def upsert_jobs(
     """
     storing = _title_only(jobs)
     with conn:
+        conn.execute("BEGIN IMMEDIATE")  # before reading: a job may be added by hand at the same moment
         return _upsert_jobs(conn, storing, run_id=run_id, company_id=company_id, now=now or utc_now())
 
 
@@ -1298,8 +1335,9 @@ def _upsert_jobs(
 ) -> tuple[int, int]:
     """upsert_jobs without its own transaction (the caller owns it)."""
     seen = new = 0
+    corrected = {r["job_id"]: json.loads(r["edited"]) for r in conn.execute("SELECT job_id, edited FROM added_jobs WHERE edited != '[]'")}
     for job in jobs:
-        fields = _job_fields(job)
+        fields = job_fields(job)
         row = conn.execute(
             "SELECT id FROM jobs WHERE source = ? AND external_id = ?", (job.source, job.external_id)
         ).fetchone()
@@ -1324,6 +1362,8 @@ def _upsert_jobs(
                 keep += ("locations", "remote", "employment_type", "posted_at", "description")
             if not job.description.strip():
                 keep += ("description",)  # a stored description is never blanked
+            for name in corrected.get(row["id"], ()):
+                keep += EDITABLE.get(name, ())  # what you corrected when you added it stays
             sets = ", ".join(f"{k} = ?" for k in fields if k not in keep)
             values = [v for k, v in fields.items() if k not in keep]
             conn.execute(
@@ -1339,7 +1379,17 @@ def _upsert_jobs(
     return seen, new
 
 
-def _job_fields(job: NormalizedJob) -> dict[str, object]:
+EDITABLE: dict[str, tuple[str, ...]] = {
+    "title": ("title",),
+    "company": ("company",),
+    "location": ("locations", "remote"),
+    "pay": ("salary_min", "salary_max", "salary_currency", "salary_period"),
+    "description": ("description",),
+}
+"""The fields you can correct when adding a job, and the columns each one is (added_jobs.edited)."""
+
+
+def job_fields(job: NormalizedJob) -> dict[str, object]:
     return {
         "source": job.source,
         "ats": job.ats,
@@ -1459,6 +1509,8 @@ class _YourChanges:
 
     acted: tuple[tuple, ...]
     """(job id, status, since when, first acted on) for every job that isn't New."""
+    added: frozenset[int]
+    """The jobs you added yourself."""
     filters: str | None
     """The stored `filters` text."""
 
@@ -1472,7 +1524,8 @@ def _your_changes(conn: sqlite3.Connection) -> _YourChanges:
         f"FROM jobs j WHERE j.status IN ({', '.join('?' for _ in acted)}) ORDER BY j.id",
         acted,
     )
-    return _YourChanges(tuple(tuple(r) for r in rows), targeting.raw(conn, targeting.FILTERS_KEY))
+    added = frozenset(r[0] for r in conn.execute("SELECT job_id FROM added_jobs"))
+    return _YourChanges(tuple(tuple(r) for r in rows), added, targeting.raw(conn, targeting.FILTERS_KEY))
 
 
 @dataclass
@@ -1484,6 +1537,8 @@ class _Sorted:
     first_seen_at: str
     missable: bool
     """Its board was read to the end this run, and it wasn't there."""
+    added: bool
+    """You added it yourself: only its own check closes it (added.py)."""
     role_family: str | None
     excluded_reason: str | None
     flags: str
@@ -1503,11 +1558,12 @@ def _sorted_now(conn: sqlite3.Connection, run_id: int | None = None) -> dict[int
     rows = conn.execute(
         f"SELECT id, source, posted_at, first_seen_at, {', '.join(_SORTED_COLUMNS)}, "
         "(:run IS NOT NULL AND source != 'indeed' AND last_seen_run_id IS NOT :run AND company_id IN "
-        "(SELECT company_id FROM run_sources WHERE run_id = :run AND ok = 1 AND complete = 1)) AS missable FROM jobs",
+        "(SELECT company_id FROM run_sources WHERE run_id = :run AND ok = 1 AND complete = 1)) AS missable, "
+        "id IN (SELECT job_id FROM added_jobs) AS added FROM jobs",
         {"run": run_id},
     )
     return {
-        r["id"]: _Sorted(r["source"], r["posted_at"], r["first_seen_at"], bool(r["missable"]), *(r[c] for c in _SORTED_COLUMNS))
+        r["id"]: _Sorted(r["source"], r["posted_at"], r["first_seen_at"], bool(r["missable"]), bool(r["added"]), *(r[c] for c in _SORTED_COLUMNS))
         for r in rows
     }
 
@@ -1521,6 +1577,7 @@ class _Sorting:
     ) -> None:
         self._conn, self._now, self._run_id = conn, now, run_id
         self._before = _sorted_now(conn, run_id)
+        self._added = frozenset(job_id for job_id, j in self._before.items() if j.added)
         self._unlinked = {job_id: replace(j) for job_id, j in self._before.items()}
         """Each job's place before links and Indeed closures, which are worked out from it."""
         if staleness:
@@ -1528,7 +1585,7 @@ class _Sorting:
                 if job_id in self._unlinked:
                     self._unlinked[job_id].missable = False
             _count_misses(self._unlinked, now=now)
-        self._records = {r.id: r for r in _records(conn)}
+        self._records = {r.id: r for r in sort_records(conn)}
         self._linker = dedupe.Linker(self._records.values())
         self._after: dict[int, _Sorted] = {}
         self._yours: _YourChanges | None = None
@@ -1537,14 +1594,17 @@ class _Sorting:
         """Everything the first time or when the filters changed; else only the jobs you acted on since,
         with the others at their companies (their links can move). Writes nothing."""
         last, self._yours = self._yours, yours
-        acted = {job_id: rest for job_id, *rest in yours.acted}
+        # A job added since the jobs were read isn't here: adding it worked its place out already, and the
+        # next run sorts it with the rest.
+        acted = {job_id: rest for job_id, *rest in yours.acted if job_id in self._records}
         moved: set[int] | None = None
         if last is None or last.filters != yours.filters:
             for job_id, result in _evaluate(_filter_inputs(self._conn), yours.filters).items():
-                j = self._unlinked[job_id]
+                if (j := self._unlinked.get(job_id)) is None:
+                    continue
                 j.role_family, j.excluded_reason, j.flags, j.move_for = result
         else:
-            moved = {row[0] for row in set(last.acted) ^ set(yours.acted)}
+            moved = {row[0] for row in set(last.acted) ^ set(yours.acted)} & self._records.keys()
         for job_id in self._records if moved is None else moved:
             r = self._records[job_id]
             r.status, r.status_changed_at, r.acted_at = acted.get(job_id, ("new", r.status_changed_at, None))
@@ -1572,7 +1632,12 @@ class _Sorting:
     def write(self) -> None:
         """Save the jobs whose place changed. The caller holds the write lock."""
         assert self._yours is not None
-        changed = [(*new.values(), job_id) for job_id, new in self._after.items() if new.values() != self._before[job_id].values()]
+        just_added = self._yours.added - self._added  # stored before, added while this worked: leave what adding it wrote
+        changed = [
+            (*new.values(), job_id)
+            for job_id, new in self._after.items()
+            if new.values() != self._before[job_id].values() and job_id not in just_added
+        ]
         self._conn.executemany(f"UPDATE jobs SET {', '.join(f'{c} = ?' for c in _SORTED_COLUMNS)} WHERE id = ?", changed)
         # Which filters the stored results follow: the dashboard re-scores while this differs from
         # `filters` (a change it saved whose re-score never ran, e.g. the tab closed while it waited).
@@ -1589,9 +1654,10 @@ def _count_misses(jobs: dict[int, _Sorted], *, now: str) -> None:
     MISSED_RUNS_TO_CLOSE. A board that errored, was read only in part (a cap, a page that came
     back short), or wasn't checked (inactive, paused, its source off, --sources), costs its jobs nothing.
     Neither does a posting without a link to a job that could be it (could_be_skipped).
+    Nor is a job you added yourself ever missed: its board may only be read in part (Workday), or not at all.
     Jobs seen again are reset by the upsert."""
     for j in jobs.values():
-        if j.source == "indeed" or j.listing_closed_at is not None:
+        if j.source == "indeed" or j.added or j.listing_closed_at is not None:
             continue
         if j.missable:
             j.missed_runs += 1
@@ -1621,10 +1687,10 @@ def _close_indeed(jobs: dict[int, _Sorted], links: dedupe.Links, *, now: str) ->
 
     changed: list[int] = []
     for job_id, j in jobs.items():
-        if j.source != "indeed":
+        if j.source != "indeed" or j.added:
             continue
         canon = canon_of.get(job_id, job_id)
-        ats_copies = [jobs[i] for i in clusters.get(canon, ()) if i != job_id and jobs[i].source != "indeed"]
+        ats_copies = [jobs[i] for i in clusters.get(canon, ()) if i != job_id and jobs[i].source not in ("indeed", "added")]
         open_copy = any(c.listing_closed_at is None for c in ats_copies)
         first_seen = dedupe.parse_timestamp(j.first_seen_at)
         closed_since_seen = any(
@@ -1655,17 +1721,19 @@ def _close_indeed(jobs: dict[int, _Sorted], links: dedupe.Links, *, now: str) ->
     return changed
 
 
-def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
+def sort_records(conn: sqlite3.Connection) -> list[dedupe.Record]:
     rows = conn.execute(
         """
         SELECT j.id, j.source, j.ats, j.external_id, j.company, j.title, j.locations, j.remote,
                COALESCE(sl.target, j.apply_url) AS apply_url,
                j.status, j.status_changed_at, j.first_seen_at, j.posted_at, j.listing_closed_at, j.excluded_reason,
                j.move_for,
-               c.slug AS company_slug,
+               c.slug AS company_slug, a.job_id IS NOT NULL AS added, a.link,
+               max(a.added_at, j.last_seen_at, CASE WHEN a.answer = 'open' THEN a.checked_at ELSE '' END) AS known_open_at,
                (SELECT MIN(h.changed_at) FROM status_history h WHERE h.job_id = j.id AND h.status != 'new') AS acted_at
         FROM jobs j LEFT JOIN companies c ON c.id = j.company_id
         LEFT JOIN short_links sl ON sl.url = j.apply_url
+        LEFT JOIN added_jobs a ON a.job_id = j.id
         """
     )
     return [
@@ -1689,6 +1757,9 @@ def _records(conn: sqlite3.Connection) -> list[dedupe.Record]:
             passes_filters=r["excluded_reason"] is None,
             needs_move=r["move_for"] is not None,
             acted_at=r["acted_at"],
+            added=bool(r["added"]),
+            link=r["link"],
+            known_open_at=r["known_open_at"],
         )
         for r in rows
     ]
