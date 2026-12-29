@@ -339,11 +339,11 @@ def _resolve_short_links(
         try:
             found[url] = _follow_short_link(resolver, url)
         except FetchError as exc:
-            log.info("  short link %s not looked up (%s)", url, exc)
+            log.info("  a short link wasn't looked up (%s)", exc)
             if isinstance(exc, (RobotsDisallowed, HostDown)):
                 break  # the host is off limits or down for this run; don't try the rest
         except Exception:  # one odd link must never stop the run
-            log.exception("short link %s crashed", url)
+            log.exception("a short link crashed")
     to_boards = sum(1 for _, t in found.values() if parse_board_url(t) is not None)
     summary.short_links_looked_up += len(found)
     summary.short_links_to_boards += to_boards

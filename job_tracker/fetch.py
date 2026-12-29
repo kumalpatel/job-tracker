@@ -45,6 +45,31 @@ from .robots import RobotsRules
 
 log = logging.getLogger(__name__)
 
+
+def sites_only(text: str) -> str:
+    """The text with every link in it cut down to its site's name."""
+    return re.sub(r"https?://[^\s\"<>]+", lambda m: site_name(m[0]), text, flags=re.IGNORECASE)
+
+
+def site_name(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or "an odd address"
+    except ValueError:
+        return "an odd address"
+
+
+class _SitesOnly(logging.Filter):
+    """httpx names the whole link of every request. A job Kumal added is his business: a log says which site was
+    asked, never which job, --verbose or not."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg, record.args = sites_only(record.getMessage()), ()
+        return True
+
+
+logging.getLogger("httpx").addFilter(_SitesOnly())
+logging.getLogger("httpcore").setLevel(logging.INFO)  # its debug lines hold every header, a redirect's address too
+
 USER_AGENT = "job-tracker/0.1 (personal job search; non-commercial)"
 ROBOTS_AGENT = "job-tracker"
 """The token matched against robots.txt `User-agent:` lines."""
@@ -184,6 +209,7 @@ class PoliteFetcher:
       dead API costs a couple of minutes, not one timeout cycle per board.
     - Successful responses are cached by URL for the life of this fetcher.
     - With `may_ask`, an address it says no to is never asked, not even for robots.txt.
+    - `transport` is how the default client connects (public_net.PublicTransport: never to the home network).
     - `block_reason` says why a strict host's answer is a refusal (None: it isn't one).
     """
 
@@ -198,6 +224,7 @@ class PoliteFetcher:
         retry_after_cap: float = 60.0,
         down_after: int = 2,
         timeout: float = 30.0,
+        transport: httpx.BaseTransport | None = None,
         may_ask: Callable[[str], bool] | None = None,
         block_reason: Callable[[httpx.Response], str | None] = _block_reason,
         clock: Callable[[], float] = time.monotonic,
@@ -208,6 +235,7 @@ class PoliteFetcher:
         self._client = client or httpx.Client(
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=timeout,
+            transport=transport,
         )
         self._client.headers["User-Agent"] = USER_AGENT
         self._client.follow_redirects = False  # followed by hand in _get, hop by hop
@@ -230,7 +258,7 @@ class PoliteFetcher:
 
     def get_json(self, url: str, *, strict: bool = False) -> Any:
         if url in self._cache:
-            log.debug("cache hit %s", url)
+            log.debug("cache hit on %s", site_name(url))
             return self._cache[url]
         return self._json(url, url, self._get(url, strict=strict))
 
@@ -243,7 +271,7 @@ class PoliteFetcher:
         by URL and body. A redirect is an error: nothing is ever posted to another address."""
         key = f"post:{url} {json.dumps(body, sort_keys=True)}"
         if key in self._cache:
-            log.debug("cache hit %s", key)
+            log.debug("cache hit on %s", site_name(url))
             return self._cache[key]
         state = self._ready(url, strict)
         response = self._request(url, state=state, body=body)
@@ -339,7 +367,7 @@ class PoliteFetcher:
         if state.disallow_all:
             raise RobotsUnavailable(f"robots.txt for {self._origin(url)} couldn't be read", url=url)
         if not self.allowed(url):
-            raise RobotsDisallowed(f"robots.txt disallows {url}", url=url)
+            raise RobotsDisallowed(f"robots.txt disallows this page on {site_name(url)}", url=url)
         return state
 
     def _check_address(self, url: str) -> None:
@@ -454,11 +482,13 @@ class PoliteFetcher:
                 else:
                     response = self._client.post(url, json=body, headers=headers)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
+                # httpx's words for a broken redirect go on to quote it.
+                why = str(exc).partition(":")[0] if isinstance(exc, httpx.RemoteProtocolError) else sites_only(str(exc))
                 if attempt >= self.max_retries:
                     self._failed(state)
-                    raise FetchError(f"network error after {attempt + 1} tries: {exc}", url=url) from exc
+                    raise FetchError(f"network error after {attempt + 1} tries: {why}", url=url) from exc
                 delay = self._backoff(attempt)
-                log.info("network error on %s (%s); retrying in %.1fs", url, exc, delay)
+                log.info("network error on %s (%s); retrying in %.1fs", site_name(url), why, delay)
             else:
                 if state.strict and (why := self._block_reason(response)):
                     state.refused = Blocked(why, url=url, status=response.status_code)
@@ -478,7 +508,7 @@ class PoliteFetcher:
                         self._failed(state)
                     return response
                 delay = asked if asked is not None else self._backoff(attempt)
-                log.info("HTTP %s on %s; retrying in %.1fs", response.status_code, url, delay)
+                log.info("HTTP %s on %s; retrying in %.1fs", response.status_code, site_name(url), delay)
             self._sleep(delay)
             attempt += 1
 
@@ -510,7 +540,7 @@ def _redirected(url: str, location: str, status: int) -> str:
         httpx.URL(target)
         _ = urlsplit(target).port
     except (ValueError, httpx.InvalidURL) as exc:
-        raise FetchError(f"redirected to something that isn't an address: {exc}", url=url, status=status) from exc
+        raise FetchError("redirected to something that isn't an address", url=url, status=status) from exc
     return target
 
 
