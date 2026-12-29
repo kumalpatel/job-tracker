@@ -152,6 +152,8 @@ An email check sees either the old version or the finished one, never half. For 
 
 ## Phase 3: the Companies page, and the ones the app can't read
 
+*Dec 28, 2026: adding one job by its link is built on its own (docs/ADD_JOB_PLAN.md) and used schema v16, so this plan's next database change is v17. An added job's board is kept in `added_jobs.board`, for phase 4's waiting list.*
+
 - **A read-only page, opened from Settings → Where jobs come from:** how many companies are covered, which were added in the last 7 days and where each was found, and which big ones can't be read, each with a plain reason and the date it was checked. No add button.
 - **Paste a results page:** after a run, list the companies it couldn't read, each with a link to its careers page, already searched for my roles where the site allows that. I open it, copy the whole results page and paste it into the tracker, which picks out the jobs, filters and scores them. The tracker never opens the blocked site itself.
 - **Indeed by company name:** daily Indeed searches by company name for those companies, as a backup.

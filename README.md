@@ -118,6 +118,14 @@ Each job gets `applications/<date>-<company>-<role>/` (kept out of Git): `resume
 
 Exit codes: 0 done, 1 error, 2 bad arguments, 3 the fact check still failed after 2 rewrites, 4 won't fit on one page, 5 another tailor run is already going. A run holds `data/tailor.lock` the whole time and keeps `data/tailor-progress.json` up to date (the step, and how it ended with what the fact check caught or what was dropped), which is how the dashboard follows it, whoever started it. The LaTeX for each build is in `~/Projects/resume/build/tailor-<folder>/`.
 
+## Adding one job yourself
+
+On To apply, press **Add a job** and paste its link. The tracker shows what it read; fix anything, then **Add to To apply** or **Keep for later**. For LinkedIn, Indeed or a site that can't be read, paste the posting's text instead (only the posting: it's what tailoring sends to Claude later). To only look at a link in Terminal, saving nothing:
+
+```bash
+uv run python -m job_tracker.add_job --link "https://jobs.lever.co/acme/..."
+```
+
 ## Tailoring your To apply list
 
 Every job you save to To apply is tailored in the background (after 15 seconds, so Undo can still take it back), one at a time, oldest first, so its resume is ready on To apply when you go to apply. Saving stays instant; if another tailor run is going, the job waits its turn. Undo, Skip, Close or Applied take it out of the queue (one already being tailored finishes). A skipped job is never tailored, and New matches are never tailored on their own. It never changes a score or a status, and Refresh still works while it tailors.

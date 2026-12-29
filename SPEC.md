@@ -239,6 +239,17 @@ Goal: looks like a professional product designer made it — clean, neat, consis
 - **Company facts** (`research/`): up to 8 public pages of the company's own site, only one the posting or its apply link names, else the link I give on the job page. https only, robots.txt followed, nothing after the first refusal, no sign-in, no cookies, no address on this computer or home network, and never LinkedIn, not even through a redirect. At most 30 requests and 90 seconds a site, so the tailor queue never waits long. Each fact is the page's exact sentence, checked by code, with its link and the day it was read. Saved per company and read again after 30 days. Too little found is said, not filled in.
 - **One at a time:** drafting holds `data/tailor.lock`, so it never runs beside tailoring or another job's drafts, and the usage-limit pause holds it back too. A run that stops keeps what it finished.
 
+## Add a job by its link (Dec 28, 2026; docs/ADD_JOB_PLAN.md)
+For one job someone sent me: paste its link (or its text) in To apply, see what was read, fix anything wrong, and add it. Single jobs only; it never adds a company to the daily list.
+
+- **Reading:** Greenhouse, Lever, Ashby, Workable and Workday links use the same public data as the daily run. Any other page is read only for its public job data (`JobPosting`). robots.txt is followed, a block is never retried, nothing signs in, and addresses on this computer or home network are refused, redirects too. LinkedIn and Indeed are never opened: I paste the text, and simple rules on this Mac fill in only what's clear. Nothing goes to Claude.
+- **No duplicates:** the job system's own number, the link, then company, title and place are compared with every stored job. The very same posting opens instead; one that only looks the same is shown with a choice: open it, or add this one anyway. One a run stored but the filters hid is used as it is. A new posting of a job I skipped or closed can be added, with its label.
+- **Added** saves it as New, scores it like any job in about 10 seconds without moving other scores, and then either saves it to To apply (tailoring starts as usual) or keeps it in **Added by you** on New matches.
+- **Always visible:** filters, the score cutoff and aging never hide it. It says why my filters would have.
+- **The daily run** keeps my status, answers, resume and corrected fields, and refreshes the rest. A copy it finds elsewhere hides behind mine.
+- **Closing:** an added job never counts as missed. Each morning one still waiting (New or To apply) that the run didn't see is asked for once. "Not found" on 3 different days, or an end date on its page that passes after I added it, marks the posting closed; a block, error or timeout never does. A copy of it the run saw counts as open. My status stays. Pasted ones can't be checked. For finding copies, an added job counts as open for 30 days after it was last known to be, so a later posting isn't hidden behind one I applied to long ago.
+- **Stored** in one new table (schema v16): `added_jobs`.
+
 ## Open questions
 - Resume file: `data/resume.md`, the tech version (Markdown), rebuilt from the LaTeX resume with `--sync-resume` (see Pipeline → Resume sync).
 - Accent colour: chosen from 3 candidates shown on `/styleguide`; stored as a single token so it's easy to change.
