@@ -17,6 +17,37 @@ Agreed with Kumal on Dec 26, 2026. The daily run finds companies itself (big one
 
 The 7:00 run adds the phase 1 companies to the database the first time it runs after they're in `data/companies.yaml`. Companies found through Indeed keep coming in on top of these counts.
 
+## To do on Dec 30, 2026: install the faster runs
+
+Phase 2's steps 5 to 7 and Workday care parts 3 and 4 are built and tested, but not installed. Everything is in **`~/job-tracker-faster-runs`**: `project/` is the new code, `original/` the code it was copied from (Dec 29, 2026), `scripts/` the install and the tests, `notes/install-list.txt` the files it changes. Keep the folder until the install has proved itself: the undo needs it.
+
+**Decisions (Kumal, Dec 29, 2026)**
+
+- Install after the 7:00 run of Dec 30 is checked, **even if Workday blocked again**. The new parts are what makes the app stop sooner after blocks.
+- **Leave out the 69 extra Workday companies** (step 9) until the blocks stop.
+
+**Steps**
+
+1. Wait until the 7:00 run is over, then check it in `data/logs/daily.log` against "Expected, and what to compare with" below: time, Workday requests, blocks. Write the result in this file only. **Don't change STATUS.md or any other project file before the install:** the check stops when one of the 38 files it replaces isn't as it was.
+2. `~/job-tracker-faster-runs/scripts/install.sh check` changes nothing. It has to end with "ok: 38 files to change are as they were, 9 new ones aren't there yet, the database is v16, nothing is going". If it says something is going (an email check, tailoring), wait and run it again. If it names a file, stop and tell Kumal.
+3. `~/job-tracker-faster-runs/scripts/install.sh install` does it all: it stops the dashboard, copies the files, updates the database to v17 (with its own backup first), builds the dashboard and starts it again. It takes a minute or two, and the dashboard is off meanwhile. It refuses from 6:40 to 7:01 AM. If a step fails, it puts everything back by itself and says so.
+4. It ends with "installed: files, database v17 and dashboard". Then `./dashboard status` should say it's running and up to date. Reload open dashboard tabs. Don't start a run: the next 7:00 run is the first on the new code.
+5. Update STATUS.md (it arrives with the install, so only add how the Dec 30 run went and that this is installed) and the status columns in this file. Then Kumal commits.
+
+**Undo:** `~/job-tracker-faster-runs/scripts/install.sh undo` puts back the old files, the database at v16 and the dashboard. What was saved in between stays. If a file was changed since the install (STATUS.md in step 5, for example), it stops and names it. `FORCE=1` in front goes ahead and keeps those changes in an `undone-…` folder. Undo before going back to old code any other way: the old code can't use a v17 database.
+
+**Added on Dec 29, 2026, after the rest was built**
+
+- **"Couldn't save" always shows.** A save that waited 5 seconds for a run failed just as the run's own toast arrived, and that toast replaced it. News now waits behind a failure.
+- **Jobs Kumal added himself** aren't asked for at Workday while their company is paused, or while Workday rests or is over for the day. That never closes them, and they're checked again when the company is. A block on one of them counts in later runs that day too.
+
+**Seen while testing, older, not fixed (for Kumal to decide)**
+
+- When a save fails, keyboard focus can fall to the top of the page on Home and New matches (the page itself doesn't move).
+- At phone width, marking the last To apply job as applied can move the page, because the page gets shorter.
+- Add a job crashes if `resume.md` is missing (`job_tracker/add_job.py`, `SkillMatch((), (), 0.0)` has its values in the wrong order).
+- The web test "is running while a run_feed process has that pid" sometimes fails on a busy Mac: its stand-in process loses its name.
+
 ## Decisions (Kumal, Dec 26, 2026)
 
 1. **Workday companies can be added automatically** (from phase 4), after a robots.txt check, at most 5 a day. Until then they're only added by hand.
@@ -110,7 +141,7 @@ Each is built and tested in a separate copy and moved in between email checks, w
 | 8 | Workday care (decision 2), in four parts, see below | about 23 to 25 min on its own, before steps 5 to 7 (estimated) | Parts 1 and 2 **done**, 3 and 4 **built** (Dec 29, 2026), waiting to be installed after the run of Dec 30 |
 | 9 | Recheck robots.txt for the 69, add those that pass, list the rest with reasons | 13 to 15 min, held by the limit (estimated) | Waiting |
 
-**Progress, Dec 29, 2026:** steps 5 to 7 and Workday care parts 3 and 4 are built and tested in a copy, `~/job-tracker-faster-runs` (`scripts/install.sh check|install|undo`), not installed. What differs from this plan:
+**Progress, Dec 29, 2026:** steps 5 to 7 and Workday care parts 3 and 4 are built and tested in a copy, not installed (see "To do on Dec 30, 2026" at the top). What differs from this plan:
 
 - **Four columns, not three:** the fourth is Workday care's (`companies.ask_after`).
 - **No fixed day for the less frequent companies.** Each day takes the ones that have waited longest, a third (or a seventh) of them. That's just as even, and it stays even after days the Mac was off.
