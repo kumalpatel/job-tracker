@@ -251,7 +251,7 @@ function toSentences(text: string): string[] {
 
 function Paragraphs({ text }: { text: string }) {
   const parts = toParagraphs(text)
-  if (!parts.length) return <p className="mt-2 text-muted-foreground">The posting didn&apos;t include a description.</p>
+  if (!parts.length) return <p className="mt-2 text-muted-foreground">No description is saved for this job. The posting itself may have one.</p>
   return (
     <div className="mt-2 flex flex-col gap-3 text-muted-foreground wrap-break-word">
       {parts.map((p, i) => (
