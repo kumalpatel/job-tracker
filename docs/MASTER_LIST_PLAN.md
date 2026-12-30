@@ -9,7 +9,7 @@ Agreed with Kumal on Dec 26, 2026. The daily run finds companies itself (big one
 | Phase | What | Companies after it | Status |
 |---|---|---|---|
 | 1 | robots.txt reader, and the big companies the app can already read | 373 | **Done** (Dec 26, 2026) |
-| 2 | Faster runs, daily or less frequent checks, and the rest of the Workday sites | about 442 | Started (Dec 27, 2026) |
+| 2 | Faster runs, daily or less frequent checks, and the rest of the Workday sites | about 442 | Steps 1 to 8 **done** (Dec 30, 2026), step 9 waits |
 | 3 | The Companies page, and ways in for companies the app can't read | the same | Not started |
 | 4 | Growing by itself | about 1,500 after 4–6 weeks (estimated) | Not started |
 | 5 | Oracle Recruiting reader | +10 (estimated) | Not started |
@@ -17,24 +17,27 @@ Agreed with Kumal on Dec 26, 2026. The daily run finds companies itself (big one
 
 The 7:00 run adds the phase 1 companies to the database the first time it runs after they're in `data/companies.yaml`. Companies found through Indeed keep coming in on top of these counts.
 
-## To do on Dec 30, 2026: install the faster runs
+## Installed on Dec 30, 2026: the faster runs
 
-Phase 2's steps 5 to 7 and Workday care parts 3 and 4 are built and tested, but not installed. Everything is in **`~/job-tracker-faster-runs`**: `project/` is the new code, `original/` the code it was copied from (Dec 29, 2026), `scripts/` the install and the tests, `notes/install-list.txt` the files it changes. Keep the folder until the install has proved itself: the undo needs it.
+Phase 2's steps 5 to 7 and Workday care parts 3 and 4 were installed on Dec 30, 2026 at 1:15 PM, after that morning's run was checked. The 7:00 run of Dec 31 is the first to use them. Keep **`~/job-tracker-faster-runs`** until they've proved themselves: the undo needs it.
 
 **Decisions (Kumal, Dec 29, 2026)**
 
 - Install after the 7:00 run of Dec 30 is checked, **even if Workday blocked again**. The new parts are what makes the app stop sooner after blocks.
 - **Leave out the 69 extra Workday companies** (step 9) until the blocks stop.
 
-**Steps**
+**How it went (checked, Dec 30, 2026)**
 
-1. Wait until the 7:00 run is over, then check it in `data/logs/daily.log` against "Expected, and what to compare with" below: time, Workday requests, blocks. Write the result in this file only. **Don't change STATUS.md or any other project file before the install:** the check stops when one of the 38 files it replaces isn't as it was.
-2. `~/job-tracker-faster-runs/scripts/install.sh check` changes nothing. It has to end with "ok: 38 files to change are as they were, 9 new ones aren't there yet, the database is v16, nothing is going". If it says something is going (an email check, tailoring), wait and run it again. If it names a file, stop and tell Kumal.
-3. `~/job-tracker-faster-runs/scripts/install.sh install` does it all: it stops the dashboard, copies the files, updates the database to v17 (with its own backup first), builds the dashboard and starts it again. It takes a minute or two, and the dashboard is off meanwhile. It refuses from 6:40 to 7:01 AM. If a step fails, it puts everything back by itself and says so.
-4. It ends with "installed: files, database v17 and dashboard". Then `./dashboard status` should say it's running and up to date. Reload open dashboard tabs. Don't start a run: the next 7:00 run is the first on the new code.
-5. Update STATUS.md (it arrives with the install, so only add how the Dec 30 run went and that this is installed) and the status columns in this file. Then Kumal commits.
+- **The run before it** (parts 1 and 2 of Workday care only): 26 min 25 s, 412 of 412 companies read in full, 0 errors, 295 Workday requests, no blocks.
+- **The install:** 47 files, the database from v16 to v17 with every row compared, and a new dashboard build, in about a minute. The backup is `data/job_tracker.backup-v16-2026-12-30.db`.
 
-**Undo:** `~/job-tracker-faster-runs/scripts/install.sh undo` puts back the old files, the database at v16 and the dashboard. What was saved in between stays. If a file was changed since the install (STATUS.md in step 5, for example), it stops and names it. `FORCE=1` in front goes ahead and keeps those changes in an `undone-…` folder. Undo before going back to old code any other way: the old code can't use a v17 database.
+**Expected from the run of Dec 31, 2026 (estimated)**
+
+- About 342 of the 412 companies are read, 22 of them on Workday; the other 70 aren't due.
+- Reading takes about 9 minutes, with Workday the longest, and the whole run about 11 to 13. Reading stops at 12 minutes in any case.
+- About 285 Workday requests. The two companies that aren't due are small ones.
+
+**Undo:** `~/job-tracker-faster-runs/scripts/install.sh undo` puts back the old files, the database at v16 and the dashboard. What was saved in between stays. If a file was changed since the install, it stops and names it. STATUS.md was (the result of the run was added), so it needs `FORCE=1`. `FORCE=1` in front goes ahead and keeps those changes in an `undone-…` folder. Undo before going back to old code any other way: the old code can't use a v17 database.
 
 **Added on Dec 29, 2026, after the rest was built**
 
@@ -46,6 +49,7 @@ Phase 2's steps 5 to 7 and Workday care parts 3 and 4 are built and tested, but 
 - When a save fails, keyboard focus can fall to the top of the page on Home and New matches (the page itself doesn't move).
 - At phone width, marking the last To apply job as applied can move the page, because the page gets shorter.
 - Add a job crashes if `resume.md` is missing (`job_tracker/add_job.py`, `SkillMatch((), (), 0.0)` has its values in the wrong order).
+- The browser test "A status that changes the order: the row and its focus stay where they are" (`web/e2e/overview.spec.ts`) often fails: the row's button has lost the focus. It fails just as often on the code from before the install (12 of 16 tries, and 14 of 16 on the new code; checked, Dec 30, 2026).
 - The web test "is running while a run_feed process has that pid" sometimes fails on a busy Mac: its stand-in process loses its name.
 
 ## Decisions (Kumal, Dec 26, 2026)
@@ -135,13 +139,13 @@ Each is built and tested in a separate copy and moved in between email checks, w
 | 2 | Work out sorting first, then save it in one short write | same or a little shorter (sorting took 23 s instead of 92 s on a copy) | **Done** (Dec 27, 2026) |
 | 3 | Title-only storage | slightly less (estimated) | **Done** (Dec 27, 2026) |
 | 4 | Safe database updates: only a deliberate command can upgrade | same | **Done** (Dec 27, 2026) |
-| 5 | The database change | same | **Built** (Dec 29, 2026), waiting to be installed |
-| 6 | Read side by side | about 12 min (estimated) | **Built** (Dec 29, 2026), waiting to be installed |
-| 7 | Daily or less often, the 12-minute stop, leftovers, Settings text | about 10 to 12 min (estimated) | **Built** (Dec 29, 2026), waiting to be installed |
-| 8 | Workday care (decision 2), in four parts, see below | about 23 to 25 min on its own, before steps 5 to 7 (estimated) | Parts 1 and 2 **done**, 3 and 4 **built** (Dec 29, 2026), waiting to be installed after the run of Dec 30 |
+| 5 | The database change | same | **Done** (Dec 30, 2026) |
+| 6 | Read side by side | about 12 min (estimated) | **Done** (Dec 30, 2026) |
+| 7 | Daily or less often, the 12-minute stop, leftovers, Settings text | about 10 to 12 min (estimated) | **Done** (Dec 30, 2026) |
+| 8 | Workday care (decision 2), in four parts, see below | 26 min 25 s with parts 1 and 2 only (checked, Dec 30, 2026) | **Done** (parts 1 and 2 Dec 29, 3 and 4 Dec 30, 2026) |
 | 9 | Recheck robots.txt for the 69, add those that pass, list the rest with reasons | 13 to 15 min, held by the limit (estimated) | Waiting |
 
-**Progress, Dec 29, 2026:** steps 5 to 7 and Workday care parts 3 and 4 are built and tested in a copy, not installed (see "To do on Dec 30, 2026" at the top). What differs from this plan:
+**Progress, Dec 30, 2026:** steps 5 to 7 and Workday care parts 3 and 4 are installed (see the top). What differs from this plan:
 
 - **Four columns, not three:** the fourth is Workday care's (`companies.ask_after`).
 - **No fixed day for the less frequent companies.** Each day takes the ones that have waited longest, a third (or a seventh) of them. That's just as even, and it stays even after days the Mac was off.
@@ -184,8 +188,8 @@ Planned and agreed on Dec 29, 2026, after 8 of 24 Workday companies blocked that
 |---|---|---|---|
 | 1 | A posting with a stored description and the same title isn't opened again. About 1 in 14 is, each day | No | **Done** (Dec 29, 2026) |
 | 2 | The Workday companies are spread among the others, their servers taking turns, with 1 second between any two Workday requests. The log counts the requests and times each block | No | **Done** (Dec 29, 2026) |
-| 3 | After a block its server group rests 10 minutes, or as long as Retry-After says if that's longer. A second block ends that group for the day, and 3 blocked companies end Workday for the day. Companies not asked are recorded as "not asked today": nothing closes and it's no block. They go first the next day | No | **Built** (Dec 29, 2026), to install after the run of Dec 30 |
-| 4 | A paused company is tried again after 7 days, and a Retry-After that lasts past the next run is remembered | Yes: one column (v17) | **Built** (Dec 29, 2026), to install after the run of Dec 30 |
+| 3 | After a block its server group rests 10 minutes, or as long as Retry-After says if that's longer. A second block ends that group for the day, and 3 blocked companies end Workday for the day. Companies not asked are recorded as "not asked today": nothing closes and it's no block. They go first the next day | No | **Done** (Dec 30, 2026) |
+| 4 | A paused company is tried again after 7 days, and a Retry-After that lasts past the next run is remembered | Yes: one column (v17) | **Done** (Dec 30, 2026) |
 
 **How part 1 works**
 
@@ -196,13 +200,14 @@ Planned and agreed on Dec 29, 2026, after 8 of 24 Workday companies blocked that
 - **Room for turns:** a company's limit stays 100 postings a run; up to 20 of them are kept for turns.
 - **Not opened** still counts as seen, and nothing stored about it changes.
 
-**Expected, and what to compare with after the run of Dec 30, 2026**
+**Expected, and the run of Dec 30, 2026**
 
-| | Before | After parts 1 and 2 |
-|---|---|---|
-| Workday requests | about 582 (estimated) | about 270 (estimated; 268 in a rehearsal with pretend sites on a copy of the database) |
-| Workday time | 10 to 12 min (checked) | 5 to 6 min (estimated) |
-| Whole run | about 28 to 30 min (checked) | about 23 to 25 min (estimated) |
+| | Before | Expected after parts 1 and 2 | Dec 30, 2026 (checked) |
+|---|---|---|---|
+| Workday requests | about 582 (estimated) | about 270 (estimated; 268 in a rehearsal with pretend sites on a copy of the database) | 295 |
+| Workday time | 10 to 12 min (checked) | 5 to 6 min (estimated) | 5 min 35 s |
+| Whole run | about 28 to 30 min (checked) | about 23 to 25 min (estimated) | 26 min 25 s |
+| Workday blocks | 8 on Dec 29, none on Dec 28 (checked) | | none |
 
 The log (`data/logs/daily.log`) has a line per Workday company with its requests, one with the total, and one per block with its time and Retry-After.
 

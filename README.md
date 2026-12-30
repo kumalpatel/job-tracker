@@ -54,7 +54,7 @@ It makes a backup next to the database, compares every row before and after, and
 
 ## Refresh and the 7:00 AM daily check
 
-**Refresh** (the circular-arrows button in the top bar) starts a check in the background. While it runs, the icon spins and the text beside it (or its tooltip on smaller screens) shows the stage: "Checking boards · 23 of 79". When it ends, the lists reload where you are and a toast says how it went, for example "Refreshed · 12 new matches". A check takes a few minutes. Only one check runs at a time: a second Refresh tells you one is already going.
+**Refresh** (the circular-arrows button in the top bar) starts a check in the background. While it runs, the icon spins and the text beside it (or its tooltip on smaller screens) shows the stage: "Checking boards · 23 of 79". When it ends, the lists reload where you are and a toast says how it went, for example "Refreshed · 12 new matches". A check takes about 10 minutes, and stops reading after 12: what's left goes first in the next one. Only one check runs at a time: a second Refresh tells you one is already going.
 
 **The daily check** runs the same thing at 7:00 AM by your Mac's clock (Arizona time while the Mac is set to America/Phoenix). If the Mac is asleep at 7, it runs when it wakes; if the Mac is off, that day is skipped. Turn it on or off either way:
 
@@ -90,7 +90,7 @@ Everything in Settings is saved as you change it. The filters, the day boxes and
 
   Changing a filter re-scores your stored jobs ("Re-scoring your matches…") without checking the boards again. The "Right now" line shows how many jobs pass before and after.
 - **Untouched jobs:** how many days a new job stays in New matches before it moves to **Older**, and when it's hidden (search still finds it).
-- **Where jobs come from:** a switch for each source (Greenhouse, Lever, Ashby, Workable, Workday, Indeed). A source that's off is skipped from the next check on; the jobs it already found stay in your lists. The last source that's on can't be turned off. Each row says how the last check went (how many found, which boards didn't answer). A Workday company whose site blocks 3 checks in a row is paused; **Turn back on** checks it again. Indeed's row says which searches your filters leave: Phoenix (its 50 miles reach Casa Grande and Maricopa), remote US, or both.
+- **Where jobs come from:** a switch for each source (Greenhouse, Lever, Ashby, Workable, Workday, Indeed). A source that's off is skipped from the next check on; the jobs it already found stay in your lists. The last source that's on can't be turned off. Each row says how the last check went (how many found, which boards didn't answer). Not every company is read in every check: the ones likely to have a job for you are, the others every 3 days (weekly on Workday). A Workday company whose site blocks 3 checks in a row is paused and tried again after a week; **Turn back on** does it in the next check. Indeed's row says which searches your filters leave: Phoenix (its 50 miles reach Casa Grande and Maricopa), remote US, or both.
 - **Your resume:** the skills the score uses. Replacing it from the dashboard is coming later; see `--sync-resume` below.
 
 ## Re-scoring and the resume
@@ -164,6 +164,8 @@ uv run python run_feed.py --daily                  # a check, then the catch-up 
 Exit codes: 0 done (however each job went, nothing to tailor, or another worker took the jobs), 1 error, 6 stopped because Claude failed or the setup looks broken. Only one worker runs at a time (`data/tailor-queue.lock`), and it waits for a job page's run instead of stopping. Each run is recorded in the database (`tailor_batches`, `tailor_batch_jobs`); the queue is `tailor_queue`.
 
 To add a Workday company, copy its line in `data/companies.yaml` from the careers page's address, `https://{tenant}.{wd}.myworkdayjobs.com/{site}`: `{ name: Intel, ats: workday, tenant: intel, wd: wd1, site: External, tags: [arizona] }`. Only its Arizona and remote jobs are read; an optional `category: Information Technology` narrows the Arizona ones to that job category. A site whose robots.txt keeps crawlers out is skipped.
+
+How often companies are read, how long a run may take and how careful it is with Workday are all numbers in `job_tracker/limits.py`.
 
 Which big companies are covered, which can't be read and why, and the plan for finding companies automatically: [docs/MASTER_LIST_PLAN.md](docs/MASTER_LIST_PLAN.md).
 
