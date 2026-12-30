@@ -144,14 +144,16 @@ export type SourceInfo = {
   found: number
   /** How this source did on the last run. */
   check: SourceCheck
-  /** Companies whose site blocked several runs in a row: no run checks them until you turn them back on. */
+  /** Companies whose site blocked several checks in a row: tried again after a week, or when you turn them back on. */
   paused?: PausedCompany[]
+  /** Companies a check had no time for, or wasn't allowed to ask (Workday care). They go first in the next one. */
+  waiting?: { names: string[]; /** Not named. */ more: number }
   /** Boards that answered on the last run but weren't read to the end, and why. */
   partly?: SourceProblem[]
 }
 
-/** `id` is the companies row. */
-export type PausedCompany = { id: number; name: string }
+/** `id` is the companies row; `again` the ISO day a check tries it again by itself. */
+export type PausedCompany = { id: number; name: string; again: string }
 
 /** One board (or Indeed) that didn't answer on the last run. */
 export type SourceProblem = { name: string; error: string }

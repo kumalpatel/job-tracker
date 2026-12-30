@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import run_feed
-from job_tracker import add_job, added, db, score
+from job_tracker import add_job, added, care, db, score
 from job_tracker.models import NormalizedJob
 from job_tracker.posting import CantRead, Posting, _Elsewhere, plain_link
 from job_tracker.resume import load as load_resume
@@ -599,6 +599,127 @@ def test_who_is_asked(conn):
         set_status(conn, mine, status)
         added.check_closings(conn, None, ask=ask)
         assert len(asked) == expected, status
+
+
+def workday_job(conn, board="intel.wd1/External", number="JR1"):
+    j = job(source="workday", ats="workday", external_id=f"{board.partition('.')[0].lower()}/{number}", company=board.partition(".")[0].title(),
+            url=f"https://{board.partition('/')[0]}.myworkdayjobs.com/External/job/Phoenix/Data-Analyst_{number}", apply_url=None)  # fmt: skip
+    return look_and_add(conn, j, link=j.url, how="workday", board=board)["id"]
+
+
+class Noon(datetime):
+    """Today at noon, so half an hour ago is today too."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0).astimezone(tz)
+
+
+def blocked_today(conn, *slugs, minutes_ago):
+    r = db.start_run(conn)
+    at = (Noon.now(UTC) - timedelta(minutes=minutes_ago)).isoformat(timespec="seconds")
+    for slug in slugs:
+        db.record_board_result(conn, r, company_id=company(conn, "workday", slug, slug), source="workday", started_at=at, duration_ms=0,
+                               jobs=None, error="the site showed a security check (HTTP 429)", blocked=True)  # fmt: skip
+
+
+def test_a_workday_job_waits_while_its_company_is_paused(conn):
+    """Not asked, so nothing is counted or closed, however long it lasts. Asked again the day the company is back."""
+    mine, other = workday_job(conn, board="Intel.wd5/Other_Site"), workday_job(conn, board="usaa.wd1/USAA", number="R2")
+    cid = company(conn, "workday", "intel.wd1/External", "Intel")
+    asked = []
+
+    def ask(r):
+        asked.append(r["job_id"])
+        raise CantRead("gone")
+
+    state = lambda: tuple(conn.execute("SELECT checked_at, answer, gone_days, gone_on FROM added_jobs WHERE job_id = ?", (mine,)).fetchone())  # noqa: E731
+
+    def on(day):
+        with conn:
+            conn.execute("UPDATE added_jobs SET checked_at = '2026-12-01T00:00:00+00:00'")
+        asked.clear()
+        added.check_closings(conn, None, ask=ask, today=date(2027, 1, day))
+        return sorted(asked)
+
+    assert on(1) == on(2) == [mine, other]  # gone twice: one more would close it
+    with conn:
+        conn.execute("UPDATE companies SET paused_at = '2027-01-02T14:00:00+00:00', blocked_runs = 3 WHERE id = ?", (cid,))
+    before = state()[2:]
+    assert on(3) == [other]
+    assert all(on(day) == [] for day in range(4, 9))  # the other one was closed on day 3
+    assert state()[2:] == before == (2, "2027-01-02") and row(conn, mine)["listing_closed_at"] is None
+    assert row(conn, other)["listing_closed_at"]
+    with conn:  # its site answered a run (or Turn back on)
+        conn.execute("UPDATE companies SET paused_at = NULL, blocked_runs = 0 WHERE id = ?", (cid,))
+    assert on(9) == [mine] and row(conn, mine)["listing_closed_at"]
+
+
+@pytest.mark.parametrize("blocks, minutes_ago, asked_for", [
+    ((), 0, [1, 2]),
+    (("a.wd1/x",), 2, [2]),  # wd1 rests
+    (("a.wd1/x",), 30, [1, 2]),  # it has rested
+    (("a.wd1/x", "b.wd1/x"), 30, [2]),  # a second block: over for wd1
+    (("a.wd1/x", "b.wd5/x", "c.wd12/x"), 30, []),  # three companies: over for Workday
+])  # fmt: skip
+def test_a_workday_job_waits_while_workday_rests(conn, monkeypatch, blocks, minutes_ago, asked_for):
+    monkeypatch.setattr(added, "datetime", Noon)
+    assert [workday_job(conn), workday_job(conn, board="cisco.wd5/Jobs", number="R3")] == [1, 2]
+    lever = look_and_add(conn)["id"]
+    blocked_today(conn, *blocks, minutes_ago=minutes_ago)
+    before = conn.execute("SELECT * FROM added_jobs ORDER BY job_id").fetchall()
+    asked = []
+    added.check_closings(conn, None, ask=lambda r: asked.append(r["job_id"]) or OPEN)
+    assert sorted(asked) == [*asked_for, lever]  # the other job systems carry on
+    for r in before:
+        if r["job_id"] not in asked:
+            assert tuple(conn.execute("SELECT * FROM added_jobs WHERE job_id = ?", (r["job_id"],)).fetchone()) == tuple(r)
+
+
+@pytest.mark.parametrize("earlier, listed", [((), False), (("a.wd1/x",), True)])
+def test_a_block_on_an_added_job_holds_in_later_runs_that_day(conn, monkeypatch, earlier, listed):
+    """No company on the list on that server, or a second block that ends its group: a Refresh later that day
+    doesn't ask the other added jobs there. The next day they're asked."""
+    clock = {"now": Noon.now(UTC)}
+
+    class Then(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"].astimezone(tz)
+
+    monkeypatch.setattr(added, "datetime", Then)
+    monkeypatch.setattr(db, "utc_now", lambda: clock["now"].isoformat(timespec="seconds"))
+    first, second = workday_job(conn), workday_job(conn, board="usaa.wd1/USAA", number="R2")
+    blocked_today(conn, *earlier, minutes_ago=30)
+    asked = []
+
+    def ask(r):
+        asked.append(r["job_id"])
+        raise CantRead("refused", blocked=True, retry_after=None)
+
+    def later(hours):
+        clock["now"] = Noon.now(UTC) + timedelta(hours=hours)
+        asked.clear()
+        added.check_closings(conn, None, ask=ask, today=clock["now"].astimezone().date())
+        return list(asked)
+
+    assert later(0) == [first]
+    assert later(0.05) == []  # it rests
+    if listed:
+        assert later(5) == []  # the group's second block today
+        assert care.WorkdayCare.from_history(conn, clock["now"]).free_at("wd1") is None  # for its companies too
+    assert later(24) == [second]
+    assert row(conn, first)["listing_closed_at"] is None
+
+
+def test_a_paused_company_a_run_did_see_keeps_the_job_open(conn):
+    j = job(source="workday", ats="workday", external_id="intel/JR1")
+    mine = workday_job(conn)
+    r = run(conn, [j], "workday", "intel.wd1/External")
+    with conn:
+        conn.execute("UPDATE companies SET paused_at = 'x' WHERE ats = 'workday'")
+    added.check_closings(conn, r, ask=lambda r: pytest.fail("not while it's paused"))
+    assert conn.execute("SELECT answer FROM added_jobs WHERE job_id = ?", (mine,)).fetchone()[0] == "open"
 
 
 def test_a_failing_check_never_fails_the_run(tmp_path, conn, path):

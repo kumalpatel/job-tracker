@@ -42,6 +42,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from . import limits
 from .robots import RobotsRules
 
 log = logging.getLogger(__name__)
@@ -84,10 +85,12 @@ and going faster would ignore what it asked."""
 
 
 class FetchError(Exception):
-    def __init__(self, message: str, *, url: str, status: int | None = None):
+    def __init__(self, message: str, *, url: str, status: int | None = None, retry_after: float | None = None):
         super().__init__(message)
         self.url = url
         self.status = status
+        self.retry_after = retry_after
+        """Seconds the site asked us to stay away for, when that's why we stopped."""
 
 
 class BoardNotFound(FetchError):
@@ -118,6 +121,22 @@ class HostDown(FetchError):
     """The host failed repeatedly earlier in this run, so it is skipped for the rest of it."""
 
 
+class OutOfTime(FetchError):
+    """There's no time left for this request: it wasn't sent, or its answer took too long."""
+
+
+class Stop(Protocol):
+    """When to stop asking (reading.LineStop)."""
+
+    def over(self, late: float = 0.0) -> bool:
+        """No new request may start. With `late`: nor may one under way go on, that long after."""
+        ...
+
+    def wait(self, seconds: float) -> None:
+        """Sleep, but wake up when it's over."""
+        ...
+
+
 class Fetcher(Protocol):
     def get_json(self, url: str) -> Any: ...
 
@@ -146,18 +165,23 @@ class _HostState:
     down: bool = False
     strict: bool = False
     refused: FetchError | None = None
-    """Strict hosts: why it isn't asked again this run (Blocked or RobotsUnreadable)."""
+    """Why it isn't asked again this run: Blocked or RobotsUnreadable (strict hosts), or a long Retry-After."""
 
 
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 BLOCK_STATUSES = frozenset({403, 429})
+SECURITY_CHECK_WORDS, REFUSED_WORDS = "the site showed a security check", "the site refused us"
+BLOCK_WORDS = (SECURITY_CHECK_WORDS, REFUSED_WORDS)
+"""How a block's reason starts. The run history keeps the reason, so this is also how a block is found there."""
 _SECURITY_CHECK = re.compile(r"security check|enable javascript and cookies", re.IGNORECASE)
 
 
 _BOARD_DOMAINS = ("greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "myworkdayjobs.com", "grnh.se")
 """The job boards' own domains. Whole domains, not single hosts, so a board that moves its API to
 another of its own hosts keeps working."""
+_DOMAIN_OF = dict(zip(("greenhouse", "lever", "ashby", "workable", "workday", "indeed"), _BOARD_DOMAINS, strict=True))
+"""Which of them each line of a run asks (Indeed's own searches don't come through here; its short links do)."""
 
 
 _SHARED_GAP = ".myworkdayjobs.com"
@@ -197,9 +221,9 @@ def _looks_like_robots(text: str) -> bool:
 def _block_reason(response: httpx.Response) -> str | None:
     """Why this answer means the site doesn't want us, or None if it doesn't."""
     if _is_html(response) and _SECURITY_CHECK.search(response.text):
-        return f"the site showed a security check (HTTP {response.status_code})"
+        return f"{SECURITY_CHECK_WORDS} (HTTP {response.status_code})"
     if response.status_code in BLOCK_STATUSES:
-        return f"the site refused us (HTTP {response.status_code})"
+        return f"{REFUSED_WORDS} (HTTP {response.status_code})"
     return None
 
 
@@ -215,6 +239,8 @@ class PoliteFetcher:
       dead API costs a couple of minutes, not one timeout cycle per board.
     - Successful responses are cached by URL for the life of this fetcher.
     - With `may_ask`, an address it says no to is never asked, not even for robots.txt.
+    - With a `stop` (a run's line sets it), no request starts once it's over, and waiting ends then too.
+    - One answer may take `longest` seconds in all, so a site that sends it drop by drop can't hold us.
     - `transport` is how the default client connects (public_net.PublicTransport: never to the home network).
     - `block_reason` says why a strict host's answer is a refusal (None: it isn't one).
     """
@@ -224,6 +250,8 @@ class PoliteFetcher:
         client: httpx.Client | None = None,
         *,
         min_interval: float = 1.0,
+        shared_interval: float | None = None,
+        longest: float = limits.ONE_REQUEST_S,
         max_retries: int = 3,
         backoff_base: float = 1.0,
         backoff_cap: float = 30.0,
@@ -246,6 +274,9 @@ class PoliteFetcher:
         self._client.headers["User-Agent"] = USER_AGENT
         self._client.follow_redirects = False  # followed by hand in _get, hop by hop
         self.min_interval = min_interval
+        self.shared_interval = limits.WORKDAY_GAP_S if shared_interval is None else shared_interval
+        self.longest = longest
+        self.stop: Stop | None = None
         self.max_retries = max_retries
         self.backoff_base = backoff_base
         self.backoff_cap = backoff_cap
@@ -262,6 +293,17 @@ class PoliteFetcher:
         self.requests_made = 0
 
     # ---------- public ----------
+
+    def keep_to(self, system: str) -> None:
+        """Ask only this job system's own addresses from now on. A run reads the systems side by side, so a
+        redirect from one to another could otherwise mean two requests at once there."""
+        domain, may_ask = _DOMAIN_OF[system], self._may_ask
+
+        def ours(url: str) -> bool:
+            host = (urlsplit(url).hostname or "").lower()
+            return (may_ask is None or may_ask(url)) and (host == domain or host.endswith(f".{domain}"))
+
+        self._may_ask = ours
 
     def get_json(self, url: str, *, strict: bool = False) -> Any:
         if url in self._cache:
@@ -402,6 +444,8 @@ class PoliteFetcher:
         try:
             # Robots redirects are followed too (RFC 9309), without a robots check of their own.
             response = self._get_robots(robots_url, state)
+        except OutOfTime:
+            raise
         except FetchError as exc:
             log.warning("robots.txt unreachable for %s (%s); treating host as disallowed this run", origin, exc)
             state.disallow_all = True
@@ -419,16 +463,18 @@ class PoliteFetcher:
         """Rules, or a 404, or the host is off limits this run (state.refused)."""
         url = f"{origin}/robots.txt"
 
-        def unreadable(why: str, status: int | None = None) -> RobotsUnreadable:
-            return RobotsUnreadable(f"robots.txt couldn't be read ({why}), so it was skipped", url=url, status=status)
+        def unreadable(why: str, status: int | None = None, retry_after: float | None = None) -> RobotsUnreadable:
+            return RobotsUnreadable(f"robots.txt couldn't be read ({why}), so it was skipped", url=url, status=status, retry_after=retry_after)
 
         try:
             response = self._get_robots(url, state)
         except Blocked as exc:
             state.refused = exc
             return
+        except OutOfTime:
+            raise
         except FetchError as exc:
-            state.refused = unreadable("no answer", exc.status)
+            state.refused = unreadable("no answer", exc.status, exc.retry_after)
             return
         code = response.status_code
         if code == 404:
@@ -467,12 +513,45 @@ class PoliteFetcher:
         now = self._clock()
         wait = 0.0 if state.last_request is None else state.min_interval - (now - state.last_request)
         if shared and self._last_shared is not None:
-            wait = max(wait, self.min_interval - (now - self._last_shared))
+            wait = max(wait, self.shared_interval - (now - self._last_shared))
         if wait > 0:
-            self._sleep(wait)
+            self._nap(wait)
+        self._check_time(url)
         state.last_request = self._clock()
         if shared:
             self._last_shared = state.last_request
+
+    def _nap(self, seconds: float) -> None:
+        if self.stop is None or self._sleep is not time.sleep:  # a test's own sleep
+            self._sleep(seconds)
+        else:
+            self.stop.wait(seconds)
+
+    def _check_time(self, url: str, late: float = 0.0) -> None:
+        if self.stop is not None and self.stop.over(late):
+            raise OutOfTime("there was no time left to read it", url=url)
+
+    def _ask(self, url: str, body: dict | None, headers: dict | None, state: _HostState) -> httpx.Response:
+        """One request, its answer read in full, but never for longer than `longest`."""
+        if type(self._client) is not httpx.Client:  # one with rules of its own for reading a page (research/pages.py)
+            return self._client.get(url, headers=headers) if body is None else self._client.post(url, json=body, headers=headers)
+        began = self._clock()
+        with self._client.stream("GET" if body is None else "POST", url, json=body, headers=headers) as response:
+            if state.strict and response.status_code in BLOCK_STATUSES:
+                response._content = b""  # a block, whatever its page says or however slowly it comes
+                return response
+            parts, size = [], 0
+            for part in response.iter_bytes():
+                parts.append(part)
+                size += len(part)
+                if size > limits.LARGEST_ANSWER:
+                    raise FetchError(f"its answer was over {limits.LARGEST_ANSWER // 10**6} MB", url=url, status=response.status_code)
+                self._check_time(url, late=limits.FINISH_S / 2)
+                if self._clock() - began > self.longest:
+                    self._failed(state)
+                    raise OutOfTime(f"its answer took longer than {self.longest:.0f} seconds", url=url, status=response.status_code)
+            response._content = b"".join(parts)  # what response.read() does, which has no such limit
+        return response
 
     def _failed(self, state: _HostState) -> None:
         state.failures += 1
@@ -488,11 +567,7 @@ class PoliteFetcher:
             self._wait_turn(state, url)
             self.requests_made += 1
             try:
-                headers = {"Accept": accept} if accept else None
-                if body is None:
-                    response = self._client.get(url, headers=headers)
-                else:
-                    response = self._client.post(url, json=body, headers=headers)
+                response = self._ask(url, body, {"Accept": accept} if accept else None, state)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 # httpx's words for a broken redirect go on to quote it.
                 why = str(exc).partition(":")[0] if isinstance(exc, httpx.RemoteProtocolError) else sites_only(str(exc))
@@ -503,8 +578,8 @@ class PoliteFetcher:
                 log.info("network error on %s (%s); retrying in %.1fs", site_name(url), why, delay)
             else:
                 if state.strict and (why := self._block_reason(response)):
-                    state.refused = Blocked(why, url=url, status=response.status_code)
                     asked = self._retry_after(response)
+                    state.refused = Blocked(why, url=url, status=response.status_code, retry_after=asked)
                     log.warning(
                         "blocked at %s by %s: %s; Retry-After: %s",
                         datetime.now().strftime("%H:%M:%S"), site_name(url), why, "none" if asked is None else f"{min(asked, 9_999_999):.0f} s",
@@ -515,18 +590,20 @@ class PoliteFetcher:
                     return response
                 asked = self._retry_after(response)
                 if asked is not None and asked > self.retry_after_cap:
-                    raise FetchError(
+                    state.refused = FetchError(
                         f"rate limited (HTTP {response.status_code}); server asked us to wait {asked:.0f}s",
                         url=url,
                         status=response.status_code,
+                        retry_after=asked,
                     )
+                    raise state.refused
                 if attempt >= self.max_retries:
                     if response.status_code >= 500:
                         self._failed(state)
                     return response
                 delay = asked if asked is not None else self._backoff(attempt)
                 log.info("HTTP %s on %s; retrying in %.1fs", response.status_code, site_name(url), delay)
-            self._sleep(delay)
+            self._nap(delay)
             attempt += 1
 
     def _backoff(self, attempt: int) -> float:

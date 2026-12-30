@@ -72,9 +72,12 @@ Why = Literal["not_a_link", "linkedin", "indeed", "whole_board", "refused", "no_
 class CantRead(Exception):
     """Why a link or text gave no job. The dashboard has the words for each."""
 
-    def __init__(self, why: Why):
+    def __init__(self, why: Why, *, blocked: bool = False, retry_after: float | None = None):
         super().__init__(why)
         self.why: Why = why
+        self.blocked = blocked
+        """The site refused us, and may have said for how long (seconds)."""
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -213,7 +216,7 @@ def _cant(exc: Exception) -> CantRead:
         # A robots.txt that can't be read isn't permission; one that timed out may work later.
         return CantRead("no_answer" if status is None and "no answer" in str(exc) else "refused")
     if isinstance(exc, (Blocked, RobotsDisallowed)) or status in (401, 403, 407, 429, 451):
-        return CantRead("refused")
+        return CantRead("refused", blocked=isinstance(exc, Blocked), retry_after=exc.retry_after if isinstance(exc, FetchError) else None)
     return CantRead("no_data" if isinstance(exc, (CollectorError, AddressRefused)) else "no_answer")
 
 

@@ -9,7 +9,7 @@ import pytest
 from job_tracker import db
 from job_tracker.feed import run_feed
 
-from .conftest import FakeFetcher
+from .conftest import FakeFetcher, every_company
 
 ID = {"greenhouse": "id", "lever": "id", "ashby": "id", "workable": "shortcode"}
 TITLE = {"greenhouse": "title", "lever": "text", "ashby": "title", "workable": "title"}
@@ -35,7 +35,7 @@ def conn(tmp_path, ats):
 
 
 def run(conn, ats, *rows):
-    run_feed(conn, FakeFetcher(list(rows) if ats == "lever" else {"jobs": list(rows)}), sources=[ats])
+    run_feed(conn, FakeFetcher(list(rows) if ats == "lever" else {"jobs": list(rows)}), sources=[ats], pick=every_company)
     return conn.execute("SELECT * FROM run_sources ORDER BY id DESC LIMIT 1").fetchone()
 
 

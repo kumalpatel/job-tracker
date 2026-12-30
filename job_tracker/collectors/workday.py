@@ -42,7 +42,8 @@ from datetime import UTC, datetime
 from urllib.parse import quote
 
 from .. import filters
-from ..fetch import BoardNotFound, Blocked, FetchError, HostDown, RobotsDisallowed, RobotsUnreadable, StrictFetcher
+from ..fetch import BoardNotFound, Blocked, FetchError, HostDown, OutOfTime, RobotsDisallowed, RobotsUnreadable, StrictFetcher
+from ..limits import MAX_DETAILS, MAX_PAGES
 from ..models import (
     CollectorError,
     NormalizedJob,
@@ -62,10 +63,6 @@ log = logging.getLogger(__name__)
 
 PAGE_SIZE = 20
 """What the careers page itself asks for. Workday refuses more."""
-MAX_PAGES = 60
-"""List pages per company per run (1,200 list entries)."""
-MAX_DETAILS = 100
-"""Postings opened per company per run."""
 MAX_BAD_DETAILS = 5
 """Unreadable postings before we take the site, not the posting, for broken."""
 
@@ -189,10 +186,10 @@ def collect(
         kept = min(sum(stored[key].due for key in same_title), MAX_DETAILS // 5)
         for path, (row, from_remote) in entries.items():
             title, key = clean_title(row.get("title")), job_key(site.tenant, path)
-            if title and key in stored and _worth_opening(title):
+            if title and key in stored and worth_opening(title):
                 listed_as = _from_list(site, row, path, key, stored[key].title, name, from_remote)
                 listed_again.setdefault(key, replace(listed_as, not_reopened=True))
-            if title and key and _worth_opening(title) and (key not in same_title or stored[key].due):
+            if title and key and worth_opening(title) and (key not in same_title or stored[key].due):
                 pages_left[key] += 1
         for path, (row, from_remote) in _in_turn(site, entries, same_title):
             title = clean_title(row.get("title"))
@@ -200,7 +197,7 @@ def collect(
             if not title or not key:
                 skipped.append(Skipped(key, title))
                 continue
-            if not _worth_opening(title):
+            if not worth_opening(title):
                 jobs.append(_from_list(site, row, path, key, title, name, from_remote))
                 continue
             if key in same_title and (not stored[key].due or opened >= MAX_DETAILS):
@@ -223,7 +220,7 @@ def collect(
                 pages_left[key] -= 1
                 failed.add(key)
                 gone += 1  # taken down since the list was read
-            except (Blocked, HostDown, RobotsDisallowed, RobotsUnreadable):
+            except (Blocked, HostDown, OutOfTime, RobotsDisallowed, RobotsUnreadable):
                 raise
             except (FetchError, CollectorError) as exc:
                 # One broken posting mustn't cost the rest. It isn't stored from the list entry, which
@@ -343,7 +340,7 @@ def _today() -> int:
     return datetime.now(UTC).toordinal()
 
 
-def _worth_opening(title: str) -> bool:
+def worth_opening(title: str) -> bool:
     """The filters that only need a title (filters.evaluate has the rest). A vague title is opened,
     because only its description can say whether it's tech. A selling title that names a
     tech role too is opened as well: Settings lists the sales roles that would otherwise pass."""

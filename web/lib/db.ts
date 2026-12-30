@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite"
 import { isJobId } from "./lifecycle"
 
 /** The schema version (PRAGMA user_version) this app needs: v6 added the dashboard's tables, v7 jobs.move_for, v8 applications (tailored resumes), v9 overnight tailoring's batches, v10 the email watcher, v11 networking (contacts, drafts, interviews, follow-ups), v12 the tailor queue, v14 Workday (paused companies, boards read in part), v15 application answers, v16 jobs you added yourself (added_jobs). */
-export const SCHEMA_VERSION = 16
+export const SCHEMA_VERSION = 17
 
 /** How long a save waits while a run or an email check is writing. */
 export const BUSY_WAIT_MS = 5000

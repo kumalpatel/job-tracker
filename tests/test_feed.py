@@ -10,7 +10,7 @@ from job_tracker.feed import run_feed
 from job_tracker.fetch import BoardNotFound, RobotsDisallowed
 from job_tracker.models import CollectorError, NormalizedJob
 
-from .conftest import FakeFetcher, load_fixture
+from .conftest import FakeFetcher, every_company, load_fixture
 
 
 def njob(ats, slug, n):
@@ -79,7 +79,7 @@ def test_one_bad_board_does_not_stop_the_run(conn):
 
 def test_second_run_finds_nothing_new(conn):
     run_feed(conn, FakeFetcher(), collect_fn=fake_collect)
-    summary = run_feed(conn, FakeFetcher(), collect_fn=fake_collect)
+    summary = run_feed(conn, FakeFetcher(), collect_fn=fake_collect, pick=every_company)
     assert (summary.jobs_found, summary.jobs_new) == (2, 0)
     assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
 

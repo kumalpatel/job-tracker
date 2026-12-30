@@ -2,7 +2,7 @@
 
 Pipeline (SPEC.md): collect → normalize → dedupe → filter → score → store → mark new.
 
-    uv run python run_feed.py                      # every active board + Indeed; store; score; log the run
+    uv run python run_feed.py                      # the companies due today (job_tracker/due.py) + Indeed; store; score; log the run
     uv run python run_feed.py --dry-run            # collect and count; nothing written, nothing scored
     uv run python run_feed.py --sources indeed     # only some sources (comma-separated), whatever Settings says
     uv run python run_feed.py --score-only         # re-apply the filters, re-score the stored jobs; collect nothing
@@ -26,14 +26,17 @@ from __future__ import annotations
 import argparse
 import functools
 import logging
+import os
 import signal
 import sqlite3
 import subprocess
 import sys
+import traceback
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
-from job_tracker import added, db, resume, resume_sync, runlock, schedule, score, targeting
+from job_tracker import added, care, db, reading, resume, resume_sync, runlock, schedule, score, targeting
 from job_tracker.collectors import indeed
 from job_tracker.companies import DEFAULT_COMPANIES_PATH, CompaniesFileError, load_companies
 from job_tracker.feed import ALL_SOURCES, IndeedFn, RunSummary, dry_run, run_feed
@@ -347,37 +350,38 @@ def _run(
     # row is closed as 'interrupted' instead of being left 'running'.
     previous = signal.signal(signal.SIGTERM, _raise_system_exit)
     try:
-        with fetcher_factory() as fetcher:
-            if conn is None:
-                paused = _stored_paused(args.db)
-                summary = dry_run(
-                    [s for s in seeds if (s["ats"], s["slug"]) not in paused],
-                    fetcher,
-                    indeed_fn=indeed_fn,
-                    sources=sources,
-                    known_short_links=_stored_short_links(args.db),
-                    targeting=wanted,
+        fetcher_for = functools.partial(_fetcher_for, fetcher_factory)
+        if conn is None:
+            paused = _stored_paused(args.db)
+            summary = dry_run(
+                [s for s in seeds if (s["ats"], s["slug"]) not in paused],
+                fetcher_for=fetcher_for,
+                workday_care=functools.partial(_stored_care, args.db),
+                indeed_fn=indeed_fn,
+                sources=sources,
+                known_short_links=_stored_short_links(args.db),
+                targeting=wanted,
+            )
+        else:
+            added = db.sync_seed_companies(conn, seeds)
+            if added:
+                log.info("added %d new companies from %s", added, args.companies)
+            for ats, slug in db.seed_rows_not_in(conn, seeds):
+                log.warning(
+                    "%s/%s is in the database but no longer in %s; it is still checked. "
+                    "Deactivate it if it should stop.",
+                    ats,
+                    slug,
+                    args.companies,
                 )
-            else:
-                added = db.sync_seed_companies(conn, seeds)
-                if added:
-                    log.info("added %d new companies from %s", added, args.companies)
-                for ats, slug in db.seed_rows_not_in(conn, seeds):
-                    log.warning(
-                        "%s/%s is in the database but no longer in %s; it is still checked. "
-                        "Deactivate it if it should stop.",
-                        ats,
-                        slug,
-                        args.companies,
-                    )
-                summary = run_feed(
-                    conn,
-                    fetcher,
-                    indeed_fn=indeed_fn,
-                    sources=sources,
-                    progress=progress.stage if progress else None,
-                    on_run_id=progress.run_id if progress else None,
-                )
+            summary = run_feed(
+                conn,
+                fetcher_for=fetcher_for,
+                indeed_fn=indeed_fn,
+                sources=sources,
+                progress=progress.stage if progress else None,
+                on_run_id=progress.run_id if progress else None,
+            )
         if conn is not None:
             _check_added(conn, summary.run_id, added_fn, log)
         score_code = _score(conn, args, make_embedder, log, progress) if conn is not None else 0
@@ -410,6 +414,14 @@ def _run(
     if report:
         print("\n".join(report))  # after the run summary, so it reads last
     return 1 if summary.status == "failed" else score_code
+
+
+def _fetcher_for(fetcher_factory: Callable[[], PoliteFetcher], system: str) -> PoliteFetcher:
+    """A fetcher of its own for each job system, that asks nobody else."""
+    fetcher = fetcher_factory()
+    if hasattr(fetcher, "keep_to"):
+        fetcher.keep_to(system)
+    return fetcher
 
 
 def _check_added(conn: sqlite3.Connection, run_id: int | None, added_fn: Callable[[sqlite3.Connection, int | None], int], log: logging.Logger) -> None:
@@ -606,6 +618,21 @@ def _stored_paused(path) -> set[tuple[str, str]]:
         raw.close()
 
 
+def _stored_care(path, clock: Callable[[], float]) -> care.WorkdayCare:
+    """Which Workday servers today's runs left alone, read without changing the database: a dry run keeps to
+    it too. Nothing to keep to if there's no database, or one from before Workday care."""
+    try:
+        raw = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    except (sqlite3.Error, ValueError):
+        return care.WorkdayCare(clock)
+    try:
+        return care.WorkdayCare.from_history(raw, datetime.now(UTC), clock)
+    except sqlite3.Error:
+        return care.WorkdayCare(clock)
+    finally:
+        raw.close()
+
+
 def _stored_short_links(path) -> dict[str, str | None]:
     """Short links a real run already looked up, read without changing the database (no rows, no
     migration; SQLite may leave empty -wal / -shm files beside it), so a dry run doesn't ask grnh.se
@@ -622,5 +649,25 @@ def _stored_short_links(path) -> dict[str, str | None]:
         raw.close()
 
 
+def _exit(code: int) -> None:
+    """Python waits for a site that never answers before it exits. By now everything is saved and closed, so
+    then the process ends without waiting."""
+    if reading.still_going():
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    sys.exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        result = main()
+    except SystemExit as exc:  # stopped by a signal, or wrong options
+        result = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+    except BaseException as exc:  # a crash, or Ctrl-C: said the usual way, but without waiting for a stuck site
+        if not reading.still_going():
+            raise
+        traceback.print_exc()
+        result = 130 if isinstance(exc, KeyboardInterrupt) else 1
+    _exit(result)

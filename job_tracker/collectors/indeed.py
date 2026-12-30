@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
+from ..fetch import Stop
 from ..models import UNKNOWN_COMPANY, EmploymentType, NormalizedJob, SalaryPeriod, clean_title, safe_url, tidy_text, unique_locations
 from ._common import as_number, as_str
 
@@ -152,13 +153,23 @@ def collect_all(
     pause: float = PAUSE_SECONDS,
     results_wanted: int = RESULTS_PER_SEARCH,
     hours_old: int | None = HOURS_OLD,
+    stop: Stop | None = None,
+    into: IndeedResult | None = None,
 ) -> IndeedResult:
-    result = IndeedResult()
+    """Every search, one at a time. Stops at the first error, or when `stop` says the run is out of time;
+    either way what the earlier searches found is kept and the result says it isn't complete. `into` is filled in after each search, so whoever gave it has the
+    earlier searches' jobs even if a later one never answers."""
+    result = into if into is not None else IndeedResult()
     by_key: dict[str, NormalizedJob] = {}
     planned = list(searches if searches is not None else default_searches())
     for i, search in enumerate(planned):
         if i:
-            sleep(pause)
+            (stop.wait if stop else sleep)(pause)
+        if stop and stop.over():
+            left = len(planned) - i
+            result.errors.append(f"indeed: out of time, {left} {'search' if left == 1 else 'searches'} not run")
+            log.warning("  indeed     out of time, %d searches not run", left)
+            break
         result.searches_run += 1
         try:
             rows = _scrape(search, scrape_fn, results_wanted=results_wanted, hours_old=hours_old)
@@ -179,8 +190,8 @@ def collect_all(
                     locations=unique_locations([*first.locations, *job.locations]),
                     remote=first.remote or job.remote,
                 )
+        result.jobs = list(by_key.values())
         log.info("  indeed     %-40s %4d jobs", search.label, len(jobs))
-    result.jobs = list(by_key.values())
     return result
 
 

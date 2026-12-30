@@ -11,7 +11,7 @@
  * decide what the next check reads. "Where jobs come from" shows how each source did on the last
  * check and the daily 7:00 switch. A check is started from Refresh in the top bar.
  */
-import { CircleCheck, CircleDashed, CirclePause, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
+import { CircleCheck, CircleDashed, CirclePause, Clock, FileText, Globe, LoaderCircle, MapPin, TriangleAlert, Upload, WandSparkles } from "lucide-react"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 
 import { useLifecycle } from "@/components/app/lifecycle-provider"
@@ -33,6 +33,7 @@ import type { WriteResult } from "@/lib/actions"
 import { isFiltersInput, PLACE_KEYS, PLACE_LABEL, REMOTE_LABEL, sameFilters, withPlacesFrom, YEAR_LIMITS, yearLimitLabel } from "@/lib/filters"
 import { forgetUnsent, rememberUnsent, takeUnsent } from "@/lib/unsent"
 import { formatDate } from "@/lib/format"
+import { BLOCKED_RUNS_TO_PAUSE } from "@/lib/limits"
 import { MAX_AGING_DAYS, tierOf } from "@/lib/lifecycle"
 import { BATCH_MAX, batchHeadline, batchStep, batchStopped, pauseByHand, pauseRest, type TailorBatchInfo } from "@/lib/tailor-shared"
 import type { Filters, HiddenJob, PausedCompany, Resume, SourceInfo, SourceKey } from "@/lib/types"
@@ -119,7 +120,7 @@ export function SettingsPage({
         </div>
         <div className="flex flex-col gap-6 md:gap-8">
           {tailorBatch && <Tailoring info={tailorBatch} save={writes?.saveTailorBatch} />}
-          <Card id="sources" title="Where jobs come from" note="Each check reads these job boards.">
+          <Card id="sources" title="Where jobs come from" note="Companies likely to have a job for you are read in every check, the others about once or twice a week.">
             <SourcesList initial={sources} save={writes?.saveSource} resume={writes?.resumeCompany} />
           </Card>
           <Untouched />
@@ -990,19 +991,33 @@ function SourceResult({ source: s }: { source: SourceInfo }) {
       <span className="font-semibold text-foreground tabular-nums">{s.found.toLocaleString("en-US")}</span> found
     </>
   )
-  if (c.state === "unchecked") return <p className="mt-0.5 text-sm text-muted-foreground">Not checked on the last run</p>
+  /** Not every board is read in every check: "all 57 boards answered", or "57 of 61 boards read, all answered". */
+  const answered = (n: number) => {
+    if (s.boards !== null && n < s.boards) return `${n} of ${boards(s.boards)} read, ${n === 1 ? "and it" : n === 2 ? "both" : "all"} answered`
+    return n === 1 ? `the ${board} answered` : `all ${boards(n)} answered`
+  }
+  if (c.state === "unchecked")
+    return (
+      <>
+        <p className="mt-0.5 text-sm text-muted-foreground">Not checked on the last run</p>
+        <Waiting source={s} />
+      </>
+    )
   if (c.state === "ok")
     return (
       <>
         <p className="mt-0.5 flex items-start gap-1.5 text-sm text-muted-foreground">
           <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
           <span>
-            {found} · {s.name === "Indeed" ? "the search worked" : c.checked === 1 ? `the ${board} answered` : `all ${boards(c.checked)} answered`}
+            {found} · {s.name === "Indeed" ? "the search worked" : answered(c.checked)}
           </span>
         </p>
         <PartlyRead source={s} />
+        <Waiting source={s} />
       </>
     )
+  /** Not every board was due, so say what the count is of. */
+  const tried = s.boards !== null && c.checked < s.boards ? "tried " : ""
   const more = c.more ?? c.failed - c.problems.length
   return (
     <div className="mt-0.5 text-sm">
@@ -1015,8 +1030,8 @@ function SourceResult({ source: s }: { source: SourceInfo }) {
               ? "The search didn't work"
               : c.checked === 1
                 ? `The ${board} didn't answer`
-                : `None of the ${boards(c.checked)} answered`
-            : `${c.failed} of ${boards(c.checked)} didn't answer`}
+                : `None of the ${boards(c.checked)} ${tried}answered`
+            : `${c.failed} of ${tried && "the "}${boards(c.checked)} ${tried}didn't answer`}
         </span>
       </p>
       {/* Indented to the text, past the icon (size-4 + gap-1.5), so they read as its detail. */}
@@ -1029,7 +1044,23 @@ function SourceResult({ source: s }: { source: SourceInfo }) {
         {more > 0 && <li>and {more} more</li>}
       </ul>
       <PartlyRead source={s} />
+      <Waiting source={s} />
     </div>
+  )
+}
+
+/** Companies the last check didn't get to. Nothing is wrong with them, so no warning colour. */
+function Waiting({ source: s }: { source: SourceInfo }) {
+  if (!s.waiting) return null
+  const { names, more } = s.waiting
+  const list = more ? `${names.join(", ")} and ${more} more` : names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]
+  return (
+    <p className="mt-0.5 flex items-start gap-1.5 text-sm text-muted-foreground">
+      <Clock className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <span className="min-w-0 wrap-break-word">
+        First in line for the next check: {list}
+      </span>
+    </p>
   )
 }
 
@@ -1050,9 +1081,9 @@ function PartlyRead({ source: s }: { source: SourceInfo }) {
   )
 }
 
-/** Companies no check reads because their site kept blocking us, each with a button to try again. */
+/** Companies whose site kept blocking us: when each is tried again by itself, and a button to do it sooner. */
 function PausedCompanies({ companies, sourceOn, resume }: { companies: PausedCompany[]; sourceOn: boolean; resume?: SettingsWrites["resumeCompany"] }) {
-  const { notify } = useLifecycle()
+  const { notify, today } = useLifecycle()
   const [busy, setBusy] = useState<number | null>(null)
   const list = useRef<HTMLUListElement>(null)
   const turnOn = (c: PausedCompany) => {
@@ -1069,7 +1100,7 @@ function PausedCompanies({ companies, sourceOn, resume }: { companies: PausedCom
           kind: "refreshed",
           headline: `${c.name} back on`,
           where: sourceOn ? "included in the next check" : "checked once its source is on",
-          detail: "If its site blocks 3 more checks in a row, it's paused again",
+          detail: `Paused again if blocked ${BLOCKED_RUNS_TO_PAUSE} days in a row`,
           link: null,
         })
       })
@@ -1079,14 +1110,15 @@ function PausedCompanies({ companies, sourceOn, resume }: { companies: PausedCom
   return (
     <ul ref={list} className="mt-2 flex flex-col gap-2">
       {companies.map((c) => (
-        <li key={c.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm">
+        <li key={c.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm sm:flex-nowrap">
           <span className="flex min-w-0 items-start gap-1.5 text-muted-foreground">
             <CirclePause className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-            <span>
-              <span className="font-semibold text-foreground">{c.name}</span> is paused: its site blocked 3 checks in a row
+            <span className="min-w-0 wrap-break-word">
+              <span className="font-semibold text-foreground">{c.name}</span> is paused: its site kept blocking us.
+              {sourceOn && <> We&apos;ll try again {c.again <= today ? "in the next check" : `on ${formatDate(c.again)}`}.</>}
             </span>
           </span>
-          <Button variant="outline" size="sm" className={cn("max-sm:ml-5.5", press, busyButton)} aria-disabled={busy !== null || undefined} aria-label={`Turn back on ${c.name}`} onClick={() => turnOn(c)}>
+          <Button variant="outline" size="sm" className={cn("shrink-0 max-sm:ml-5.5", press, busyButton)} aria-disabled={busy !== null || undefined} aria-label={`Turn back on ${c.name}`} onClick={() => turnOn(c)}>
             Turn back on
           </Button>
         </li>

@@ -480,12 +480,13 @@ describe("Settings", () => {
   it("names a paused Workday company and turns it back on, keeping the focus in its row", async () => {
     const list = sources.map((s) =>
       s.key === "workday"
-        ? { ...s, paused: [{ id: 7, name: "Boeing" }], partly: [{ name: "Intel", error: "stopped at this app's limit of 60 pages" }] }
+        ? { ...s, paused: [{ id: 7, name: "Boeing", again: "2026-12-24" }], waiting: { names: ["Acme", "Globex"], more: 0 }, partly: [{ name: "Intel", error: "stopped at this app's limit of 60 pages" }] }
         : s,
     )
     const resumeCompany = vi.fn<(input: { id: number }) => Promise<{ ok: true } | { ok: false; error: string }>>(async () => ({ ok: false, error: "the database is busy with a run" }))
     setup({ list, resumeCompany: resumeCompany as never })
-    expect(screen.getByText(/is paused: its site blocked 3 checks in a row/)).toHaveTextContent("Boeing is paused")
+    expect(screen.getByText(/is paused: its site kept blocking us/)).toHaveTextContent("Boeing is paused: its site kept blocking us. We'll try again on Dec 24.")
+    expect(screen.getByText(/First in line/)).toHaveTextContent("First in line for the next check: Acme and Globex")
     expect(screen.getByText(/Intel was read only in part: stopped at this app's limit of 60 pages/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Turn back on Boeing" }))
     expect(await screen.findByText("Couldn't turn Boeing back on")).toBeInTheDocument()

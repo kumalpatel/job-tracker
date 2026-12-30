@@ -286,7 +286,8 @@ export async function saveSource(input: { source: SourceKey; on: boolean }): Pro
 
 /**
  * Check a paused company again from the next run on. Python paused it because its site blocked several
- * runs in a row (job_tracker/db.py _count_block); the count starts over.
+ * runs in a row (job_tracker/db.py _count_block); the count starts over. Marked as left over, so the next
+ * run reads it even if its site already blocked one today.
  */
 export async function resumeCompany(input: { id: number }): Promise<WriteResult> {
   const id = input?.id
@@ -294,7 +295,7 @@ export async function resumeCompany(input: { id: number }): Promise<WriteResult>
   return write(() =>
     refusing(() =>
       inTransaction((conn) => {
-        const done = conn.prepare("UPDATE companies SET paused_at = NULL, blocked_runs = 0 WHERE id = ? AND paused_at IS NOT NULL").run(id)
+        const done = conn.prepare("UPDATE companies SET paused_at = NULL, blocked_runs = 0, left_over_at = COALESCE(left_over_at, ?) WHERE id = ? AND paused_at IS NOT NULL").run(utcNow(), id)
         // Already back on (another tab): nothing to change, and nothing wrong.
         if (!done.changes && !conn.prepare("SELECT 1 FROM companies WHERE id = ?").get(id)) throw new Refused("this company isn't in the database")
         bumpWriteCounter(conn)

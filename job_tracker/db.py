@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from . import dedupe, filters, targeting
+from .care import blocks_on_day_of
+from .limits import BLOCKED_RUNS_TO_PAUSE, CATCH_UP, LESS_OFTEN_DAYS, REOPEN_DAYS, TRY_PAUSED_AFTER_DAYS
 from .models import ATS_NAMES, EMPLOYMENT_TYPES, ROLE_FAMILIES, SALARY_PERIODS, NormalizedJob, Skipped, StoredPosting, same_posting
 
 log = logging.getLogger(__name__)
@@ -804,6 +806,30 @@ CREATE TABLE added_jobs (
 );
 """
 
+_SCHEMA_V17 = """
+-- Faster runs and Workday care (docs/MASTER_LIST_PLAN.md, phase 2). Four new columns; no table is rebuilt and
+-- no existing value changes.
+--
+-- last_read_at: when the company's jobs were last really read (last_checked_at also moves when it failed), so
+-- the ones read less often take turns (due.py). Filled in from the run history.
+ALTER TABLE companies ADD COLUMN last_read_at TEXT;
+UPDATE companies SET last_read_at = (SELECT MAX(started_at) FROM run_sources WHERE company_id = companies.id AND ok = 1
+    AND note IS NOT 'the check ran out of time, so it goes first next time'); -- after an undo: feed.py CUT_OFF
+-- left_over_at: since when it waits because a run had no time for it, or wasn't allowed to ask it (Workday
+-- care). It goes first in the next run, which clears this.
+ALTER TABLE companies ADD COLUMN left_over_at TEXT;
+-- ask_after: Workday only. Its site said (Retry-After) not to ask before this; its whole server group waits.
+ALTER TABLE companies ADD COLUMN ask_after TEXT;
+-- left_over: how many companies the run left for the next one.
+ALTER TABLE runs ADD COLUMN left_over INTEGER NOT NULL DEFAULT 0;
+"""
+_UNDO_V17 = """
+ALTER TABLE runs DROP COLUMN left_over;
+ALTER TABLE companies DROP COLUMN ask_after;
+ALTER TABLE companies DROP COLUMN left_over_at;
+ALTER TABLE companies DROP COLUMN last_read_at;
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -813,6 +839,8 @@ class Migration:
     changes: frozenset[str] = frozenset()
     """Tables whose existing rows this migration means to change. update_db compares the rows of every
     other table before and after, and stops if any differ; these only may not lose rows."""
+    undo: str | None = None
+    """Takes it back, for `update_db --undo`: only what the script added goes. None: it can't be undone."""
 
 
 MIGRATIONS: tuple[Migration, ...] = (
@@ -832,6 +860,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(_SCHEMA_V14, foreign_keys_off=True),
     Migration(_SCHEMA_V15),
     Migration(_SCHEMA_V16),
+    Migration(_SCHEMA_V17, undo=_UNDO_V17),
 )
 
 
@@ -1086,7 +1115,7 @@ def add_harvested_company(conn: sqlite3.Connection, *, name: str, ats: str, slug
 
 
 def active_companies(conn: sqlite3.Connection) -> list[Company]:
-    """The companies a run checks: active, and not paused (see _count_block)."""
+    """The active companies that aren't paused (see _count_block). due.pick says which of them a run reads."""
     rows = conn.execute(
         "SELECT id, name, ats, slug, tags, category FROM companies WHERE active = 1 AND paused_at IS NULL ORDER BY id"
     ).fetchall()
@@ -1099,31 +1128,41 @@ def paused_companies(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
     return [(r["name"], r["ats"], r["slug"]) for r in rows]
 
 
-BLOCKED_RUNS_TO_PAUSE = 3
-"""A company whose site blocks this many runs in a row is paused until Settings turns it back on."""
-
-
-def _count_block(conn: sqlite3.Connection, company_id: int, *, blocked: bool, ok: bool, now: str) -> bool:
-    """Keep the count of runs in a row a site blocked us. An answer resets it. Any other failure (a
-    timeout, a 500) leaves it as it was: it doesn't show the block is over. True if this paused it."""
+def _count_block(conn: sqlite3.Connection, run_id: int, company_id: int, *, blocked: bool, ok: bool, now: str) -> bool:
+    """Keep the count of runs in a row a site blocked us, at most one a day. An answer resets it, and ends the
+    pause of a company that was tried again. Any other failure (a timeout, a 500) leaves both as they were: it
+    doesn't show the block is over. True if this paused it (again)."""
     if blocked:
+        today = blocks_on_day_of(conn, datetime.fromisoformat(now))
+        if any(b.company_id == company_id and b.run_id != run_id for b in today):
+            return False  # an earlier run's block today already counted
         conn.execute("UPDATE companies SET blocked_runs = blocked_runs + 1 WHERE id = ?", (company_id,))
         return conn.execute(
-            "UPDATE companies SET paused_at = ? WHERE id = ? AND paused_at IS NULL AND blocked_runs >= ?",
-            (now, company_id, BLOCKED_RUNS_TO_PAUSE),
+            "UPDATE companies SET paused_at = ? WHERE id = ? AND blocked_runs >= ?", (now, company_id, BLOCKED_RUNS_TO_PAUSE)
         ).rowcount > 0
     if ok:
-        conn.execute("UPDATE companies SET blocked_runs = 0 WHERE id = ?", (company_id,))
+        conn.execute("UPDATE companies SET blocked_runs = 0, paused_at = NULL WHERE id = ?", (company_id,))
     return False
 
 
+def leave_over(conn: sqlite3.Connection, run_id: int, company_ids: Collection[int], *, now: str) -> None:
+    """The companies this run didn't get to. They go first in the next one, the longest waiting before the
+    others, so one that was already waiting keeps its date."""
+    with conn:
+        conn.executemany("UPDATE companies SET left_over_at = COALESCE(left_over_at, ?) WHERE id = ?", [(now, i) for i in company_ids])
+        conn.execute("UPDATE runs SET left_over = ? WHERE id = ?", (len(company_ids), run_id))
+
+
 def _mark_company_checked(
-    conn: sqlite3.Connection, company_id: int, *, job_count: int | None, error: str | None, now: str
+    conn: sqlite3.Connection, company_id: int, *, job_count: int | None, error: str | None, now: str, read_at: str, cut_off: bool, ask_after: str | None
 ) -> None:
+    """`read_at`: the run's own time, so one that goes past midnight counts for the day it began. `cut_off`: there was no time to finish, so it isn't read yet (leave_over puts it first next time)."""
+    read = error is None and not cut_off
     conn.execute(
-        "UPDATE companies SET last_checked_at = ?, last_job_count = COALESCE(?, last_job_count), last_error = ? "
-        "WHERE id = ?",
-        (now, job_count, error, company_id),
+        "UPDATE companies SET last_checked_at = ?, last_job_count = COALESCE(?, last_job_count), last_error = ?, "
+        "last_read_at = CASE WHEN ? THEN ? ELSE last_read_at END, left_over_at = CASE WHEN ? THEN left_over_at END, "
+        "ask_after = COALESCE(?, ask_after) WHERE id = ?",
+        (now, None if cut_off else job_count, error, read, read_at, cut_off, ask_after, company_id),
     )
 
 
@@ -1189,6 +1228,9 @@ def record_board_result(
     keep_jobs_on_error: bool = False,
     note: str | None = None,
     blocked: bool = False,
+    seen_at: str | None = None,
+    cut_off: bool = False,
+    ask_after: str | None = None,
 ) -> int:
     """Store one source's outcome in ONE transaction: its jobs (if it succeeded), its run_sources
     row and the company's last-checked stamp. Either all of it lands or none of it does. Returns how
@@ -1200,14 +1242,18 @@ def record_board_result(
     a Workday company that stopped partway.
 
     `note` says why a board that answered wasn't read to the end: its jobs are stored, and the ones it
-    didn't show aren't counted as missed. `blocked`: the site refused us (_count_block)."""
+    didn't show aren't counted as missed. `blocked`: the site refused us (_count_block).
+
+    `seen_at`: when its jobs count as seen (started_at if not given). A run gives every source the same moment:
+    which copy of a job is kept goes by who was first, and that mustn't depend on which system answered first.
+    `cut_off`: the run ran out of time halfway. `ask_after`: its site said not to ask before then."""
     ok = error is None
     new = 0
     storing = _title_only(jobs) if jobs and (ok or keep_jobs_on_error) else []
     with conn:
         conn.execute("BEGIN IMMEDIATE")  # before reading: a job may be added by hand at the same moment
         if storing:
-            _, new = _upsert_jobs(conn, storing, run_id=run_id, company_id=company_id, now=started_at)
+            _, new = _upsert_jobs(conn, storing, run_id=run_id, company_id=company_id, now=seen_at or started_at)
         _log_run_source(
             conn,
             run_id,
@@ -1223,10 +1269,10 @@ def record_board_result(
             note=note,
         )
         if company_id is not None:
-            if _count_block(conn, company_id, blocked=blocked, ok=ok, now=started_at):
-                log.warning("company %d blocked %d runs in a row: paused until Settings turns it back on", company_id, BLOCKED_RUNS_TO_PAUSE)
+            if _count_block(conn, run_id, company_id, blocked=blocked, ok=ok, now=started_at):
+                log.warning("company %d keeps blocking us: paused. It's tried again in %d days, or when Settings turns it back on", company_id, TRY_PAUSED_AFTER_DAYS)
             _mark_company_checked(
-                conn, company_id, job_count=len(jobs or []) if ok else None, error=error, now=started_at
+                conn, company_id, job_count=len(jobs or []) if ok else None, error=error, now=started_at, read_at=seen_at or started_at, cut_off=cut_off, ask_after=ask_after
             )
     return new
 
@@ -1251,19 +1297,18 @@ def could_be_skipped(conn: sqlite3.Connection, run_id: int, company_id: int, ski
     return kept
 
 
-REOPEN_DAYS = 14
-"""A stored Workday posting is opened again once in this many days, to notice an edit that kept its title."""
-CATCH_UP = 3
-"""At most this many days' worth in one read."""
-
-
 def stored_postings(conn: sqlite3.Connection, company_id: int, *, today: date) -> dict[str, StoredPosting]:
     """The company's postings whose description is stored, by the board's own id: a run opens them again
     only when their title changed or they're due. Left out, so always opened as before: the jobs you
     added yourself, and one that closed because it was gone (if it's back, it may say something else)."""
-    due = reopen_turns((tuple(r) for r in conn.execute(
-        "SELECT started_at, complete FROM run_sources WHERE company_id = ? AND ok = 1 ORDER BY id", (company_id,)
-    )), today)  # fmt: skip
+    tries = conn.execute("SELECT run_id, started_at, complete, ok FROM run_sources WHERE company_id = ? ORDER BY id", (company_id,)).fetchall()
+    reads, before = [], None
+    for t in tries:
+        if t["ok"]:
+            reads.append((t["started_at"], t["complete"], _read_seldom(before, t["run_id"], _local_date(t["started_at"]))))
+        before = t
+    this_run = conn.execute("SELECT MAX(id) FROM runs").fetchone()[0] or 0
+    due = reopen_turns(reads, today, seldom=_read_seldom(before, this_run, today))
     rows = conn.execute(
         "SELECT external_id, title FROM jobs WHERE company_id = ? AND source = 'workday' AND trim(description) != '' "
         "AND closed_reason IS NOT 'missed_runs' AND id NOT IN (SELECT job_id FROM added_jobs)",
@@ -1272,15 +1317,26 @@ def stored_postings(conn: sqlite3.Connection, company_id: int, *, today: date) -
     return {r["external_id"]: StoredPosting(r["title"], reopen_turn(r["external_id"]) in due) for r in rows}
 
 
+def _local_date(stamp: str) -> date:
+    return datetime.fromisoformat(stamp).astimezone().date()
+
+
+def _read_seldom(before: sqlite3.Row | None, run_id: int, day: date) -> bool:
+    """A company that wasn't due for a week while runs went on without it, unlike one that was blocked or a
+    Mac that was off: its turns of that week came all at once."""
+    week = LESS_OFTEN_DAYS["workday"]
+    return before is not None and (day - _local_date(before["started_at"])).days >= week and run_id - before["run_id"] >= week
+
+
 def reopen_turn(external_id: str) -> int:
     """Which of the REOPEN_DAYS days is this posting's. From its id, so it never moves and they spread out."""
     return zlib.crc32(external_id.encode()) % REOPEN_DAYS
 
 
-def reopen_turns(reads: Iterable[tuple[str, int]], today: date) -> set[int]:
+def reopen_turns(reads: Iterable[tuple[str, int] | tuple[str, int, bool]], today: date, *, seldom: bool = False) -> set[int]:
     """Whose turn it is in this read, given the company's earlier reads that weren't blocked, in order:
-    (when, was it read to the end). A turn on a day without one isn't lost: the next reads catch up, the
-    ones waiting longest first, CATCH_UP at a time. After an incomplete read (a broken page, half a list)
+    (when, was it read to the end, had it not been due for a week). `seldom`: that last one, for this read. A turn on a day without one isn't lost: the next reads catch up, the
+    ones waiting longest first, CATCH_UP at a time (a week's worth for one read weekly). After an incomplete read (a broken page, half a list)
     its turns come once more, but only once: one page that's always broken mustn't hold up the rest.
     Nothing is stored for this: which turns each earlier read took follows from these."""
     last: dict[int, int] = {}
@@ -1288,21 +1344,21 @@ def reopen_turns(reads: Iterable[tuple[str, int]], today: date) -> set[int]:
     tried: set[int] = set()
     """Taken in an incomplete read, so due once more."""
 
-    def take(day: int) -> list[int]:
+    def take(day: int, seldom: bool) -> list[int]:
         def came(turn: int) -> int:
             return day - (day - turn) % REOPEN_DAYS  # the last day that was its day
 
         waiting = [t for t in range(REOPEN_DAYS) if came(t) > last.get(t, 0)]
-        return sorted(waiting, key=lambda t: (last.get(t, 0), came(t)))[:CATCH_UP]
+        return sorted(waiting, key=lambda t: (last.get(t, 0), came(t)))[: LESS_OFTEN_DAYS["workday"] if seldom else CATCH_UP]
 
-    for stamp, complete in reads:
+    for stamp, complete, *more in reads:
         day = datetime.fromisoformat(stamp).astimezone().date().toordinal()
         # The first read opened everything.
-        taken = set(take(day)) if last else set(range(REOPEN_DAYS))
+        taken = set(take(day, bool(more and more[0]))) if last else set(range(REOPEN_DAYS))
         again = taken - tried if last and not complete else set()
         last.update(dict.fromkeys(taken - again, day))
         tried = (tried - taken) | again
-    return set(take(today.toordinal()))
+    return set(take(today.toordinal(), seldom))
 
 
 def finish_run(
@@ -1787,7 +1843,7 @@ def sort_records(conn: sqlite3.Connection) -> list[dedupe.Record]:
         SELECT j.id, j.source, j.ats, j.external_id, j.company, j.title, j.locations, j.remote,
                COALESCE(sl.target, j.apply_url) AS apply_url,
                j.status, j.status_changed_at, j.first_seen_at, j.posted_at, j.listing_closed_at, j.excluded_reason,
-               j.move_for,
+               j.move_for, j.company_id,
                c.slug AS company_slug, a.job_id IS NOT NULL AS added, a.link,
                max(a.added_at, j.last_seen_at, CASE WHEN a.answer = 'open' THEN a.checked_at ELSE '' END) AS known_open_at,
                (SELECT MIN(h.changed_at) FROM status_history h WHERE h.job_id = j.id AND h.status != 'new') AS acted_at
@@ -1817,6 +1873,7 @@ def sort_records(conn: sqlite3.Connection) -> list[dedupe.Record]:
             passes_filters=r["excluded_reason"] is None,
             needs_move=r["move_for"] is not None,
             acted_at=r["acted_at"],
+            company_id=r["company_id"],
             added=bool(r["added"]),
             link=r["link"],
             known_open_at=r["known_open_at"],

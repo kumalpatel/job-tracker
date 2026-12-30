@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -311,8 +312,9 @@ def conn(tmp_path):
     c.close()
 
 
-def run(conn, site: Site, sources=("workday",)):
-    return run_feed(conn, site.fetcher(), sources=sources)
+def run(conn, site: Site, sources=("workday",), day: int = 0):
+    """`day`: how many days from today. A block counts at most once a day."""
+    return run_feed(conn, site.fetcher(), sources=sources, now=lambda: (datetime.now(UTC) + timedelta(days=day)).isoformat(timespec="seconds"))
 
 
 def job(conn, n: int = 0):
@@ -652,25 +654,26 @@ def company(conn):
 def test_three_blocked_runs_in_a_row_pause_the_company(conn):
     for n in (1, 2, 3):
         assert company(conn)["paused_at"] is None
-        run(conn, _blocked(None))
+        run(conn, _blocked(None), day=n)
+        run(conn, _blocked(None), day=n)  # a Refresh the same day adds nothing
         assert company(conn)["blocked_runs"] == n
     assert company(conn)["paused_at"] is not None
     assert db.paused_companies(conn) == [("Acme", "workday", SLUG)]
     site = acme(3)
-    run(conn, site)
+    run(conn, site, day=4)
     assert site.requests == []  # not even robots.txt
     with conn:  # what Settings' button does (web/lib/actions.ts resumeCompany)
-        conn.execute("UPDATE companies SET paused_at = NULL, blocked_runs = 0")
-    run(conn, site)
+        conn.execute("UPDATE companies SET paused_at = NULL, blocked_runs = 0, left_over_at = '2026-01-01T00:00:00+00:00'")
+    run(conn, site, day=4)
     assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 3
 
 
 def test_an_answer_resets_the_count_and_another_error_does_not(conn):
-    run(conn, _blocked(None))
-    run(conn, _errored(None))
+    run(conn, _blocked(None), day=1)
+    run(conn, _errored(None), day=2)
     assert company(conn)["blocked_runs"] == 1
-    run(conn, _blocked(None))
-    run(conn, acme(1))
+    run(conn, _blocked(None), day=3)
+    run(conn, acme(1), day=4)
     assert (company(conn)["blocked_runs"], company(conn)["paused_at"]) == (0, None)
 
 
@@ -700,7 +703,7 @@ def test_multiple_locations_are_filtered_by_the_pages_own_list(conn):
 def test_a_list_only_read_never_blanks_a_stored_description(conn, monkeypatch):
     run(conn, acme(1))
     before = job(conn)["description"]
-    monkeypatch.setattr(workday, "_worth_opening", lambda title: False)
+    monkeypatch.setattr(workday, "worth_opening", lambda title: False)
     run(conn, acme(1))
     assert before and job(conn)["description"] == before and job(conn)["posted_at"]
 

@@ -428,7 +428,7 @@ describe("Workday in Settings", () => {
       boards: 2,
       found: 40,
       check: { state: "ok", checked: 1 },
-      paused: [{ id, name: "Boeing" }],
+      paused: [{ id, name: "Boeing", again: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }],
       partly: [{ name: "Intel", error: "stopped at this app's limit of 60 pages" }],
     })
   })
@@ -442,6 +442,8 @@ describe("Workday in Settings", () => {
 
   it("turns a paused company back on with its count at zero", async () => {
     expect(await actions.resumeCompany({ id })).toEqual({ ok: true })
+    // It goes first in the next check, even if its site already blocked one today (job_tracker/due.py).
+    expect((await workday()).waiting).toEqual({ names: ["Boeing"], more: 0 })
     expect(peek("SELECT blocked_runs, paused_at FROM companies WHERE id = ?", id)).toEqual([{ blocked_runs: 0, paused_at: null }])
     expect((await workday()).paused).toBeUndefined()
     expect(await actions.resumeCompany({ id })).toEqual({ ok: true }) // a second click, or another tab

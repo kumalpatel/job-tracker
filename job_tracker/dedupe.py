@@ -34,6 +34,7 @@ duplicate the day its ATS copy turns up).
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -222,6 +223,9 @@ class Record:
     """When you first acted on it (first non-new status). Stays put when you later move it along
     (applied → interviewing), so the 90-day window and the order of acted records don't shift."""
 
+    company_id: int | None = None
+    """The board it came from. Between copies first seen in the same run, the board that joined first wins,
+    so it never depends on which one happened to answer first."""
     added: bool = False
     """You added it yourself (added_jobs): it always stays visible."""
     link: str | None = None
@@ -347,6 +351,7 @@ def _rank(r: Record) -> tuple:
         0 if r.passes_filters and not r.needs_move else 1 if r.passes_filters else 2,
         0 if r.ats else 1,
         parse_timestamp(r.first_seen_at).timestamp() if parse_timestamp(r.first_seen_at) else 0.0,
+        r.company_id if r.company_id is not None else math.inf,
         r.id,
     )
 

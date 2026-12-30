@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
 
-from job_tracker import db, feed
+from job_tracker import db
 from job_tracker.collectors import workday
 from job_tracker.feed import run_feed, spread_workday
 
@@ -135,7 +136,7 @@ def test_a_title_only_read_never_blanks_stored_pay(conn, monkeypatch):
     run(conn, site_of(1))
     with conn:
         conn.execute("UPDATE jobs SET salary_min = 90000, salary_period = 'year'")
-    monkeypatch.setattr(workday, "_worth_opening", lambda title: False)
+    monkeypatch.setattr(workday, "worth_opening", lambda title: False)
     run(conn, site_of(1), 1)
     assert (stored(conn)["acme/R-0"]["salary_min"], stored(conn)["acme/R-0"]["salary_period"]) == (90000, "year")
 
@@ -147,7 +148,7 @@ def test_filters_and_links_come_out_the_same_as_opening_everything(tmp_path, mon
         site = site_of(60)
         with monkeypatch.context() as m:
             if open_all:
-                m.setattr(feed, "_stored", lambda *a: {})
+                m.setattr(db, "stored_postings", lambda *a, **k: {})
             for day in range(4):
                 run(c, site, day)
         rows = stored(c)
@@ -218,7 +219,7 @@ def test_a_stored_one_listed_twice_never_loses_an_office(conn, monkeypatch, answ
     site.details[other["externalPath"]] = page_of({"title": other["title"], "location": "Reno, NV"})
     run(conn, site)
     before = stored(conn)
-    monkeypatch.setattr(db, "reopen_turns", lambda reads, today: set(range(14)))
+    monkeypatch.setattr(db, "reopen_turns", lambda reads, today, **k: set(range(14)))
     site.override = lambda r: answer() if "Reno" in r.url.path else None
     run(conn, site, 1)
     assert len(site.opened) == 2 and unstamped(stored(conn)) == unstamped(before) and stored(conn)["acme/R-0"]["last_seen_run_id"] == 2
@@ -255,7 +256,7 @@ def test_a_busy_site_still_gets_to_the_stored_ones(conn, monkeypatch):
     site = site_of(5)
     run(conn, site)
     monkeypatch.setattr(workday, "MAX_DETAILS", 10)
-    monkeypatch.setattr(db, "reopen_turns", lambda reads, today: set(range(14)))
+    monkeypatch.setattr(db, "reopen_turns", lambda reads, today, **k: set(range(14)))
     for n in range(100, 130):
         site.rows.append(posting(n, f"Software Engineer, New {n}"))
         site.details[site.rows[-1]["externalPath"]] = page_of({"title": f"Software Engineer, New {n}"})
@@ -269,10 +270,12 @@ def test_adding_a_stored_job_while_its_company_is_read(conn):
 
     def add(r):
         if r.method == "POST":
-            with conn:
+            other = sqlite3.connect(path)  # the dashboard, while the run's line is reading
+            with other as conn:
                 conn.execute("INSERT OR IGNORE INTO added_jobs (job_id, link, how, added_at, edited) VALUES (1, 'x', 'workday', ?, '[\"company\"]')", (START.isoformat(),))
                 conn.execute("UPDATE jobs SET company = 'Mine' WHERE id = 1")
 
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
     site.override = add
     assert run(conn, site, 1).status == "ok"
     assert conn.execute("SELECT company, last_seen_run_id FROM jobs WHERE id = 1").fetchone()[:] == ("Mine", 2)
@@ -282,7 +285,7 @@ def test_new_postings_come_before_the_ones_opened_again(conn, monkeypatch):
     site = site_of(5)
     run(conn, site)
     monkeypatch.setattr(workday, "MAX_DETAILS", 1)
-    monkeypatch.setattr(db, "reopen_turns", lambda reads, today: set(range(14)))
+    monkeypatch.setattr(db, "reopen_turns", lambda reads, today, **k: set(range(14)))
     site.rows.append(posting(6, "Software Engineer, New Team"))
     site.details[site.rows[-1]["externalPath"]] = page_of({"title": "Software Engineer, New Team"})
     run(conn, site, 1)
@@ -308,14 +311,10 @@ def test_a_block_partway_closes_nothing_and_the_missed_turns_come_next_time(conn
 
     site.override = block
     before = stored(conn)
-    for _ in range(4):
-        seen.clear()
-        run(conn, site, 1)
-        with conn:
-            conn.execute("UPDATE companies SET paused_at = NULL")
+    run(conn, site, 1)
     after = stored(conn)
     assert unstamped(after) == unstamped(before)
-    assert all(after[f"acme/R-{n}"]["last_seen_run_id"] == 5 for n in range(60) if n % 6 != 5)  # listed, so seen
+    assert all(after[f"acme/R-{n}"]["last_seen_run_id"] == 2 for n in range(60) if n % 6 != 5)  # listed, so seen
     site.override = None
     run(conn, site, 2)
     assert {p.rpartition("_R-")[2] for p in site.opened} == {str(n) for n in range(60) if n % 6 != 5 and turn_of(n) in (1, 2)}
@@ -423,7 +422,7 @@ def test_a_run_asks_them_in_that_order(conn):
                            + [{"name": s, "ats": "lever", "slug": s, "tags": []} for s in "stu"])  # fmt: skip
     order = []
     run_feed(conn, object(), collect_fn=lambda ats, slug, *a, **k: order.append(slug) or [], sources=("workday", "lever"))
-    assert order == ["s", SLUG, "t", "c.wd5/x", "u", "b.wd1/x"]
+    assert order == ["s", SLUG, "t", "u", "c.wd5/x", "b.wd1/x"]  # 10 seconds between two of them: "u" doesn't wait for that
 
 
 def test_nothing_to_spread():

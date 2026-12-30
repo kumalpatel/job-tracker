@@ -7,6 +7,8 @@ later is looked at once a day:
 - The run saw it, or a copy of it that's hidden behind yours: it's open.
 - Otherwise its own posting is asked, the way it was read when you added it. Only a clear "not found" on
   GONE_DAYS different days in a row of answers closes it, or an end date on its page that has passed since you added it.
+- A Workday posting isn't asked while its company is paused, or while its server group rests or is over for the
+  day (care.py). That's no answer, so nothing about it changes, and it's asked again once the company is.
 - A block, a timeout, an error or a page without job data says nothing, and changes nothing.
 - One you pasted, or can only be seen on LinkedIn or Indeed, is never asked. You close it yourself.
 
@@ -19,11 +21,11 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 from research.pages import TooLong, at_most
 
-from . import db
+from . import care, db, limits, reading
 from .discovery import BoardRef, posting_ref
 from .models import ATS_NAMES
 from .posting import CantRead, Posting, _Elsewhere, one_try_fetcher, read_board, read_page
@@ -66,6 +68,8 @@ def check_closings(
     ).fetchall()
     closed, began = 0, clock()
     boards = None
+    workday = care.WorkdayCare.from_history(conn, datetime.now(UTC), clock) if any(r["how"] == "workday" for r in rows) else None
+    paused = {care.tenant_of(slug) for _, ats, slug in db.paused_companies(conn) if ats == "workday"}
     try:
         for r in rows:
             if run_id is not None and (r["last_seen_run_id"] == run_id or r["job_id"] in seen):
@@ -76,11 +80,23 @@ def check_closings(
             if clock() - began > LONGEST_S:
                 log.info("added jobs: out of time; the rest are checked tomorrow")
                 break
+            if r["how"] in reading.left_behind():
+                continue  # the run left a request open there; never two at once
             ends_at = r["ends_at"]
+            server = care.server_of(r["board"]) if r["how"] == "workday" and r["board"] else None
+            if server and care.tenant_of(r["board"]) in paused:
+                log.info("added job %d: its company is paused, so it's checked once the company is again", r["job_id"])
+                continue
+            if server and workday and ((free := workday.free_at(server)) is None or free > clock()):
+                log.info("added jobs: %s isn't asked now, so a Workday job on it is checked another day", server)
+                continue
             try:
                 with at_most(ONE_S):
                     if ask is None:
-                        boards = boards or one_try_fetcher()
+                        if boards is None:
+                            boards = one_try_fetcher()
+                            if server:
+                                time.sleep(limits.WORKDAY_GAP_S)  # the run may only just have asked Workday
                         found = _ask(r, boards)
                     else:
                         found = ask(r)
@@ -88,6 +104,9 @@ def check_closings(
                 answer = "ended" if _has_ended(r, ends_at, today) else "open"
             except CantRead as exc:
                 answer = "gone" if exc.why == "gone" else "unknown"
+                if server and workday and exc.blocked:
+                    workday.asked(care.company_of(conn, r["board"]), server, blocked=True, retry_after=exc.retry_after)
+                    care.remember(conn, r["board"], datetime.now(UTC), exc.retry_after)
             except (TooLong, _Elsewhere):  # too slow, or its page now leads to another site
                 answer = "unknown"
             except Exception as exc:  # one odd page must never stop the run. Never its message: it can hold the link

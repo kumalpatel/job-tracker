@@ -15,6 +15,9 @@ What it does, in order:
 5. Saves only if everything matches. On any difference or error it's all rolled back, and the
    database is as it was. Other programs see the old version or the finished one, never half.
 
+`--undo VERSION` goes back to an older schema the same way: locks, backup, and a full comparison of every
+column that stays. Only what the newer migrations added goes. Every change made since stays.
+
 It also limits the database and every backup next to it to your Mac account (chmod 600).
 
 Exit codes: 0 updated, or nothing to do; 1 it couldn't be (the database is as it was); 3 something is
@@ -155,9 +158,9 @@ def _unchecked(path: Path) -> Path:
     return path.with_name(f"{path.name}.unchecked")
 
 
-def update(path: Path, *, say=print) -> int:
-    """Update the database at `path`. Returns the version it ends at. Raises UpdateError (or
-    sqlite3.Error) with the database as it was."""
+def update(path: Path, *, say=print, undo_to: int | None = None) -> int:
+    """Update the database at `path`, or take it back to version `undo_to`. Returns the version it ends at.
+    Raises UpdateError (or sqlite3.Error) with the database as it was."""
     if not path.is_file():
         raise UpdateError(f"no database at {path}")
     with _everything_stopped(path.parent):
@@ -167,7 +170,7 @@ def update(path: Path, *, say=print) -> int:
         # autocommit=True: only the BEGIN and COMMIT below count, executescript can't commit halfway.
         conn = sqlite3.connect(path, autocommit=True)
         try:
-            return _update(conn, path, say)
+            return _update(conn, path, say) if undo_to is None else _undo(conn, path, undo_to, say)
         finally:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -189,6 +192,19 @@ def _update(conn: sqlite3.Connection, path: Path, say) -> int:
     pending = db.MIGRATIONS[version:]
     say(f"updating schema v{version} to v{wanted}")
     before = contents(conn)
+    saved = _checked_backup(path, version, before, say)
+    for target, migration in enumerate(pending, start=version + 1):
+        conn.executescript(f"{migration.script}\nPRAGMA user_version = {target};")
+        if not conn.in_transaction:
+            raise HalfDone(f"the migration to v{target} saved itself before it was compared. The database as it was is in {saved}")
+    may_change = frozenset().union(*(m.changes for m in pending))
+    _compare_and_save(conn, before, may_change)
+    rows = sum(n for _, n, _ in before.values())
+    say(f"updated to schema v{wanted}: {len(before)} tables and {rows} rows compared, nothing lost")
+    return wanted
+
+
+def _checked_backup(path: Path, version: int, before: Contents, say) -> Path:
     saved = _backup(path, version)
     copy = sqlite3.connect(saved)
     try:
@@ -198,11 +214,47 @@ def _update(conn: sqlite3.Connection, path: Path, say) -> int:
         copy.close()
     saved = saved.rename(saved.with_suffix(""))
     say(f"backup: {saved}")
-    for target, migration in enumerate(pending, start=version + 1):
-        conn.executescript(f"{migration.script}\nPRAGMA user_version = {target};")
-        if not conn.in_transaction:
-            raise HalfDone(f"the migration to v{target} saved itself before it was compared. The database as it was is in {saved}")
-    may_change = frozenset().union(*(m.changes for m in pending))
+    return saved
+
+
+def _undo(conn: sqlite3.Connection, path: Path, target: int, say) -> int:
+    conn.execute(f"PRAGMA busy_timeout = {WRITE_WAIT_MS}")
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("BEGIN IMMEDIATE")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version == target:
+        say(f"already at schema v{version}; nothing changed")
+        return version
+    if not 0 < target < version <= len(db.MIGRATIONS):
+        raise UpdateError(f"the database is schema v{version}; this code can't take it to v{target}")
+    scripts = []
+    for v in range(version, target, -1):
+        if (undo := db.MIGRATIONS[v - 1].undo) is None:
+            raise UpdateError(f"the update to v{v} can't be undone")
+        scripts.append(undo)
+    script = "\n".join((*scripts, f"PRAGMA user_version = {target};"))
+    say(f"taking schema v{version} back to v{target}")
+    full = contents(conn)
+    # Once to see which columns stay, then for real.
+    conn.execute("SAVEPOINT looking")
+    conn.executescript(script)
+    stays: Contents = {t: (_columns(conn, t), 0, "") for t in _tables(conn)}
+    if not conn.in_transaction:
+        raise HalfDone(f"undoing v{version} saved itself before it was compared")
+    conn.execute("ROLLBACK TO looking")
+    conn.execute("RELEASE looking")
+    if lost := set(full) - set(stays):
+        raise UpdateError(f"it would drop {', '.join(sorted(lost))}")
+    before = contents(conn, stays)
+    _checked_backup(path, version, full, say)
+    conn.executescript(script)
+    _compare_and_save(conn, before, frozenset())
+    gone = [f"{t}.{c}" for t, (columns, _, _) in full.items() for c in columns if c not in stays[t][0]]
+    say(f"back at schema v{target}: {len(before)} tables and {sum(n for _, n, _ in before.values())} rows compared, nothing else changed. Removed: {', '.join(gone)}")
+    return target
+
+
+def _compare_and_save(conn: sqlite3.Connection, before: Contents, may_change: frozenset[str]) -> None:
     if differences := _differences(before, contents(conn, before), may_change):
         raise UpdateError("; ".join(differences))
     if broken := conn.execute("PRAGMA foreign_key_check").fetchall():
@@ -210,17 +262,16 @@ def _update(conn: sqlite3.Connection, path: Path, say) -> int:
     if (result := conn.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
         raise UpdateError(f"SQLite's check failed: {result}")
     conn.execute("COMMIT")
-    rows = sum(n for _, n, _ in before.values())
-    say(f"updated to schema v{wanted}: {len(before)} tables and {rows} rows compared, nothing lost")
-    return wanted
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m job_tracker.update_db", description="Update the job tracker database to this code's version.")
     p.add_argument("--db", default=str(db.DEFAULT_DB_PATH), help="SQLite file (default: data/job_tracker.db)")
-    path = Path(p.parse_args(argv).db).expanduser().resolve()
+    p.add_argument("--undo", type=int, metavar="VERSION", help="take the database back to this older schema version; every change made since stays")
+    args = p.parse_args(argv)
+    path = Path(args.db).expanduser().resolve()
     try:
-        update(path)
+        update(path, undo_to=args.undo)
     except SomethingGoing as exc:
         print(f"update: {exc}", file=sys.stderr)
         return BUSY
@@ -230,6 +281,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except HalfDone as exc:
         print(f"update: STOPPED PARTWAY, the database was changed: {exc}", file=sys.stderr)
         return 1
+    if args.undo is not None:
+        return 0  # only the older code can open it now
     try:
         db.connect(path).close()  # brings the labels in step, and shows the rest of the app can open it
     except (sqlite3.Error, OSError, RuntimeError) as exc:

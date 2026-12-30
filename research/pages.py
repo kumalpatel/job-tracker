@@ -88,6 +88,8 @@ class _Client(httpx.Client):
     def get(self, url, *, headers=None):  # type: ignore[override]
         self.cookies.clear()
         with self.stream("GET", url, headers=headers) as r:
+            if r.status_code in _REFUSED:  # its page says nothing more, and may never end
+                return httpx.Response(r.status_code, headers=[(k, v) for k, v in r.headers.multi_items() if k.lower() == "retry-after"], request=r.request)
             body = bytearray()
             for chunk in r.iter_bytes(65_536):
                 body += chunk

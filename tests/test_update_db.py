@@ -16,7 +16,7 @@ from tailor import batch as tailor_batch
 from tailor import cli as tailor_cli
 from tailor import progress as tailor_progress
 
-ADD_COLUMNS = db.Migration("ALTER TABLE companies ADD COLUMN last_read_at TEXT; ALTER TABLE runs ADD COLUMN left_over INTEGER;")
+ADD_COLUMNS = db.Migration("ALTER TABLE companies ADD COLUMN next_thing TEXT; ALTER TABLE runs ADD COLUMN next_count INTEGER;")
 
 
 @pytest.fixture
@@ -119,7 +119,7 @@ def test_it_backs_up_updates_and_keeps_every_row(path, newer_code, capsys):
     assert update_db.main(["--db", str(path)]) == 0
     c = db.connect(path)
     assert c.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
-    assert c.execute("SELECT name, last_read_at FROM companies").fetchone()[:] == ("Acme", None)
+    assert c.execute("SELECT name, next_thing FROM companies").fetchone()[:] == ("Acme", None)
     c.row_factory = None
     assert update_db.contents(c, kept) == kept
     c.close()
@@ -232,7 +232,8 @@ def test_the_database_and_every_backup_are_yours_only(path, newer_code):
     assert len(files) >= 3 and {p.stat().st_mode & 0o777 for p in files} == {0o600}
 
 
-def test_v15_adds_the_answer_tables_and_changes_nothing_else(tmp_path):
+def test_v15_adds_the_answer_tables_and_changes_nothing_else(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:16])  # v17 adds columns (test_v17.py)
     p = tmp_path / "job_tracker.db"
     raw = sqlite3.connect(p)
     for target, m in enumerate(db.MIGRATIONS[:14], start=1):
@@ -286,7 +287,7 @@ def test_the_hourly_check_cant_see_a_half_finished_update(path, newer_code, monk
         root = Path(__file__).parents[1]
         check = subprocess.run([sys.executable, "-m", "inbox", "--check", "--trigger", "hourly", "--db", str(path)], cwd=root, capture_output=True, text=True)
         version, statements = dump(path)
-        seen.append((check.returncode, version, "last_read_at" in "".join(statements)))
+        seen.append((check.returncode, version, "next_thing" in "".join(statements)))
         return real(*args)
 
     monkeypatch.setattr(update_db, "_differences", halfway)

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+from job_tracker import db, due, reading
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -86,6 +89,33 @@ def _no_real_network(monkeypatch):
         raise AssertionError(f"a test tried to reach {request.url}")
 
     monkeypatch.setattr("httpx.HTTPTransport.handle_request", refuse)
+
+
+def every_company(conn, sources, now):
+    """For run_feed(pick=…): every company in every run, whether or not it's due (test_due.py tests that)."""
+    return due.Picked([c for c in db.active_companies(conn) if c.ats in sources])
+
+
+class SkippingClock(reading.Clock):
+    """Real time, except that a line's wait is over at once and the clock moves on by as much. Tests give
+    their fetchers a sleep of their own; this is for the pauses between companies."""
+
+    def __init__(self):
+        self.skipped = 0.0
+        self._lock = threading.Lock()
+
+    def now(self):
+        return super().now() + self.skipped
+
+    def wait(self, seconds, wake):
+        with self._lock:
+            self.skipped += seconds
+        wake.wait(0.0005)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_waiting(monkeypatch):
+    monkeypatch.setattr(reading, "CLOCK", SkippingClock())
 
 
 class FakeEmbedder:

@@ -24,11 +24,12 @@ import { withDrafts } from "./drafting"
 import { dataVersion, db, dbPath, localDay, localTime, VISIBLE } from "./db"
 import { parseFilters, parseSources } from "./filters"
 import { safeUrl } from "./format"
+import { TRY_PAUSED_AFTER_DAYS } from "./limits"
 import { readSchedule } from "./schedule"
 import { readEmailState, readHomeEmails, readJobEmails } from "./email"
 import type { EmailInfo, EmailItem, EmailState } from "./email-shared"
 import { readFollowups, readOutreach } from "./outreach"
-import type { Followup, Outreach } from "./outreach-shared"
+import { addDays, type Followup, type Outreach } from "./outreach-shared"
 import { readOverview, readPeopleNear } from "./overview"
 import type { Overview, Person } from "./overview-shared"
 import { hostIsThisComputer } from "./same-origin"
@@ -561,18 +562,26 @@ function readSources(): SourceInfo[] {
   for (const r of rows) bySource.set(r.source, [...(bySource.get(r.source) ?? []), r])
 
   const pausedRows = conn
-    .prepare("SELECT id, name, ats FROM companies WHERE active = 1 AND paused_at IS NOT NULL ORDER BY name COLLATE NOCASE")
-    .all() as { id: number; name: string; ats: string }[]
+    .prepare("SELECT id, name, ats, paused_at, ask_after FROM companies WHERE active = 1 AND paused_at IS NOT NULL ORDER BY name COLLATE NOCASE")
+    .all() as { id: number; name: string; ats: string; paused_at: string; ask_after: string | null }[]
+  const waitingRows = conn
+    .prepare("SELECT name, ats FROM companies WHERE active = 1 AND paused_at IS NULL AND left_over_at IS NOT NULL ORDER BY left_over_at, name COLLATE NOCASE")
+    .all() as { name: string; ats: string }[]
 
   const on = parseSources(settingValue("sources"))
   const info = (source: SourceKey, what: string, count: number | null): SourceInfo => {
     const mine = bySource.get(source) ?? []
     const found = mine.reduce((n, r) => n + r.jobs_found, 0)
-    const paused = pausedRows.filter((c) => c.ats === source).map(({ id, name }) => ({ id, name }))
+    const paused = pausedRows.filter((c) => c.ats === source).map(({ id, name, paused_at, ask_after }) => {
+      const [week, asked] = [addDays(localDay(paused_at), TRY_PAUSED_AFTER_DAYS), ask_after ? localDay(ask_after) : ""]
+      return { id, name, again: asked > week ? asked : week } // its site may have asked for longer
+    })
+    const names = waitingRows.filter((c) => c.ats === source).map((c) => c.name)
+    const waiting = { names: names.slice(0, MAX_PROBLEMS), more: Math.max(0, names.length - MAX_PROBLEMS) }
     const partly = mine.filter((r) => r.ok && r.note).map((r) => ({ name: r.name ?? r.slug ?? "A board", error: plainError(r.note) }))
     // A paused company has a line of its own, so it isn't named again among the ones that didn't answer.
     const check = checkOf(source, mine, new Set(paused.map((c) => c.id)))
-    return { key: source, name: SOURCE_NAME[source], what, enabled: on[source], boards: count, found, check, ...(paused.length && { paused }), ...(partly.length && { partly }) }
+    return { key: source, name: SOURCE_NAME[source], what, enabled: on[source], boards: count, found, check, ...(paused.length && { paused }), ...(partly.length && { partly }), ...(names.length && { waiting }) }
   }
   const board = (ats: SourceKey) => {
     const n = boards.get(ats) ?? 0
