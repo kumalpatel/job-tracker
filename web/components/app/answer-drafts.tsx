@@ -95,9 +95,9 @@ export function useDrafting(job: Job, given: Drafting | null) {
       setStarting(null)
       const { last } = next
       const where = `${job.title} at ${job.company}`
-      if (!last || last.error) L.notify({ kind: "failed", headline: "Drafting didn't finish", where: job.company, detail: last?.made ? "What was finished is kept" : "What was there is kept", link: null })
-      else if (!last.made) L.notify({ kind: "refreshed", headline: "No new drafts", where: "each question says why", detail: where, link: null })
-      else L.notify({ kind: "refreshed", headline: "Ready to read", where: `${last.made} ${last.made === 1 ? "question" : "questions"}${last.none ? `, ${last.none} without a draft` : ""}`, detail: where, link: null })
+      if (!last || last.error) L.notify({ kind: "failed", headline: "Drafting didn't finish", where: job.company, detail: last?.made ? "What was finished is kept" : "What was there is kept", link: null, news: true })
+      else if (!last.made) L.notify({ kind: "refreshed", headline: "No new drafts", where: "each question says why", detail: where, link: null, news: true })
+      else L.notify({ kind: "refreshed", headline: "Ready to read", where: `${last.made} ${last.made === 1 ? "question" : "questions"}${last.none ? `, ${last.none} without a draft` : ""}`, detail: where, link: null, news: true })
       refresh()
     }
     const timer = window.setInterval(tick, paused ? PAUSE_POLL_MS : POLL_MS)

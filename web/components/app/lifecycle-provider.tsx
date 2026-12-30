@@ -13,7 +13,8 @@
  *
  * Saving: a change shows at once, then goes to the database through `writes` (the server actions in
  * lib/actions.ts, passed in by the app layout). If a write fails, the job goes back to where it was
- * and the toast says so; the aging days and the cutoff go back too. Without `writes` (the /styleguide sandbox, tests) nothing is saved.
+ * and the toast says so; the aging days and the cutoff go back too. That toast stays its full time: news that
+ * comes in meanwhile (a run that just ended) waits behind it. Without `writes` (the /styleguide sandbox, tests) nothing is saved.
  * When the server sends fresh data (after a write, or a new daily run), jobs with no write still
  * on its way take the server's version.
  */
@@ -69,7 +70,45 @@ export type Action = {
 }
 
 /** A message that isn't about one job (Refresh, the daily run). Never undoable. */
-export type Notice = Pick<Action, "headline" | "where" | "detail" | "link" | "onUndo"> & { kind: "refreshed" | "blocked" | "failed" }
+export type Notice = Pick<Action, "headline" | "where" | "detail" | "link" | "onUndo"> & {
+  kind: "refreshed" | "blocked" | "failed"
+  /** Something that ended by itself (a run, an email check, tailoring, drafts), not the answer to a click. */
+  news?: boolean
+}
+
+/**
+ * The toast on screen, and the ones waiting for their turn (only ever behind one that's on screen).
+ *
+ * A save that waited 5 seconds for a run's lock fails at the moment that run ends, because the server answers
+ * nothing while it waits: "Couldn't save" and the run's own toast arrive together. Whatever comes second must
+ * not wipe out the failure. So behind a failure, news waits, and so does the answer to a click made before the
+ * failure showed. The answer to a click made since (trying again) takes its place.
+ */
+type Toasts = {
+  shown: Action | null
+  waiting: Action[]
+  /** When `shown` came on screen, in ms. */
+  since: number
+  /** You clicked something since then. */
+  clicked: boolean
+}
+
+/** A failure you act over sooner than this comes back after: you were already going through a list. */
+const READ_MS = 2000
+
+const on = (shown: Action | null, waiting: Action[], since: number): Toasts => ({ shown, waiting, since, clicked: false })
+
+/** What you did to a job just now: shown at once. A failure of that same job is out of date. */
+const showNow = (a: Action, now: number) => (t: Toasts): Toasts => {
+  const missed = t.shown?.kind === "failed" && now - t.since < READ_MS ? [t.shown, ...t.waiting] : t.waiting
+  return on(a, missed.filter((w) => !(w.kind === "failed" && w.jobId && w.jobId === a.jobId)), now)
+}
+
+/** What came in later: a failure, news, or the answer to a click. */
+const showInTurn = (a: Action, now: number, news = false) => (t: Toasts): Toasts =>
+  t.shown?.kind === "failed" && (news || !t.clicked) ? { ...t, waiting: [...t.waiting, a] } : on(a, t.waiting, now)
+
+const showNext = (now: number) => (t: Toasts): Toasts => on(t.waiting[0] ?? null, t.waiting.slice(1), now)
 
 export type Opened = {
   /** ISO date the posting was opened. */
@@ -196,7 +235,20 @@ export function LifecycleProvider({
   const placeFor = useCallback((id: string, status: Status) => placeOf(status, !!baseRef.current.get(id)?.moveFor, !!baseRef.current.get(id)?.added), [])
   const [state, setState] = useState<Record<string, JobState>>(() => Object.fromEntries(initialJobs.map((j) => [j.id, stateOf(j)])))
   const [log, setLog] = useState<Snapshot[]>([])
-  const [toast, setToast] = useState<Action | null>(null)
+  const [toasts, setToasts] = useState<Toasts>({ shown: null, waiting: [], since: 0, clicked: false })
+  const toast = toasts.shown
+  // While a failure is on screen: a click anywhere else (Enter and Space on a button are clicks too) means what
+  // answers it may take its place.
+  const failure = toast?.kind === "failed" ? toast.id : null
+  useEffect(() => {
+    if (failure === null) return
+    const onClick = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest('[role="status"]')) return
+      setToasts((t) => (t.shown?.id === failure && !t.clicked ? { ...t, clicked: true } : t))
+    }
+    window.addEventListener("click", onClick, true)
+    return () => window.removeEventListener("click", onClick, true)
+  }, [failure])
   const [recent, setRecent] = useState<Record<string, Action>>({})
   const [openedMap, setOpenedMap] = useState<Record<string, Opened>>(() => validOpened(initialOpened ?? {}, base, state))
   /** The job to ask about, and whether to move focus to the question (only on returning to the tab). */
@@ -280,7 +332,7 @@ export function LifecycleProvider({
       awaiting.current = null
       if (awaitsAnswer(stateRef.current[id]?.status)) {
         // The "we'll ask when you come back" toast has done its job; don't show both at once.
-        setToast((t) => (t?.kind === "opened" ? null : t))
+        setToasts((t) => (t.shown?.kind === "opened" ? showNext(Date.now())(t) : t))
         setCheckInId(id, true)
       }
     }
@@ -323,7 +375,7 @@ export function LifecycleProvider({
     (id: string, kind: ActionKind, headline: string, where: string): Action => {
       const status = stateRef.current[id]?.status ?? "new"
       const a: Action = { id: nextId.current++, kind, jobId: id, from: status, to: status, headline, where, detail: detailOf(id), undoable: false }
-      setToast(a)
+      setToasts(kind === "failed" ? showInTurn(a, Date.now()) : showNow(a, Date.now()))
       return a
     },
     [detailOf],
@@ -381,7 +433,7 @@ export function LifecycleProvider({
       const key = crypto.randomUUID()
       commit({ ...stateRef.current, [id]: after }, [...logRef.current, { action: a, key, before, openedBefore, undone: false }])
       setCheckInState((c) => (c?.id === id ? null : c))
-      setToast(a)
+      setToasts(showNow(a, Date.now()))
       flagRecent(a)
       if (writes) send(id, () => writes.saveStatus({ jobId: id, from, to, actionId: key, reason: closedReason }), (error) => revertAction(key, error))
       return a
@@ -449,7 +501,7 @@ export function LifecycleProvider({
         undoable: false,
       }
       commit({ ...stateRef.current, [jobId]: restored }, nextLog)
-      setToast(a)
+      setToasts(showNow(a, Date.now()))
       flagRecent(a)
       if (writes)
         send(
@@ -544,7 +596,7 @@ export function LifecycleProvider({
         settingsRef.current = savedSettings.current
         setAgingState(savedSettings.current.aging)
         setCutoffState(savedSettings.current.cutoff)
-        setToast({ id: nextId.current++, kind: "failed", jobId: "", from: "new", to: "new", headline: "Couldn't save", where: error, detail: "Your settings are as they were", undoable: false })
+        setToasts(showInTurn({ id: nextId.current++, kind: "failed", jobId: "", from: "new", to: "new", headline: "Couldn't save", where: error, detail: "Your settings are as they were", undoable: false }, Date.now()))
       },
     )
   }, [writes, send, takeQueuedSettings])
@@ -610,9 +662,9 @@ export function LifecycleProvider({
     },
     [queueSettings],
   )
-  const dismissToast = useCallback(() => setToast(null), [])
-  const notify = useCallback((n: Notice) => {
-    setToast({ id: nextId.current++, jobId: "", from: "new", to: "new", undoable: !!n.onUndo, ...n })
+  const dismissToast = useCallback(() => setToasts(showNext(Date.now())), [])
+  const notify = useCallback(({ news, ...n }: Notice) => {
+    setToasts(showInTurn({ id: nextId.current++, jobId: "", from: "new", to: "new", undoable: !!n.onUndo, ...n }, Date.now(), news))
   }, [])
   const requestCheckIn = useCallback((id: string) => setCheckInId(id, true), [setCheckInId])
   const dismissCheckIn = useCallback(() => setCheckInId(null), [setCheckInId])

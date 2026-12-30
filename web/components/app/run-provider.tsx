@@ -256,7 +256,7 @@ export function RunProvider({
       if (!s) return
       clearTimeout(s.timer)
       settling.current = null
-      notify(finishedNotice(s.last, fresh, s.here))
+      notify({ ...finishedNotice(s.last, fresh, s.here), news: true })
     },
     [notify],
   )
@@ -298,11 +298,12 @@ export function RunProvider({
           where: "the run stopped right away",
           detail: `Details in data/logs/${rescore ? "last-rescore.log" : "last-refresh.log"}`,
           link: null,
+          news: true,
         })
         return
       }
       if (next.last.exitCode !== 0) {
-        notify(finishedNotice(next.last, null, here)) // nothing to count: say so now
+        notify({ ...finishedNotice(next.last, null, here), news: true }) // nothing to count: say so now
         return
       }
       if (settling.current) clearTimeout(settling.current.timer)

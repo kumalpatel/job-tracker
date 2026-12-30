@@ -112,10 +112,11 @@ export function EmailProvider({ children, initial, writes, read = readState }: {
           where: c.error ?? "see Settings",
           detail: found ? `Found ${checkSummary(c)}` : "Settings says what to do",
           link: found ? homeLink : where.current === ROUTES.settings ? null : { label: "Open Settings", href: `${ROUTES.settings}#email` },
+          news: true,
         })
         return
       }
-      notify({ kind: "refreshed", headline: "Email checked", where: checkSummary(c), detail: c.finishedTime ? `Finished at ${c.finishedTime}` : "Email", link: found ? homeLink : null })
+      notify({ kind: "refreshed", headline: "Email checked", where: checkSummary(c), detail: c.finishedTime ? `Finished at ${c.finishedTime}` : "Email", link: found ? homeLink : null, news: true })
     },
     [notify, refresh],
   )

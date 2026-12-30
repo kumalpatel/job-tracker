@@ -649,8 +649,8 @@ function usePolledRun(jobId: string, initial: DraftRun | null) {
         if (!body.run.running) {
           setStarting(false)
           const job = L.get(jobId)
-          if (body.run.failure) L.notify({ kind: "failed", headline: "Drafts didn't finish", where: job?.company ?? "", detail: "See Reach out on this job", link: null })
-          else L.notify({ kind: "refreshed", headline: "Drafts ready", where: `5 drafts for ${job?.company ?? "this job"}`, detail: "Copy one from Reach out", link: null })
+          if (body.run.failure) L.notify({ kind: "failed", headline: "Drafts didn't finish", where: job?.company ?? "", detail: "See Reach out on this job", link: null, news: true })
+          else L.notify({ kind: "refreshed", headline: "Drafts ready", where: `5 drafts for ${job?.company ?? "this job"}`, detail: "Copy one from Reach out", link: null, news: true })
           refresh()
         }
       } catch {

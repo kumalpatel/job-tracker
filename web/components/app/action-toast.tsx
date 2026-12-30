@@ -5,7 +5,8 @@
  *
  * - Announced politely (role="status"); the live region is always in the DOM.
  * - Undo is a real button, and ⌘Z / Ctrl+Z also undoes while an undoable toast is showing.
- * - Dismisses itself after 6s; the timer pauses while hovered or while focus is inside.
+ * - Dismisses itself after 6s; the timer pauses while hovered or while focus is inside. A failure's also
+ *   pauses while you're in another tab (you opened the posting), so it's still there when you come back.
  * - Escape dismisses when focus is inside.
  * - After Undo, focus moves to the job's title, back in its list (the Undo button itself goes away).
  * - Closed from inside (Dismiss, Escape), focus goes back to where it was before you moved into the
@@ -81,7 +82,13 @@ export function ActionToast({
 function TimedToast({ action, onDismiss, onUndo, link }: { action: Action; onDismiss: () => void; onUndo: (fromToast: boolean) => void; link: { label: string; href: string } | null }) {
   const [paused, setPaused] = useState({ hover: false, focus: false })
   const remaining = useRef(DURATION_MS)
-  const isPaused = paused.hover || paused.focus
+  const [away, setAway] = useState(() => document.visibilityState === "hidden")
+  useEffect(() => {
+    const onChange = () => setAway(document.visibilityState === "hidden")
+    document.addEventListener("visibilitychange", onChange)
+    return () => document.removeEventListener("visibilitychange", onChange)
+  }, [])
+  const isPaused = paused.hover || paused.focus || (away && action.kind === "failed")
 
   useEffect(() => {
     if (isPaused) return

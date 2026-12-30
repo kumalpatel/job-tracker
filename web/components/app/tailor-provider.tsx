@@ -111,6 +111,7 @@ export function TailorProvider({
         where: ok ? `${company}'s resume is ready` : company,
         detail: ended.title ?? job?.title ?? (ended.finishedTime ? `Finished at ${ended.finishedTime}` : "Details in data/logs/last-tailor.log"),
         link: { label: "Open job", href: `${jobHref(jobId)}#tailor` },
+        news: true,
       })
       refresh() // the job's "Needs answers" chip and the section read fresh data next time
     },
@@ -149,9 +150,9 @@ export function TailorProvider({
         const openToApply = elsewhere ? { label: "Open To apply", href: ROUTES.toApply } : undefined
         if (!b) {
           // It ended before it began (another run held the lock).
-          notify({ kind: "failed", headline: "Tailoring didn't start", where: last?.failure?.message || "see data/logs/last-tailor-batch.log", detail: "Your To apply list" })
+          notify({ kind: "failed", headline: "Tailoring didn't start", where: last?.failure?.message || "see data/logs/last-tailor-batch.log", detail: "Your To apply list", news: true })
         } else if (b.total === 0) {
-          notify({ kind: "refreshed", headline: "Nothing to tailor", where: "every job in To apply has a resume", detail: `Finished at ${b.finishedTime ?? ""}`.trim() })
+          notify({ kind: "refreshed", headline: "Nothing to tailor", where: "every job in To apply has a resume", detail: `Finished at ${b.finishedTime ?? ""}`.trim(), news: true })
         } else {
           const stopped = batchStopped(b)
           const one = !stopped && b.jobs.length === 1 && b.jobs[0].outcome === "ready" ? b.jobs[0] : null
@@ -163,6 +164,7 @@ export function TailorProvider({
             where: one ? `${one.company || "the job"}'s resume is ready` : none ? `${b.failed} ${b.failed === 1 ? "job" : "jobs"}` : batchHeadline(b),
             detail: stopped ?? (one ? one.title : b.finishedTime ? `Finished at ${b.finishedTime}` : "Your To apply list"),
             link: openToApply,
+            news: true,
           })
         }
         refresh()
