@@ -27,4 +27,7 @@ web/next-env.d.ts
 
 # OS
 .DS_Store
-.claude/scheduled_tasks.lock
+
+# Kept on my Mac only: working notes and Claude Code settings
+/STATUS.md
+.claude/
