@@ -221,7 +221,7 @@ Build the layout shell and design first, using placeholder data. Then connect ea
 3. **Settings.** Sources (the company list, ATS, jobs found, last checked, errors, add/remove, run history, pending discovered boards), Filters and Resume.
 
 ## Review team (Claude Code subagents)
-Three subagents live in `.claude/agents/`, and the rules are in `CLAUDE.md`: **designer** (proposes 3 layout directions as clickable mockups before UI is built, records Kumal's pick in `DESIGN.md`, then reviews every UI change against it), **tester** (tests and clicking through the app) and **code-reviewer** (diff review for bugs, maintainability and security). The tester and code reviewer only report problems. The designer writes only mockups and DESIGN.md. Kumal has final say on design. Every step goes build → review → fix → report → wait for Kumal.
+Three subagents live in `.claude/agents/` (kept on my Mac only), and the rules are in `CLAUDE.md`: **designer** (proposes 3 layout directions as clickable mockups before UI is built, records Kumal's pick in `DESIGN.md`, then reviews every UI change against it), **tester** (tests and clicking through the app) and **code-reviewer** (diff review for bugs, maintainability and security). The tester and code reviewer only report problems. The designer writes only mockups and DESIGN.md. Kumal has final say on design. Every step goes build → review → fix → report → wait for Kumal.
 
 ## Design
 Goal: looks like a professional product designer made it — clean, neat, consistent.

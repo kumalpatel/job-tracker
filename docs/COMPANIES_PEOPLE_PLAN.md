@@ -92,7 +92,7 @@ Not picked: one combined list where each company opens in place. It hides due fo
 ## Matching company names
 
 - **Same company:** the tracker's own rule (`company_key` in `job_tracker/dedupe.py`, `companyKey` in `web/lib/drafting-shared.ts`): capitals, punctuation and endings like Inc, LLC, Corp and Group don't count. 1,692 stored names give 1,687 companies, all 5 merges are right, and both versions agree on every name (checked).
-- **Unsure:** nearly the same spelling, or one name starts with the other. Never merged: "Similar name: you applied to Verolina on Dec 3. It may be another company." Among the 853 companies visible now there are 6 such pairs, one of them Verolia and Verolina, which are different companies (checked).
+- **Unsure:** nearly the same spelling, or one name starts with the other. Never merged: "Similar name: you applied to Verolina on Dec 3. It may be another company." Among the 853 companies visible now there are 6 such pairs, and at least one is two different companies (checked; the names here are made up).
 - **Never matched:** a company the posting doesn't name.
 - **Not caught:** one company under two unrelated names (RTX and Raytheon).
 
