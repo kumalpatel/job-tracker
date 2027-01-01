@@ -1,6 +1,6 @@
 # Test fixture: tailored resume picks for Front End Software Engineer at Acme Corp (a made-up job).
-# The summary, reworded bullets and education are fake; the ids are made up too, so it only
-# builds with the resume project's `build --picks <this file> --out <pdf>`.
+# The summary, reworded bullets, education and job ids are fake; tests/test_tailor.py swaps in the
+# library's own job ids before building. The bullet, project and skill ids are the library's.
 role_family: tech
 summary: Software engineer with a B.S. in Computer Science from Example State University. Builds web apps
   in React and Python for an operations team, including a room booking tool and small FastAPI services

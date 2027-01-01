@@ -265,8 +265,10 @@ def test_my_left_off_entries_never_reach_a_prompt(real_lib):
     """Whatever rules.yaml leaves off, by name and by id, so the real names stay out of this file."""
     assert real_lib.excluded_names, "nothing is left off, so this test proves nothing"
     view = json.dumps(library.prompt_view(real_lib))
-    for name in (*real_lib.excluded_names, *real_lib.excluded):
-        assert json.dumps(name)[1:-1] not in view, "a left-off entry is in the prompt"
+    forms = {*real_lib.excluded, *(f for name in real_lib.excluded_names for f in checks._name_words(name))}
+    forms |= {f.rsplit(" ", 1)[0] for f in forms if f.count(" ") > 1}  # "Blue Heron" for "Blue Heron Lines"
+    for form in forms:
+        assert json.dumps(form)[1:-1].lower() not in view.lower(), "a left-off entry is in the prompt"
 
 
 def test_excluded_entries_never_reach_a_prompt(lib):
@@ -389,12 +391,14 @@ bullets shows up here instead of passing quietly."""
 
 
 def _with_library_ids(picks: dict, lib) -> dict:
-    """The fixtures' made-up job ids, swapped for the library's own (first for first, and so on), so a
-    real build knows them and no real job has to be named here. Returns made-up id -> real id."""
-    entries = [*picks["experience"], *picks["additional"]]
-    ids = dict(zip((e["job"] for e in entries), lib.jobs, strict=True))
-    for entry in entries:
-        entry["job"] = ids[entry["job"]]
+    """The fixtures' made-up job ids, swapped for the ones the base resume shows in the same places, so
+    a real build knows them and no real job has to be named here. Returns made-up id -> real id."""
+    ids = {}
+    for section in ("experience", "additional"):
+        assert len(picks[section]) == len(lib.base[section]), f"the base resume's {section} changed; update the fixtures"
+        for entry, real in zip(picks[section], lib.base[section]):
+            ids[entry["job"]] = real["job"]
+            entry["job"] = real["job"]
     return ids
 
 
@@ -402,7 +406,7 @@ def _with_library_ids(picks: dict, lib) -> dict:
 @pytest.mark.parametrize("fixture", sorted(FIXTURES.glob("*.yaml")), ids=lambda p: p.stem)
 def test_every_test_jobs_resume_is_one_page(real_lib, fixture, tmp_path):
     """Three tailored picks files shaped like real runs (fake summary, bullet text and education,
-    made-up library ids), with projects printing their summary, fit on one page the way a tailor run
+    made-up job ids), with projects printing their summary, fit on one page the way a tailor run
     does it: dropping the weakest job bullet until it fits, never a project."""
     picks = yaml.safe_load(fixture.read_text(encoding="utf-8"))
     assert all(p["show"] == "summary" and "bullets" not in p for p in picks["projects"])
