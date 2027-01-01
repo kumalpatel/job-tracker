@@ -6,7 +6,7 @@ builder in ~/Projects/resume (xelatex); they're skipped where it isn't installed
 their LaTeX to ~/Projects/resume/build/tailor-*/ (the builder's generated output, gitignored).
 
 `lib` is a small made-up library, so editing the real one can't break a test. `real_lib` is Kumal's
-own, only for tests that check it: the base resume passes the checks, Blue Heron stays out of prompts,
+own, only for tests that check it: the base resume passes the checks, left-off jobs stay out of prompts,
 and real builds fit one page.
 """
 
@@ -261,9 +261,12 @@ def test_resume_errors(lib, change, message):
     assert any(message in e for e in checks.resume_errors(value, lib)), checks.resume_errors(value, lib)
 
 
-def test_blue_heron_never_reaches_a_prompt(real_lib):
+def test_my_left_off_entries_never_reach_a_prompt(real_lib):
+    """Whatever rules.yaml leaves off, by name and by id, so the real names stay out of this file."""
+    assert real_lib.excluded_names, "nothing is left off, so this test proves nothing"
     view = json.dumps(library.prompt_view(real_lib))
-    assert "Blue Heron" not in view and "blue-heron-lines" not in view
+    for name in (*real_lib.excluded_names, *real_lib.excluded):
+        assert json.dumps(name)[1:-1] not in view, "a left-off entry is in the prompt"
 
 
 def test_excluded_entries_never_reach_a_prompt(lib):
@@ -385,6 +388,16 @@ FIXTURE_DROPS = {
 bullets shows up here instead of passing quietly."""
 
 
+def _with_library_ids(picks: dict, lib) -> dict:
+    """The fixtures' made-up job ids, swapped for the library's own (first for first, and so on), so a
+    real build knows them and no real job has to be named here. Returns made-up id -> real id."""
+    entries = [*picks["experience"], *picks["additional"]]
+    ids = dict(zip((e["job"] for e in entries), lib.jobs, strict=True))
+    for entry in entries:
+        entry["job"] = ids[entry["job"]]
+    return ids
+
+
 @needs_builder
 @pytest.mark.parametrize("fixture", sorted(FIXTURES.glob("*.yaml")), ids=lambda p: p.stem)
 def test_every_test_jobs_resume_is_one_page(real_lib, fixture, tmp_path):
@@ -393,13 +406,15 @@ def test_every_test_jobs_resume_is_one_page(real_lib, fixture, tmp_path):
     does it: dropping the weakest job bullet until it fits, never a project."""
     picks = yaml.safe_load(fixture.read_text(encoding="utf-8"))
     assert all(p["show"] == "summary" and "bullets" not in p for p in picks["projects"])
+    ids = _with_library_ids(picks, real_lib)
     rank = [ref for _, ref in checks.picks_bullets(picks)]  # print order: the last ones are "weakest"
     out = tmp_path / "resume.pdf"
     result = build.build_one_page(picks, rank, real_lib, build.cli_builder(RESUME_DIR), tmp_path, f"tailor-test-{fixture.stem}", out)
     assert build.page_count(out) == 1
     assert all(job["bullets"] for job in result.picks["experience"])
     assert result.picks["projects"] == picks["projects"]
-    assert result.dropped == FIXTURE_DROPS[fixture.stem]
+    drops = [ref.split("/", 1) for ref in FIXTURE_DROPS[fixture.stem]]
+    assert result.dropped == [f"{ids[job]}/{bullet}" for job, bullet in drops]
 
 
 def test_there_are_three_test_job_fixtures():
